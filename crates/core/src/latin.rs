@@ -1,1 +1,710 @@
-//! See docs/spec.md. Not built yet.
+//! Typed Latin to sound: which syllables a stretch of the buffer could spell, and what each
+//! reading costs. See docs/spec.md, "Typed Latin to sound".
+//!
+//! The spellings and their costs are data, in `table`. This file compiles them once into
+//! `SpellingTable` and answers one question for the decoder: starting at this letter, which
+//! syllables could the user have meant, and where does each end?
+
+pub mod table;
+
+use crate::convert::MAX_BUFFER;
+use crate::phon::{Coda, Glide, Onset, Syl, Vowel};
+use std::collections::BTreeMap;
+
+/// A Latin buffer made ready for decoding: its letters in lower case, and where the user
+/// forced a syllable boundary with an apostrophe.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Buffer {
+    letters: String,
+    /// For each letter and one past the last: its byte position in the text as typed.
+    offsets: Vec<usize>,
+    /// For each letter: the first later letter that has an apostrophe before it, or the
+    /// number of letters. A syllable that starts at the letter cannot reach past this.
+    limits: Vec<u8>,
+}
+
+impl Buffer {
+    /// Reads a buffer as typed. `None` if it holds anything but ASCII letters and
+    /// apostrophes, or is longer than [`MAX_BUFFER`] bytes.
+    pub fn parse(latin: &str) -> Option<Buffer> {
+        if latin.len() > MAX_BUFFER {
+            return None;
+        }
+        let mut letters = String::with_capacity(latin.len());
+        let mut offsets = Vec::with_capacity(latin.len() + 1);
+        let mut forced = Vec::with_capacity(latin.len() + 1);
+        let mut apostrophe = false;
+        for (at, byte) in latin.bytes().enumerate() {
+            match byte {
+                b'\'' => apostrophe = true,
+                _ if byte.is_ascii_alphabetic() => {
+                    letters.push(byte.to_ascii_lowercase() as char);
+                    offsets.push(at);
+                    forced.push(apostrophe);
+                    apostrophe = false;
+                }
+                _ => return None,
+            }
+        }
+        offsets.push(latin.len());
+        let mut limits = vec![0u8; letters.len()];
+        let mut limit = letters.len();
+        for letter in (0..letters.len()).rev() {
+            limits[letter] = limit as u8;
+            if forced[letter] {
+                limit = letter;
+            }
+        }
+        Some(Buffer {
+            letters,
+            offsets,
+            limits,
+        })
+    }
+
+    /// The number of letters.
+    pub fn len(&self) -> usize {
+        self.letters.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.letters.is_empty()
+    }
+
+    /// The letters in lower case, apostrophes left out.
+    pub fn letters(&self) -> &str {
+        &self.letters
+    }
+
+    /// The byte range, in the text as typed, of the letters `start..stop`. It takes in the
+    /// apostrophes after its last letter, so that nothing is left over between two words.
+    pub fn bytes(&self, start: usize, stop: usize) -> core::ops::Range<usize> {
+        self.offsets[start]..self.consumed(stop)
+    }
+
+    /// How many bytes of the text as typed are used up once the letters before `stop` are:
+    /// those letters and every apostrophe up to the next letter.
+    pub fn consumed(&self, stop: usize) -> usize {
+        self.offsets[stop]
+    }
+
+    /// The furthest a syllable starting at `start` can reach.
+    fn limit(&self, start: usize) -> usize {
+        self.limits[start] as usize
+    }
+}
+
+/// One syllable the letters from some position could spell.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Spelling {
+    pub syl: Syl,
+    /// One past the last letter the syllable uses.
+    pub stop: u8,
+    /// Where the next syllable starts. This is `stop`, unless the final consonant is shared
+    /// with the next syllable (`wanee`): then it is where that consonant starts.
+    pub next: u8,
+    /// From `table`, summed over the syllable's parts.
+    pub cost: f32,
+}
+
+#[derive(Clone, Copy)]
+struct Rime {
+    vowel: Vowel,
+    long: bool,
+    coda: Coda,
+    cost: f32,
+    /// How many letters at the end spell a final consonant that the next syllable could
+    /// share. Zero for an open syllable or one that ends in a glide.
+    shared: u8,
+}
+
+/// A tree over letters, holding the readings of every spelling that ends at a node.
+struct Letters<T> {
+    /// For each node, the node each letter leads to; 0 (the root) means none.
+    next: Vec<[u16; 26]>,
+    /// For each node, where its readings start in `readings`; one more entry closes the last.
+    start: Vec<u32>,
+    readings: Vec<T>,
+}
+
+impl<T> Letters<T> {
+    fn build(spellings: BTreeMap<&str, Vec<T>>) -> Letters<T> {
+        let mut next = vec![[0u16; 26]];
+        let mut held: Vec<Vec<T>> = vec![Vec::new()];
+        for (spelling, readings) in spellings {
+            let mut node = 0usize;
+            for letter in spelling.bytes() {
+                let slot = usize::from(letter - b'a');
+                if next[node][slot] == 0 {
+                    next[node][slot] = next.len() as u16;
+                    next.push([0u16; 26]);
+                    held.push(Vec::new());
+                }
+                node = usize::from(next[node][slot]);
+            }
+            held[node] = readings;
+        }
+        let mut start = vec![0u32];
+        let mut readings = Vec::new();
+        for node in held {
+            readings.extend(node);
+            start.push(readings.len() as u32);
+        }
+        Letters {
+            next,
+            start,
+            readings,
+        }
+    }
+
+    fn at(&self, node: usize) -> &[T] {
+        &self.readings[self.start[node] as usize..self.start[node + 1] as usize]
+    }
+
+    /// The node `letter` leads to from `node`, if any spelling goes on that way.
+    fn step(&self, node: usize, letter: u8) -> Option<usize> {
+        match self.next[node][usize::from(letter - b'a')] {
+            0 => None,
+            next => Some(usize::from(next)),
+        }
+    }
+}
+
+/// The spelling table, compiled for lookup. Build it once and keep it.
+pub struct SpellingTable {
+    onsets: Letters<(Onset, f32)>,
+    rimes: Letters<Rime>,
+}
+
+impl Default for SpellingTable {
+    fn default() -> SpellingTable {
+        SpellingTable::new()
+    }
+}
+
+impl SpellingTable {
+    /// Compiles the rows of `table`.
+    pub fn new() -> SpellingTable {
+        let mut onsets: BTreeMap<&str, Vec<(Onset, f32)>> = BTreeMap::new();
+        for &(spelling, onset, cost) in table::ONSETS {
+            onsets.entry(spelling).or_default().push((onset, cost));
+        }
+
+        let mut rimes: BTreeMap<String, Vec<Rime>> = BTreeMap::new();
+        let mut add =
+            |spelling: String, vowel: Vowel, coda, short: f32, long: f32, shared: usize| {
+                let readings = rimes.entry(spelling).or_default();
+                for (is_long, cost) in [(false, short), (true, long)] {
+                    // A diphthong has no short form, so its short column is never read.
+                    if !cost.is_finite() || (vowel.is_diphthong() && !is_long) {
+                        continue;
+                    }
+                    let rime = Rime {
+                        vowel,
+                        long: is_long,
+                        coda,
+                        cost,
+                        shared: shared as u8,
+                    };
+                    let same = |known: &&mut Rime| {
+                        (known.vowel, known.long, known.coda) == (vowel, is_long, coda)
+                    };
+                    match readings.iter_mut().find(same) {
+                        Some(known) if known.cost <= cost => {}
+                        Some(known) => *known = rime,
+                        None => readings.push(rime),
+                    }
+                }
+            };
+        for &(final_spelling, coda, final_cost) in table::FINALS {
+            let closed = is_consonant(coda);
+            let shared = if closed { final_spelling.len() } else { 0 };
+            let open_rows = table::VOWELS.iter();
+            let closed_rows = table::CLOSED_VOWELS.iter().filter(|_| closed);
+            for &(vowel_spelling, vowel, short, long) in open_rows.chain(closed_rows) {
+                add(
+                    format!("{vowel_spelling}{final_spelling}"),
+                    vowel,
+                    coda,
+                    short + final_cost,
+                    long + final_cost,
+                    shared,
+                );
+            }
+        }
+        for &(spelling, vowel, coda, short, long) in table::RIMES {
+            add(spelling.to_string(), vowel, coda, short, long, 0);
+        }
+        let rimes = rimes
+            .iter()
+            .map(|(spelling, readings)| (spelling.as_str(), readings.clone()))
+            .collect();
+
+        SpellingTable {
+            onsets: Letters::build(onsets),
+            rimes: Letters::build(rimes),
+        }
+    }
+
+    /// Fills `out` with every syllable the letters from `start` could spell, in ascending
+    /// order of syllable, then `stop`, then `next`, each of those once at its lowest cost.
+    /// Empty when `start` is not a letter of the buffer.
+    pub fn syllables(&self, buffer: &Buffer, start: usize, out: &mut Vec<Spelling>) {
+        out.clear();
+        if start >= buffer.len() {
+            return;
+        }
+        let letters = buffer.letters.as_bytes();
+        let limit = buffer.limit(start);
+
+        let mut node = 0;
+        let mut at = start;
+        loop {
+            for &(onset, cost) in self.onsets.at(node) {
+                for &(typed, glide, glide_cost) in table::GLIDES {
+                    if glide != Glide::None && !clusters(onset, glide) {
+                        continue;
+                    }
+                    let rime_start = match typed.as_bytes() {
+                        [] => at,
+                        [letter] if at < limit && letters[at] == *letter => at + 1,
+                        _ => continue,
+                    };
+                    self.rimes_from(
+                        letters,
+                        rime_start,
+                        limit,
+                        onset,
+                        glide,
+                        cost + glide_cost,
+                        out,
+                    );
+                }
+            }
+            if at >= limit {
+                break;
+            }
+            match self.onsets.step(node, letters[at]) {
+                Some(next) => node = next,
+                None => break,
+            }
+            at += 1;
+        }
+
+        out.sort_unstable_by(|a, b| {
+            (a.syl, a.stop, a.next)
+                .cmp(&(b.syl, b.stop, b.next))
+                .then(a.cost.total_cmp(&b.cost))
+        });
+        out.dedup_by_key(|spelling| (spelling.syl, spelling.stop, spelling.next));
+    }
+
+    /// Adds a syllable for every ending the letters from `start` spell, after the given first
+    /// consonants.
+    #[allow(clippy::too_many_arguments)]
+    fn rimes_from(
+        &self,
+        letters: &[u8],
+        start: usize,
+        limit: usize,
+        onset: Onset,
+        glide: Glide,
+        cost: f32,
+        out: &mut Vec<Spelling>,
+    ) {
+        let mut node = 0;
+        for stop in start + 1..=limit {
+            match self.rimes.step(node, letters[stop - 1]) {
+                Some(next) => node = next,
+                None => return,
+            }
+            for rime in self.rimes.at(node) {
+                let spelling = Spelling {
+                    syl: Syl::new(onset, glide, rime.vowel, rime.long, rime.coda),
+                    stop: stop as u8,
+                    next: stop as u8,
+                    cost: cost + rime.cost,
+                };
+                out.push(spelling);
+                if rime.shared > 0 && stop < limit {
+                    out.push(Spelling {
+                        next: spelling.stop - rime.shared,
+                        cost: spelling.cost + table::SHARED_CONSONANT,
+                        ..spelling
+                    });
+                }
+            }
+        }
+    }
+}
+
+/// True for the finals written with a consonant letter the next syllable could start with.
+fn is_consonant(coda: Coda) -> bool {
+    matches!(
+        coda,
+        Coda::K | Coda::T | Coda::P | Coda::N | Coda::M | Coda::Ng
+    )
+}
+
+fn clusters(onset: Onset, glide: Glide) -> bool {
+    table::CLUSTERS
+        .iter()
+        .any(|(first, seconds)| *first == onset && seconds.contains(&glide))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn spell(latin: &str, start: usize) -> Vec<Spelling> {
+        let buffer = Buffer::parse(latin).expect("letters and apostrophes");
+        let mut out = Vec::new();
+        SpellingTable::new().syllables(&buffer, start, &mut out);
+        out
+    }
+
+    /// The cost of reading the whole of `latin` as this one syllable, if it can be.
+    fn cost(latin: &str, syl: Syl) -> Option<f32> {
+        let letters = latin.bytes().filter(|byte| *byte != b'\'').count();
+        spell(latin, 0)
+            .iter()
+            .find(|s| s.syl == syl && s.stop as usize == letters && s.next == s.stop)
+            .map(|s| s.cost)
+    }
+
+    fn syl(onset: Onset, glide: Glide, vowel: Vowel, long: bool, coda: Coda) -> Syl {
+        Syl::new(onset, glide, vowel, long, coda)
+    }
+
+    fn plain(onset: Onset, vowel: Vowel, long: bool, coda: Coda) -> Syl {
+        Syl::new(onset, Glide::None, vowel, long, coda)
+    }
+
+    #[test]
+    fn every_row_is_lower_case_letters_with_a_cost_that_is_a_number() {
+        let spellings = (table::ONSETS.iter().map(|row| (row.0, row.2)))
+            .chain(table::GLIDES.iter().map(|row| (row.0, row.2)))
+            .chain(table::FINALS.iter().map(|row| (row.0, row.2)));
+        for (spelling, cost) in spellings {
+            assert!(
+                spelling.bytes().all(|b| b.is_ascii_lowercase()),
+                "{spelling}"
+            );
+            assert!(cost.is_finite() && cost >= 0.0, "{spelling}");
+        }
+        let lengths = (table::VOWELS.iter().map(|row| (row.0, row.2, row.3)))
+            .chain(table::CLOSED_VOWELS.iter().map(|row| (row.0, row.2, row.3)))
+            .chain(table::RIMES.iter().map(|row| (row.0, row.3, row.4)));
+        for (spelling, short, long) in lengths {
+            assert!(
+                !spelling.is_empty() && spelling.bytes().all(|b| b.is_ascii_lowercase()),
+                "{spelling}"
+            );
+            for cost in [short, long] {
+                assert!(cost == table::NO || (cost.is_finite() && cost >= 0.0));
+            }
+            assert!(
+                short != table::NO || long != table::NO,
+                "{spelling} is never read"
+            );
+        }
+    }
+
+    #[test]
+    fn every_sound_has_a_free_spelling() {
+        for &onset in Onset::ALL {
+            assert!(
+                table::ONSETS
+                    .iter()
+                    .any(|row| row.1 == onset && row.2 == 0.0),
+                "{onset:?}"
+            );
+        }
+        for &coda in Coda::ALL {
+            assert!(
+                table::FINALS
+                    .iter()
+                    .any(|row| row.1 == coda && row.2 == 0.0),
+                "{coda:?}"
+            );
+        }
+        for &vowel in Vowel::ALL {
+            for long in [false, true] {
+                if vowel.is_diphthong() && !long {
+                    continue;
+                }
+                let best = table::VOWELS
+                    .iter()
+                    .filter(|row| row.1 == vowel)
+                    .map(|row| if long { row.3 } else { row.2 })
+                    .fold(table::NO, f32::min);
+                assert!(best <= 0.3, "{vowel:?} long={long} costs at least {best}");
+            }
+        }
+    }
+
+    #[test]
+    fn bare_k_is_either_sound_and_kh_and_g_are_one() {
+        let kon = |onset| plain(onset, Vowel::O, false, Coda::N);
+        assert_eq!(cost("kon", kon(Onset::Kh)), Some(0.0));
+        assert_eq!(cost("kon", kon(Onset::K)), Some(0.0));
+        assert_eq!(cost("khon", kon(Onset::Kh)), Some(0.0));
+        assert_eq!(cost("khon", kon(Onset::K)), None);
+        assert_eq!(cost("gon", kon(Onset::K)), Some(0.0));
+        assert_eq!(cost("gon", kon(Onset::Kh)), None);
+    }
+
+    #[test]
+    fn bp_and_dt_are_unaspirated_and_ph_and_th_are_aspirated() {
+        let pai = |onset| plain(onset, Vowel::A, false, Coda::Y);
+        assert_eq!(cost("bpai", pai(Onset::P)), Some(0.0));
+        assert_eq!(cost("bpai", pai(Onset::Ph)), None);
+        assert_eq!(cost("phai", pai(Onset::Ph)), Some(0.0));
+        assert_eq!(cost("phai", pai(Onset::P)), None);
+        assert_eq!(cost("pai", pai(Onset::P)), cost("pai", pai(Onset::Ph)));
+        let tong = |onset| plain(onset, Vowel::O, false, Coda::Ng);
+        assert_eq!(cost("dtong", tong(Onset::T)), Some(0.0));
+        assert_eq!(cost("dtong", tong(Onset::Th)), None);
+        assert_eq!(cost("thong", tong(Onset::Th)), Some(0.0));
+        assert_eq!(cost("thong", tong(Onset::T)), None);
+    }
+
+    #[test]
+    fn j_is_only_the_unaspirated_sound_and_ch_prefers_the_aspirated() {
+        let cai = |onset| plain(onset, Vowel::A, false, Coda::Y);
+        assert_eq!(cost("jai", cai(Onset::C)), Some(0.0));
+        assert_eq!(cost("jai", cai(Onset::Ch)), None);
+        assert_eq!(cost("chai", cai(Onset::Ch)), Some(0.0));
+        assert!(cost("chai", cai(Onset::C)).expect("ch can be จ") > 0.0);
+    }
+
+    #[test]
+    fn r_and_l_cross_at_a_cost() {
+        let rok = |onset| plain(onset, Vowel::O, true, Coda::K);
+        let right = cost("lok", rok(Onset::L)).expect("l is ล");
+        let crossed = cost("lok", rok(Onset::R)).expect("l can be ร");
+        assert!(crossed > right);
+        let khrai = |glide| syl(Onset::Kh, glide, Vowel::A, false, Coda::Y);
+        assert_eq!(cost("krai", khrai(Glide::R)), Some(0.0));
+        assert!(cost("klai", khrai(Glide::R)).expect("l can be the r of a cluster") > 0.0);
+    }
+
+    #[test]
+    fn a_cluster_may_lose_its_second_consonant_at_a_cost() {
+        let plai = syl(Onset::P, Glide::L, Vowel::A, true, Coda::Y);
+        let pai = plain(Onset::P, Vowel::A, true, Coda::Y);
+        let full = cost("plai", plai).expect("pl is written");
+        let dropped = cost("pai", plai).expect("the l may be dropped");
+        assert!(dropped > full);
+        assert!(dropped > cost("pai", pai).expect("pai as written"));
+        // น does not start a cluster, so nothing is ever dropped after it.
+        assert_eq!(
+            cost("na", syl(Onset::N, Glide::R, Vowel::A, true, Coda::None)),
+            None
+        );
+    }
+
+    #[test]
+    fn ee_and_oo_are_the_chat_vowels() {
+        assert_eq!(
+            cost("dee", plain(Onset::D, Vowel::I, true, Coda::None)),
+            Some(0.0)
+        );
+        assert_eq!(
+            cost("dee", plain(Onset::D, Vowel::E, true, Coda::None)),
+            None
+        );
+        assert_eq!(
+            cost("doo", plain(Onset::D, Vowel::U, true, Coda::None)),
+            Some(0.0)
+        );
+        assert_eq!(
+            cost("doo", plain(Onset::D, Vowel::O, true, Coda::None)),
+            None
+        );
+    }
+
+    #[test]
+    fn length_is_a_preference_in_both_directions() {
+        let di = |long| plain(Onset::D, Vowel::I, long, Coda::None);
+        assert!(cost("di", di(false)) < cost("di", di(true)));
+        assert!(cost("dee", di(true)) < cost("dee", di(false)));
+        let ma = |long| plain(Onset::M, Vowel::A, long, Coda::None);
+        assert!(cost("ma", ma(false)) < cost("ma", ma(true)));
+        assert!(cost("maa", ma(true)) < cost("maa", ma(false)));
+        assert_eq!(cost("mar", ma(false)), None);
+    }
+
+    #[test]
+    fn u_is_short_a_only_before_a_final_consonant() {
+        let khrap = syl(Onset::Kh, Glide::R, Vowel::A, false, Coda::P);
+        assert!(cost("krub", khrap).is_some());
+        assert!(cost("tum", plain(Onset::Th, Vowel::A, false, Coda::M)).is_some());
+        assert_eq!(
+            cost("ku", plain(Onset::K, Vowel::A, false, Coda::None)),
+            None
+        );
+        assert_eq!(cost("kuy", plain(Onset::K, Vowel::A, false, Coda::Y)), None);
+        assert_eq!(
+            cost("krub", syl(Onset::Kh, Glide::R, Vowel::A, true, Coda::P)),
+            None
+        );
+    }
+
+    #[test]
+    fn or_is_the_open_o_and_at_a_higher_cost_the_central_vowel() {
+        let co = plain(Onset::C, Vowel::Oo, true, Coda::None);
+        let coe = plain(Onset::C, Vowel::Oe, true, Coda::None);
+        assert_eq!(cost("jor", co), Some(0.0));
+        assert!(cost("jor", coe).expect("or can be เออ") > 0.0);
+        assert_eq!(cost("jer", coe), Some(0.0));
+        assert!(cost("jur", coe).is_some());
+    }
+
+    #[test]
+    fn diphthongs_and_glide_endings_are_spelled_many_ways() {
+        let cases: &[(&str, Syl)] = &[
+            ("mai", plain(Onset::M, Vowel::A, false, Coda::Y)),
+            ("may", plain(Onset::M, Vowel::A, false, Coda::Y)),
+            ("rao", plain(Onset::R, Vowel::A, false, Coda::W)),
+            ("row", plain(Onset::R, Vowel::A, false, Coda::W)),
+            ("raw", plain(Onset::R, Vowel::A, false, Coda::W)),
+            ("diao", plain(Onset::D, Vowel::Ia, true, Coda::W)),
+            ("diew", plain(Onset::D, Vowel::Ia, true, Coda::W)),
+            ("deaw", plain(Onset::D, Vowel::Ia, true, Coda::W)),
+            ("meow", plain(Onset::M, Vowel::Ia, true, Coda::W)),
+            ("laew", plain(Onset::L, Vowel::Ae, true, Coda::W)),
+            ("leaw", plain(Onset::L, Vowel::Ae, true, Coda::W)),
+            ("noi", plain(Onset::N, Vowel::Oo, true, Coda::Y)),
+            ("noy", plain(Onset::N, Vowel::Oo, true, Coda::Y)),
+            ("kui", plain(Onset::Kh, Vowel::U, false, Coda::Y)),
+            ("suay", plain(Onset::S, Vowel::Ua, true, Coda::Y)),
+            ("nueay", plain(Onset::N, Vowel::Uea, true, Coda::Y)),
+            ("loey", plain(Onset::L, Vowel::Oe, true, Coda::Y)),
+            ("loei", plain(Onset::L, Vowel::Oe, true, Coda::Y)),
+            ("leoy", plain(Onset::L, Vowel::Oe, true, Coda::Y)),
+            ("talay", plain(Onset::L, Vowel::E, true, Coda::None)),
+            ("hiw", plain(Onset::H, Vowel::I, false, Coda::W)),
+            ("rew", plain(Onset::R, Vowel::E, false, Coda::W)),
+        ];
+        for &(latin, syl) in cases {
+            let start = latin.len() - latin.trim_start_matches("ta").len();
+            let found = spell(latin, start)
+                .iter()
+                .any(|s| s.syl == syl && s.stop as usize == latin.len());
+            assert!(found, "{latin} does not spell {syl}");
+        }
+    }
+
+    #[test]
+    fn finals_collapse() {
+        let cases: &[(&[&str], Coda)] = &[
+            (&["mak", "mag"], Coda::K),
+            (&["mat", "mad", "mas", "maj", "mach", "math"], Coda::T),
+            (&["map", "mab", "maf"], Coda::P),
+            (&["man", "mal", "mar"], Coda::N),
+        ];
+        for &(spellings, coda) in cases {
+            for latin in spellings {
+                let syl = plain(Onset::M, Vowel::A, false, coda);
+                assert!(
+                    cost(latin, syl).is_some(),
+                    "{latin} does not end in {coda:?}"
+                );
+            }
+        }
+        assert_eq!(cost("mat", plain(Onset::M, Vowel::A, false, Coda::K)), None);
+    }
+
+    #[test]
+    fn a_final_consonant_can_also_start_the_next_syllable() {
+        let wan = plain(Onset::W, Vowel::A, false, Coda::N);
+        let all = spell("wanee", 0);
+        let whole = all.iter().find(|s| s.syl == wan && s.next == 3);
+        let shared = all.iter().find(|s| s.syl == wan && s.next == 2);
+        let (whole, shared) = (whole.expect("wan"), shared.expect("wan sharing its n"));
+        assert_eq!((whole.stop, shared.stop), (3, 3));
+        assert_eq!(shared.cost, whole.cost + table::SHARED_CONSONANT);
+        // Two letters are shared when two letters spell the final.
+        let yang = plain(Onset::Y, Vowel::A, false, Coda::Ng);
+        assert!(
+            spell("yangai", 0)
+                .iter()
+                .any(|s| s.syl == yang && s.stop == 4 && s.next == 2)
+        );
+        // Nothing follows the final, so there is nothing to share it with.
+        assert!(spell("wan", 0).iter().all(|s| s.next == s.stop));
+        // A glide ending is a vowel letter and is not shared.
+        let mai = plain(Onset::M, Vowel::A, false, Coda::Y);
+        assert!(
+            spell("maia", 0)
+                .iter()
+                .all(|s| s.syl != mai || s.next == s.stop)
+        );
+    }
+
+    #[test]
+    fn an_apostrophe_ends_the_syllable() {
+        let wan = plain(Onset::W, Vowel::A, false, Coda::N);
+        let wa = plain(Onset::W, Vowel::A, false, Coda::None);
+        let stops = |latin: &str, syl: Syl| -> Vec<(u8, u8)> {
+            let found = spell(latin, 0);
+            found
+                .iter()
+                .filter(|s| s.syl == syl)
+                .map(|s| (s.stop, s.next))
+                .collect()
+        };
+        assert_eq!(stops("wanee", wan), [(3, 2), (3, 3)]);
+        assert_eq!(stops("wan'ee", wan), [(3, 3)]);
+        assert_eq!(stops("wa'nee", wan), []);
+        assert_eq!(stops("wa'nee", wa), [(2, 2)]);
+        assert!(spell("wa'nee", 0).iter().all(|s| s.stop <= 2));
+    }
+
+    #[test]
+    fn a_buffer_keeps_byte_positions_of_what_was_typed() {
+        let buffer = Buffer::parse("Wan'Nee").expect("letters and an apostrophe");
+        assert_eq!(buffer.letters(), "wannee");
+        assert_eq!(buffer.bytes(0, 3), 0..4);
+        assert_eq!(buffer.bytes(3, 6), 4..7);
+        assert_eq!(buffer.consumed(6), 7);
+        assert_eq!(Buffer::parse("kon1"), None);
+        assert_eq!(Buffer::parse("kon "), None);
+        assert_eq!(Buffer::parse("คน"), None);
+        assert_eq!(Buffer::parse(&"a".repeat(MAX_BUFFER + 1)), None);
+        assert_eq!(Buffer::parse("''").map(|b| b.len()), Some(0));
+    }
+
+    #[test]
+    fn any_letters_give_well_formed_syllables() {
+        let table = SpellingTable::new();
+        let mut out = Vec::new();
+        let mut state = 0x2545_f491_4f6c_dd1du64;
+        for _ in 0..2_000 {
+            let mut latin = String::new();
+            for _ in 0..1 + state % 24 {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                latin.push(match state % 29 {
+                    26.. => '\'',
+                    letter => (b'a' + letter as u8) as char,
+                });
+            }
+            let buffer = Buffer::parse(&latin).expect("letters and apostrophes");
+            for start in 0..=buffer.len() {
+                table.syllables(&buffer, start, &mut out);
+                for spelling in &out {
+                    let (stop, next) = (spelling.stop as usize, spelling.next as usize);
+                    assert!(
+                        start < next && next <= stop && stop <= buffer.len(),
+                        "{latin}"
+                    );
+                    assert!(spelling.cost.is_finite() && spelling.cost >= 0.0, "{latin}");
+                }
+                assert!(out.len() < 2_000, "{latin} gives {} syllables", out.len());
+            }
+        }
+    }
+}

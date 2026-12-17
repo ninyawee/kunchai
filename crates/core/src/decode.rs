@@ -1,1 +1,515 @@
-//! See docs/spec.md. Not built yet.
+//! Ranking: which paths of lexicon words a Latin buffer could mean, and what each costs.
+//! See docs/spec.md, "Decoder".
+//!
+//! A conversion has three steps. `lattice` finds every lexicon word the letters from each
+//! position could spell. `search` finds the cheapest paths of those words across the buffer,
+//! keeping the word before in its state so that word pairs count. This file turns the paths
+//! into candidates, and owns the costs: the weights, and the cost of a word given the word
+//! before it.
+//!
+//! Every cost is a negative natural-log probability, or is scaled to trade against one.
+
+mod lattice;
+mod search;
+
+use crate::convert::{Candidate, CandidateWord, Conversion, LeftContext};
+use crate::latin::{Buffer, SpellingTable};
+use crate::lexicon::{Lexicon, WordId};
+use crate::memory::UserMemory;
+use crate::phon::Syl;
+use core::ops::Range;
+use lattice::{Edge, Lattice};
+use search::{Arc, Found};
+
+/// The most readings of the whole buffer a conversion offers.
+pub const FULL_LIMIT: usize = 5;
+
+/// The most one-word readings of the buffer's start a conversion offers.
+pub const PREFIX_LIMIT: usize = 12;
+
+/// Search bound: at each position, only this many different last words stay in the search,
+/// the ones with the cheapest path so far.
+pub const BEAM_WORDS: usize = 48;
+
+/// Search bound: for each position and last word, this many cheapest paths are kept. It is
+/// one more than [`FULL_LIMIT`], so that five readings that all end in the same word are
+/// found even when one of them comes twice, split into words in two ways.
+pub const PATHS_PER_WORD: usize = 6;
+
+/// Search bound: of the words that spell exactly the same letters, only this many enter the
+/// search, the likeliest ones. A conversion lists at most seventeen readings of one stretch
+/// ([`FULL_LIMIT`] and [`PREFIX_LIMIT`]), so the rest would not be shown.
+pub const WORDS_PER_SPAN: usize = 32;
+
+/// Search bound: at most this many words in all may start at one letter. Past it, the words
+/// that cost most for each letter they cover are left out.
+pub const EDGES_PER_START: usize = 256;
+
+/// Search bound: from one starting letter, the walk through the sound index takes at most
+/// this many steps (one syllable matched). A buffer built to match everything stops here.
+pub const STEPS_PER_START: usize = 2048;
+
+/// Everything the ranking can be tuned by. Costs are in nats: 1.0 makes a reading 2.7 times
+/// less likely, 2.3 ten times.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Weights {
+    /// How much of a word's probability comes from casual text (chat, social posts) and how
+    /// much from formal text, from 0 (formal only) to 1 (casual only). The two registers'
+    /// probabilities are blended, not their counts, so the smaller corpus is not drowned.
+    /// A register with no counts at all is left out, whatever this says.
+    pub casual_share: f32,
+    /// Added to every word's count in each register before it becomes a probability, so that
+    /// a word no corpus has seen is unlikely and not impossible.
+    pub count_floor: f32,
+    /// Added when the word was not seen after the word before it, and its own count is used
+    /// in place of the pair's.
+    pub backoff_cost: f32,
+    /// Added once for every word of a path, so that one long word beats the same sounds
+    /// split into fragments.
+    pub word_cost: f32,
+    /// Multiplies the spelling cost of each syllable (the costs in `latin::table`).
+    pub spelling_weight: f32,
+    /// Multiplies the penalty the lexicon gives a reading that is not the word's usual one.
+    pub penalty_weight: f32,
+    /// Multiplies the cost of a sentence ending after the buffer's last word. Below 1 because
+    /// a buffer often ends in the middle of a sentence; 0 turns the score off.
+    pub end_weight: f32,
+    /// How far ahead a remembered word is put. The word the user picked most for a spelling,
+    /// when it is behind the best word on the same letters that they did not pick, is made
+    /// this much cheaper than that word.
+    pub memory_margin: f32,
+    /// The part of that move a word gets after a single pick, from 0 to 1. Two picks or more
+    /// get all of it.
+    pub memory_once: f32,
+}
+
+impl Default for Weights {
+    fn default() -> Weights {
+        Weights {
+            casual_share: 0.5,
+            count_floor: 0.5,
+            backoff_cost: 1.0,
+            word_cost: 1.0,
+            spelling_weight: 1.5,
+            penalty_weight: 1.0,
+            end_weight: 0.7,
+            memory_margin: 1.0,
+            memory_once: 0.5,
+        }
+    }
+}
+
+/// One register's part in a blended probability.
+#[derive(Clone, Copy, Default)]
+struct Register {
+    /// Its share of the blend; 0 when the register has no counts.
+    share: f32,
+    /// One over the number its floored counts are divided by.
+    scale: f32,
+}
+
+/// What follows from a lexicon and a set of weights and is worth working out once: each
+/// word's cost on its own, and the numbers a pair's cost is made from.
+pub(crate) struct Costs {
+    /// For each word and then the sentence boundary: the cost of meeting it with no word
+    /// known before it.
+    alone: Vec<f32>,
+    formal: Register,
+    casual: Register,
+    floor: f32,
+    /// The probability factor that `Weights::backoff_cost` stands for.
+    backoff: f32,
+    backoff_cost: f32,
+    end_weight: f32,
+}
+
+/// The id used for "the word before is not known".
+pub(crate) const NO_CONTEXT: u32 = u32::MAX;
+
+impl Costs {
+    pub(crate) fn new(lexicon: &Lexicon, weights: &Weights) -> Costs {
+        let floor = weights.count_floor.max(0.0);
+        let kinds = lexicon.len() as f32 + 1.0;
+        let (totals, sentences) = (lexicon.totals(), lexicon.sentences());
+        let register = |tokens: u64, sentences: u64| {
+            let seen = tokens as f32 + sentences as f32;
+            let scale = 1.0 / (seen + floor * kinds).max(f32::MIN_POSITIVE);
+            (seen > 0.0, scale)
+        };
+        let (has_formal, formal_scale) = register(totals.formal, sentences.formal);
+        let (has_casual, casual_scale) = register(totals.casual, sentences.casual);
+        let casual_share = match (has_formal, has_casual) {
+            (true, true) => weights.casual_share.clamp(0.0, 1.0),
+            (false, true) => 1.0,
+            (true, false) => 0.0,
+            // No counts anywhere: every word is as likely as every other.
+            (false, false) => 0.5,
+        };
+        let mut costs = Costs {
+            alone: Vec::new(),
+            formal: Register {
+                share: 1.0 - casual_share,
+                scale: formal_scale,
+            },
+            casual: Register {
+                share: casual_share,
+                scale: casual_scale,
+            },
+            floor,
+            backoff: (-weights.backoff_cost).exp(),
+            backoff_cost: weights.backoff_cost,
+            end_weight: weights.end_weight,
+        };
+        costs.alone = (0..=lexicon.boundary())
+            .map(|word| {
+                let (formal, casual) = costs.shares_alone(lexicon, word);
+                -(formal + casual).max(f32::MIN_POSITIVE).ln()
+            })
+            .collect();
+        costs
+    }
+
+    /// Each register's share of the probability of a word on its own.
+    fn shares_alone(&self, lexicon: &Lexicon, word: u32) -> (f32, f32) {
+        let counts = lexicon.counts_by_id(word);
+        (
+            self.formal.share * (counts.formal as f32 + self.floor) * self.formal.scale,
+            self.casual.share * (counts.casual as f32 + self.floor) * self.casual.scale,
+        )
+    }
+
+    /// The cost of a word with no word known before it.
+    pub(crate) fn alone(&self, word: u32) -> f32 {
+        self.alone[word as usize]
+    }
+
+    /// The cost of `word` after `prev`, and whether the pair was seen. Either may be the
+    /// lexicon's boundary id; `prev` may be [`NO_CONTEXT`].
+    ///
+    /// A seen pair costs its count over the count of `prev`, blended over the registers; a
+    /// register that did not see the pair gives the word's own probability there, marked
+    /// down by the backoff. An unseen pair costs the word alone plus the backoff cost.
+    pub(crate) fn given(&self, lexicon: &Lexicon, prev: u32, word: u32) -> (f32, bool) {
+        if prev == NO_CONTEXT {
+            return (self.alone(word), false);
+        }
+        let Some(pair) = lexicon.pair_by_id(prev, word) else {
+            return (self.alone(word) + self.backoff_cost, false);
+        };
+        let context = lexicon.context(prev);
+        let (formal_alone, casual_alone) = self.shares_alone(lexicon, word);
+        let part = |share: f32, pair: u32, context: u32, alone: f32| {
+            if pair > 0 && context > 0 {
+                share * (pair as f32 / context as f32).min(1.0)
+            } else {
+                self.backoff * alone
+            }
+        };
+        let likely = part(self.formal.share, pair.formal, context.formal, formal_alone)
+            + part(self.casual.share, pair.casual, context.casual, casual_alone);
+        if likely > 0.0 {
+            (-likely.ln(), true)
+        } else {
+            (self.alone(word) + self.backoff_cost, false)
+        }
+    }
+
+    /// The cost of the buffer ending after `word`, as a weak sentence end.
+    fn end(&self, lexicon: &Lexicon, word: u32) -> f32 {
+        if self.end_weight == 0.0 || word == NO_CONTEXT {
+            return 0.0;
+        }
+        self.end_weight * self.given(lexicon, word, lexicon.boundary()).0
+    }
+}
+
+/// One word of a path, with every part of its cost. `count + spelling + penalty + word -
+/// memory` is what the word adds to the path.
+#[derive(Clone, PartialEq, Debug)]
+pub struct WordCost {
+    pub text: String,
+    /// The bytes of the buffer the word was read from.
+    pub latin: Range<usize>,
+    /// The reading of the word the letters matched.
+    pub reading: Vec<Syl>,
+    /// The cost of the word given the word before it, from the blended counts.
+    pub count: f32,
+    /// True when `count` comes from the pair's own count, false when it comes from the
+    /// word's count with the backoff cost (or with no word before it at all).
+    pub pair_seen: bool,
+    /// The spelling cost of its syllables, weighted.
+    pub spelling: f32,
+    /// The reading's penalty, weighted.
+    pub penalty: f32,
+    /// The fixed cost per word.
+    pub word: f32,
+    /// What the user's memory takes off.
+    pub memory: f32,
+}
+
+/// A path through the buffer with its cost taken apart, for the evaluation tooling.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Explanation {
+    pub text: String,
+    pub words: Vec<WordCost>,
+    /// The weighted cost of the sentence ending after the last word.
+    pub end: f32,
+    /// The whole path: every word's parts, and `end`.
+    pub total: f32,
+}
+
+/// Everything a conversion reads. The engine owns the parts and lends them for one call.
+pub(crate) struct Decoder<'a> {
+    pub lexicon: &'a Lexicon,
+    pub table: &'a SpellingTable,
+    pub weights: &'a Weights,
+    pub costs: &'a Costs,
+    pub memory: &'a UserMemory,
+}
+
+impl Decoder<'_> {
+    /// Ranks readings of `latin`. See `Convert::convert` and docs/spec.md, "Decoder".
+    pub(crate) fn convert(&self, latin: &str, left: &LeftContext) -> Conversion {
+        let mut conversion = Conversion::default();
+        let Some(buffer) = Buffer::parse(latin).filter(|buffer| !buffer.is_empty()) else {
+            return conversion;
+        };
+        let prev = self.word_before(left);
+        let lattice = self.lattice(&buffer, true);
+
+        let found = self.search(
+            &lattice,
+            &lattice.arcs(),
+            buffer.len() + 1,
+            buffer.len(),
+            prev,
+        );
+        for &(cost, _, last) in &found.ends {
+            if conversion.full.len() == FULL_LIMIT {
+                break;
+            }
+            let candidate = self.candidate(&buffer, &lattice, &found.path(last), cost);
+            if conversion.full.iter().all(|c| c.text != candidate.text) {
+                conversion.full.push(candidate);
+            }
+        }
+        self.put_favourite_first(&buffer, prev, &mut conversion.full);
+
+        // A word may be offered at two lengths, sharing its last consonant with the rest or
+        // not. Where only one of them leaves a rest that can be read, that one is offered.
+        let finishes = lattice.finishes();
+        let leaves_a_rest = |edge: &&Edge| finishes[usize::from(edge.next)];
+        let mut completed: Vec<u32> = lattice
+            .starting_at(0)
+            .iter()
+            .filter(leaves_a_rest)
+            .map(|e| e.word)
+            .collect();
+        completed.sort_unstable();
+        let mut firsts: Vec<(usize, f32, &Edge)> = lattice
+            .starting_at(0)
+            .iter()
+            .filter(|edge| leaves_a_rest(edge) || completed.binary_search(&edge.word).is_err())
+            .map(|edge| {
+                let (count, _) = self.costs.given(self.lexicon, prev, edge.word);
+                (
+                    buffer.consumed(edge.next as usize),
+                    count + edge.fixed,
+                    edge,
+                )
+            })
+            .collect();
+        firsts.sort_by(|a, b| {
+            (b.0.cmp(&a.0))
+                .then(a.1.total_cmp(&b.1))
+                .then(a.2.word.cmp(&b.2.word))
+        });
+        for (consumed, cost, edge) in firsts {
+            if conversion.prefix.len() == PREFIX_LIMIT {
+                break;
+            }
+            let text = self.lexicon.text(WordId(edge.word));
+            let shown = |c: &Candidate| c.text == text;
+            if conversion.full.iter().any(shown) || conversion.prefix.iter().any(shown) {
+                continue;
+            }
+            conversion.prefix.push(Candidate {
+                text: text.to_string(),
+                latin_len: consumed,
+                words: vec![self.candidate_word(&buffer, edge)],
+                cost,
+            });
+        }
+        conversion
+    }
+
+    /// The cheapest path over the whole buffer, taken apart; or, with `wanted`, the cheapest
+    /// path whose text is exactly that. `None` when there is no such path.
+    pub(crate) fn explain(
+        &self,
+        latin: &str,
+        left: &LeftContext,
+        wanted: Option<&str>,
+    ) -> Option<Explanation> {
+        let buffer = Buffer::parse(latin).filter(|buffer| !buffer.is_empty())?;
+        let prev = self.word_before(left);
+        let lattice = self.lattice(&buffer, wanted.is_none());
+        let found = match wanted {
+            None => self.search(
+                &lattice,
+                &lattice.arcs(),
+                buffer.len() + 1,
+                buffer.len(),
+                prev,
+            ),
+            Some(text) => self.search_for(&buffer, &lattice, text, prev)?,
+        };
+        let &(total, end, last) = found.ends.first()?;
+
+        let mut words = Vec::new();
+        let mut before = prev;
+        for at in found.path(last) {
+            let edge = &lattice.edges[at as usize];
+            let (count, pair_seen) = self.costs.given(self.lexicon, before, edge.word);
+            words.push(WordCost {
+                text: self.lexicon.text(WordId(edge.word)).to_string(),
+                latin: buffer.bytes(edge.start as usize, edge.stop as usize),
+                reading: self.lexicon.reading_syls(edge.reading).to_vec(),
+                count,
+                pair_seen,
+                spelling: self.weights.spelling_weight * edge.spelling,
+                penalty: self.weights.penalty_weight * edge.penalty,
+                word: self.weights.word_cost,
+                memory: edge.memory,
+            });
+            before = edge.word;
+        }
+        Some(Explanation {
+            text: words.iter().map(|word| word.text.as_str()).collect(),
+            words,
+            end,
+            total,
+        })
+    }
+
+    /// The id of the word the buffer follows: the sentence boundary at a known start, the
+    /// last committed word if the lexicon has it, or else the longest lexicon word that text
+    /// ends with (a host may pass a whole committed phrase).
+    fn word_before(&self, left: &LeftContext) -> u32 {
+        if left.at_start {
+            return self.lexicon.boundary();
+        }
+        let Some(text) = left.last_word.as_deref() else {
+            return NO_CONTEXT;
+        };
+        text.char_indices()
+            .find_map(|(at, _)| self.lexicon.find(&text[at..]))
+            .map_or(NO_CONTEXT, |word| word.0)
+    }
+
+    fn candidate_word(&self, buffer: &Buffer, edge: &Edge) -> CandidateWord {
+        CandidateWord {
+            text: self.lexicon.text(WordId(edge.word)).to_string(),
+            latin: buffer.bytes(edge.start as usize, edge.stop as usize),
+        }
+    }
+
+    /// A reading of the whole buffer from the edges of its path.
+    fn candidate(&self, buffer: &Buffer, lattice: &Lattice, path: &[u32], cost: f32) -> Candidate {
+        let words: Vec<CandidateWord> = path
+            .iter()
+            .map(|&at| self.candidate_word(buffer, &lattice.edges[at as usize]))
+            .collect();
+        Candidate {
+            text: words.iter().map(|word| word.text.as_str()).collect(),
+            latin_len: buffer.consumed(buffer.len()),
+            words,
+            cost,
+        }
+    }
+
+    /// Lists first the text the user settled on for exactly these letters, if the buffer can
+    /// spell it: see `UserMemory::favourite`.
+    fn put_favourite_first(&self, buffer: &Buffer, prev: u32, full: &mut Vec<Candidate>) {
+        let Some(text) = self.memory.favourite(buffer.letters()) else {
+            return;
+        };
+        let mut favourite = match full.iter().position(|candidate| candidate.text == text) {
+            Some(0) => return,
+            Some(at) => full.remove(at),
+            None => {
+                let lattice = self.lattice(buffer, false);
+                let Some(found) = self.search_for(buffer, &lattice, text, prev) else {
+                    return;
+                };
+                let Some(&(cost, _, last)) = found.ends.first() else {
+                    return;
+                };
+                self.candidate(buffer, &lattice, &found.path(last), cost)
+            }
+        };
+        if let Some(best) = full.first() {
+            favourite.cost = favourite.cost.min(best.cost - self.weights.memory_margin);
+        }
+        full.insert(0, favourite);
+        full.truncate(FULL_LIMIT);
+    }
+
+    /// Searches only the paths whose words, joined, are exactly `wanted`. `None` when the
+    /// buffer cannot spell it.
+    ///
+    /// The search runs over pairs of a letter position and a position in `wanted`: an edge
+    /// may be taken from a pair only if its word is what `wanted` holds there.
+    fn search_for(
+        &self,
+        buffer: &Buffer,
+        lattice: &Lattice,
+        wanted: &str,
+        prev: u32,
+    ) -> Option<Found> {
+        let letters = buffer.len();
+        let mut reached: Vec<Vec<usize>> = vec![Vec::new(); letters + 1];
+        reached[0].push(0);
+        let mut steps: Vec<(usize, usize, usize, usize, u32)> = Vec::new();
+        for letter in 0..letters {
+            reached[letter].sort_unstable();
+            reached[letter].dedup();
+            for at in reached[letter].clone() {
+                let rest = &wanted[at..];
+                for (edge_at, edge) in lattice.numbered_at(letter) {
+                    let text = self.lexicon.text(WordId(edge.word));
+                    if rest.starts_with(text) {
+                        let next = edge.next as usize;
+                        reached[next].push(at + text.len());
+                        steps.push((letter, at, next, at + text.len(), edge_at));
+                    }
+                }
+            }
+        }
+        reached[letters].sort_unstable();
+        reached[letters].dedup();
+
+        let mut first = vec![0usize; letters + 2];
+        for letter in 0..=letters {
+            first[letter + 1] = first[letter] + reached[letter].len();
+        }
+        let node = |letter: usize, at: usize| {
+            reached[letter]
+                .binary_search(&at)
+                .ok()
+                .map(|position| first[letter] + position)
+        };
+        let goal = node(letters, wanted.len())?;
+        let arcs: Vec<Arc> = steps
+            .iter()
+            .filter_map(|&(letter, at, next, next_at, edge)| {
+                Some(Arc {
+                    from: node(letter, at)? as u32,
+                    to: node(next, next_at)? as u32,
+                    edge,
+                })
+            })
+            .collect();
+        Some(self.search(lattice, &arcs, first[letters + 1], goal, prev))
+    }
+}
