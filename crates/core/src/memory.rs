@@ -170,6 +170,25 @@ impl UserMemory {
         grew
     }
 
+    /// Sets the lift of an entry already recorded to `nats`, rounded to a hundredth, between
+    /// 0 and [`UserMemory::MAX_LIFT`]. Returns whether there was such an entry.
+    pub fn set_lift(&mut self, latin: &str, before: &str, text: &str, nats: f32) -> bool {
+        let Some(spelling) = UserMemory::spelling(latin) else {
+            return false;
+        };
+        let Some(pick) = self.picks.get_mut(&spelling).and_then(|picks| {
+            picks
+                .iter_mut()
+                .find(|pick| pick.before == before && pick.text == text)
+        }) else {
+            return false;
+        };
+        let lift = num::round(nats.max(0.0) * 100.0);
+        let lift = if lift.is_nan() { 0 } else { lift as u32 };
+        pick.lift = lift.min(UserMemory::MAX_LIFT);
+        true
+    }
+
     /// How many times `text` was picked for `latin` after `before`: 0 when never.
     pub fn count(&self, latin: &str, before: &str, text: &str) -> u32 {
         let Some(spelling) = UserMemory::spelling(latin) else {

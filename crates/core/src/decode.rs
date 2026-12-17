@@ -372,6 +372,19 @@ impl Decoder<'_> {
         conversion
     }
 
+    /// Whether some reading of the whole of `latin` begins with `word`, on the same letters.
+    pub(crate) fn begins_a_reading(&self, latin: &str, word: &CandidateWord) -> bool {
+        let Some(buffer) = Buffer::parse(latin).filter(|buffer| !buffer.is_empty()) else {
+            return false;
+        };
+        let lattice = self.lattice(&buffer, true);
+        let rests = self.rest_costs(&lattice, buffer.len());
+        (lattice.starting_at(0).iter()).any(|edge| {
+            self.candidate_word(&buffer, edge) == *word
+                && (self.rest_after(&lattice, &rests, buffer.len(), edge)).is_some()
+        })
+    }
+
     /// What the rest of the buffer after `edge` costs at best, the sentence end included,
     /// with `edge`'s word as the word before it; `None` when nothing reads the rest.
     fn rest_after(
