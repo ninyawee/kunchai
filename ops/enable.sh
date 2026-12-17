@@ -58,8 +58,8 @@ done
 
 echo "Group \"$group\" (layout ${layout:-none}) has: ${names[*]}"
 echo "It will become: ${names[*]} kunchai"
-read -r -p "Change it? [y/N] " answer
-if [[ $answer != [yY] ]]; then
+read -r -p "Change it? [y/N] " answer || answer=
+if [[ ${answer,,} != y && ${answer,,} != yes ]]; then
     echo "Nothing changed."
     exit 0
 fi

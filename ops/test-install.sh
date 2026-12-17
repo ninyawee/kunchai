@@ -45,7 +45,8 @@ trap 'chmod -R u+w "$checkout"' EXIT
 # The toolchain rust-toolchain.toml pins, found now: under the fake home, rustup would not
 # find its own configuration. Tools run through mise shims keep the real mise configuration
 # (read only); mise's cache and state go to the scratch directory.
-toolchain=$(cd "$repo" && dirname "$(rustup which cargo)")
+cargo_path=$(cd "$repo" && rustup which cargo)
+toolchain=$(dirname "$cargo_path")
 real_home=$HOME
 
 fake_home="$scratch/home r&d"

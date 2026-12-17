@@ -28,8 +28,15 @@ call() {
     busctl --user --json=short call org.fcitx.Fcitx5 /controller org.fcitx.Fcitx.Controller1 "$@"
 }
 
-mapfile -t groups < <(call InputMethodGroups | jq -r '.data[0][]')
+# On its own line, so that a failed call stops the script: fcitx5 not running must not read
+# as "kunchai is in no group".
+if ! reply=$(call InputMethodGroups); then
+    echo "disable.sh cannot reach fcitx5 on the session bus. Is it running? Nothing changed." >&2
+    exit 1
+fi
+mapfile -t groups < <(jq -r '.data[0][]' <<<"$reply")
 found=0
+refused=0
 for group in "${groups[@]}"; do
     info=$(call InputMethodGroupInfo s "$group")
     layout=$(jq -r '.data[0]' <<<"$info")
@@ -49,15 +56,18 @@ for group in "${groups[@]}"; do
     fi
     found=1
     if [[ ${#kept[@]} -eq 0 ]]; then
-        echo "Group \"$group\" has only kunchai. A group cannot be left empty: add another" >&2
-        echo "input method to it first, then run this again. Nothing changed in it." >&2
+        echo "Group \"$group\" has only kunchai. A group cannot be left empty. Put a keyboard" >&2
+        echo "in it first, then run this again; nothing changed in it. For a US keyboard:" >&2
+        echo "  busctl --user call org.fcitx.Fcitx5 /controller org.fcitx.Fcitx.Controller1 \\" >&2
+        echo "    SetInputMethodGroupInfo 'ssa(ss)' \"$group\" us 2 keyboard-us \"\" kunchai \"\"" >&2
+        refused=1
         continue
     fi
 
     echo "Group \"$group\" (layout ${layout:-none}) has: ${names[*]}"
     echo "It will become: ${kept[*]}"
-    read -r -p "Change it? [y/N] " answer
-    if [[ $answer != [yY] ]]; then
+    read -r -p "Change it? [y/N] " answer || answer=
+    if [[ ${answer,,} != y && ${answer,,} != yes ]]; then
         echo "Group \"$group\" not changed."
         continue
     fi
@@ -69,3 +79,4 @@ done
 if [[ $found -eq 0 ]]; then
     echo "kunchai is in no input method group. Nothing to do."
 fi
+exit "$refused"

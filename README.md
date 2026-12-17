@@ -42,7 +42,7 @@ Type letters; the Latin stays underlined while candidates show in a popup.
 
 Spell the way Thai chat romanization goes: no tones, `ee` for อี, `oo` for อู, plain `k p t` for both ก/ค, ป/พ, ต/ท. `r` and `l` may swap and a cluster's second consonant may be dropped (`pai` for ปลาย). Words can run together without spaces.
 
-When the first candidate is wrong, pick the right one. kunchai remembers the pick: a candidate that covers everything you typed is offered first after one or two picks. A candidate that covers only the first word is remembered as a choice for that word's letters. Accepting the first candidate teaches it nothing.
+When the first candidate is wrong, pick the right one. kunchai remembers the pick: a candidate that covers everything you typed is offered first after one or two picks. A candidate that covers only the first word is remembered as a choice for that word's letters, so it also shows up for those letters inside other things you type; picking the usual word once puts that back. Accepting the first candidate teaches it nothing.
 
 The last candidate on the first page is always the Latin as typed. A candidate that covers only the start of what you typed commits that word and keeps the rest.
 
