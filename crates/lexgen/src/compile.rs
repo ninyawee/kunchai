@@ -33,6 +33,10 @@ impl Sink for LexiconBuilder {
     fn set_totals(&mut self, formal: u64, casual: u64) {
         LexiconBuilder::set_totals(self, formal, casual);
     }
+
+    fn set_sentences(&mut self, formal: u64, casual: u64) {
+        LexiconBuilder::set_sentences(self, formal, casual);
+    }
 }
 
 /// The core's readers.

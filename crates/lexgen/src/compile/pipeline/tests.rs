@@ -127,6 +127,7 @@ const TOY: Readers = Readers {
 #[derive(Debug, PartialEq)]
 enum Call {
     Totals(u64, u64),
+    Sentences(u64, u64),
     Word(String, u32, u32, Vec<(String, f32)>),
     Pair(Option<u32>, Option<u32>, u32, u32),
 }
@@ -166,6 +167,10 @@ impl Sink for Recorder {
 
     fn set_totals(&mut self, formal: u64, casual: u64) {
         self.calls.push(Call::Totals(formal, casual));
+    }
+
+    fn set_sentences(&mut self, formal: u64, casual: u64) {
+        self.calls.push(Call::Sentences(formal, casual));
     }
 }
 
@@ -472,6 +477,7 @@ fn counted_sources() -> Sources {
                 (Some("คน".into()), Some("เป้น".into()), 50),
                 (None, None, 90),
             ],
+            ..Counts::default()
         },
         casual: Counts {
             words: vec![("คน".into(), 20), ("มา".into(), 9), ("ป่ะ".into(), 4)],
@@ -480,6 +486,7 @@ fn counted_sources() -> Sources {
                 (Some("มา".into()), None, 1),
                 (Some("คน".into()), Some("มา".into()), 3),
             ],
+            ..Counts::default()
         },
         ..Sources::default()
     }
@@ -495,6 +502,46 @@ fn counts_only_for_lexicon_words() {
     assert_eq!(sink.calls[0], Call::Totals(150, 33));
     assert_eq!((report.formal_covered, report.formal_total), (140, 150));
     assert_eq!((report.casual_covered, report.casual_total), (29, 33));
+}
+
+#[test]
+fn unlisted_tokens_count_in_the_totals_and_sentences_pass_through() {
+    let mut sources = counted_sources();
+    sources.formal.rest = 1000;
+    sources.formal.sentences = 70;
+    sources.casual.sentences = 8;
+    let (sink, report) = build(&sources);
+    assert_eq!(sink.calls[0], Call::Totals(1150, 33));
+    assert_eq!(sink.calls[1], Call::Sentences(70, 8));
+    assert_eq!((report.formal_covered, report.formal_total), (140, 1150));
+}
+
+#[test]
+fn pairs_after_a_boosted_word_grow_with_it() {
+    let mut sources = counted_sources();
+    // คน: casual 20 in the corpus, 60 more from extra.tsv, so its casual pairs grow 4 times;
+    // its formal count is not boosted and its formal pairs stay.
+    sources.extra = vec![ExtraRow {
+        word: "คน".into(),
+        casual: 60,
+        ..ExtraRow::default()
+    }];
+    let (sink, _) = build(&sources);
+    assert_eq!(sink.counts_of("คน"), Some((100, 80)));
+    let pairs = sink.pairs();
+    // Ids: คน 0, ดี 1, มา 2. (คน, มา) was 3 casual; the boundary pair before คน is not after it.
+    assert!(
+        pairs.contains(&&Call::Pair(Some(0), Some(2), 0, 12)),
+        "{pairs:?}"
+    );
+    assert!(
+        pairs.contains(&&Call::Pair(None, Some(0), 30, 2)),
+        "{pairs:?}"
+    );
+    assert!(
+        pairs.contains(&&Call::Pair(Some(0), Some(1), 12, 0)),
+        "{pairs:?}"
+    );
 }
 
 #[test]
@@ -555,10 +602,12 @@ fn report_lists_the_most_frequent_dropped_words() {
         formal: Counts {
             words: vec![("ฮึ่ม".into(), 3), ("อึ๋ย".into(), 1)],
             pairs: vec![],
+            ..Counts::default()
         },
         casual: Counts {
             words: vec![("อึ๋ย".into(), 5)],
             pairs: vec![],
+            ..Counts::default()
         },
         ..Sources::default()
     };

@@ -110,7 +110,8 @@ chat spellings, and words of the user's examples in docs/spec.md that no source 
 (คุณแม่, ปลายประสาท, โรคปลายประสาท). `ipa` is in Wiktionary's notation, read by the same reader;
 empty means the word is read like any other (dictionary, then composition, then rules).
 `formal` and `casual` are counts added to the corpus counts, and to the totals, to give chat
-particles a sensible standing.
+particles a sensible standing. The build scales the pairs that start with such a word (its
+sentence end included) by the same factor, so what follows the word keeps its share.
 
 ### Size
 

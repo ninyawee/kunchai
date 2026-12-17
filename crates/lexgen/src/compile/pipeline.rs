@@ -21,8 +21,11 @@
 //!    in `extra.tsv`.
 //! 5. Pair counts below each register's threshold are dropped; the rest are mapped to word ids,
 //!    an empty token being a sentence boundary, and pairs with a word outside the lexicon are
-//!    dropped.
-//! 6. Totals per register are the sums of that register's word counts, plus `extra.tsv`'s.
+//!    dropped. When `extra.tsv` adds to a word's count in a register, the pairs that start
+//!    with that word in that register (its sentence end included) grow by the same factor, so
+//!    what follows the word keeps its share.
+//! 6. Totals per register are the sums of that register's word counts (listed or not), plus
+//!    `extra.tsv`'s; the number of sentences is the snapshot's.
 //!
 //! Everything is visited in sorted order, so the same sources give the same calls to the sink.
 
@@ -55,6 +58,8 @@ pub trait Sink {
     fn add_bigram(&mut self, prev: Option<WordId>, next: Option<WordId>, formal: u32, casual: u32);
     /// The number of word tokens each register's counts were taken from.
     fn set_totals(&mut self, formal: u64, casual: u64);
+    /// The number of sentences each register's pairs were taken from.
+    fn set_sentences(&mut self, formal: u64, casual: u64);
 }
 
 /// One row of `wiktionary.tsv`.
@@ -80,6 +85,10 @@ pub struct ExtraRow {
 pub struct Counts {
     pub words: Vec<(String, u64)>,
     pub pairs: Vec<(Option<String>, Option<String>, u64)>,
+    /// Tokens of words not listed in `words`: part of the register's total.
+    pub rest: u64,
+    /// The number of sentences the pairs were counted from; 0 when unknown.
+    pub sentences: u64,
 }
 
 /// Everything the build reads, in the order of the snapshot files.
@@ -473,9 +482,10 @@ pub fn run(
         .collect();
     let extra_formal: u64 = extra.values().map(|e| e.0).sum();
     let extra_casual: u64 = extra.values().map(|e| e.1).sum();
-    report.formal_total = formal_words.values().sum::<u64>() + extra_formal;
-    report.casual_total = casual_words.values().sum::<u64>() + extra_casual;
+    report.formal_total = formal_words.values().sum::<u64>() + sources.formal.rest + extra_formal;
+    report.casual_total = casual_words.values().sum::<u64>() + sources.casual.rest + extra_casual;
     sink.set_totals(report.formal_total, report.casual_total);
+    sink.set_sentences(sources.formal.sentences, sources.casual.sentences);
 
     for entry in &mut report.dropped {
         entry.1 = formal_words.get(entry.0.as_str()).copied().unwrap_or(0);
@@ -512,28 +522,43 @@ pub fn run(
             Some(word) => ids.get(word.as_str()).map(|id| Some(*id)),
         }
     };
+    // A pair after a word that extra.tsv boosts grows by the word's boost: the corpus count
+    // and the added count, over the corpus count.
+    let boost = |word: &Option<String>, corpus: &BTreeMap<&str, u64>, formal: bool| {
+        let word = word.as_deref()?;
+        let (f, c) = extra.get(word).map(|e| (e.0, e.1))?;
+        let added = if formal { f } else { c };
+        let seen = corpus.get(word).copied().unwrap_or(0);
+        (added > 0 && seen > 0).then_some((seen + added, seen))
+    };
     type Pair = (Option<WordId>, Option<WordId>);
     let mut pairs: BTreeMap<Pair, (u64, u64)> = BTreeMap::new();
-    for (counts, min, kept, formal) in [
+    for (counts, words, min, kept, formal) in [
         (
             &sources.formal,
+            &formal_words,
             settings.min_formal_pair,
             &mut report.formal_pairs,
             true,
         ),
         (
             &sources.casual,
+            &casual_words,
             settings.min_casual_pair,
             &mut report.casual_pairs,
             false,
         ),
     ] {
-        for (prev, next, count) in &counts.pairs {
-            if *count < min || (prev.is_none() && next.is_none()) {
+        for (prev_word, next, count) in &counts.pairs {
+            if *count < min || (prev_word.is_none() && next.is_none()) {
                 continue;
             }
-            let (Some(prev), Some(next)) = (token(prev), token(next)) else {
+            let (Some(prev), Some(next)) = (token(prev_word), token(next)) else {
                 continue;
+            };
+            let count = &match boost(prev_word, words, formal) {
+                Some((num, den)) => (count * num + den / 2) / den,
+                None => *count,
             };
             let entry = pairs.entry((prev, next)).or_default();
             if formal {
