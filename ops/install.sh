@@ -28,15 +28,19 @@ build_dir=
 while [[ $# -gt 0 ]]; do
     case $1 in
         --skip-lexicon) skip_lexicon=true ;;
-        --build-dir)
-            if [[ $# -lt 2 || -z $2 ]]; then
+        --build-dir | --build-dir=*)
+            if [[ $1 == --build-dir ]]; then
+                build_dir=${2-}
+                [[ $# -lt 2 ]] || shift
+            else
+                build_dir=${1#--build-dir=}
+            fi
+            # An empty value (often an unset variable) must not mean "build in the checkout".
+            if [[ -z $build_dir ]]; then
                 echo "install.sh: --build-dir needs a directory" >&2
                 exit 2
             fi
-            build_dir=$2
-            shift
             ;;
-        --build-dir=*) build_dir=${1#--build-dir=} ;;
         *) echo "install.sh: unknown argument '$1'" >&2; exit 2 ;;
     esac
     shift

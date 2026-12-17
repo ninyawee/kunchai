@@ -57,6 +57,16 @@ run() {
         PATH="$toolchain:$PATH" PREFIX_HOME="$fake_home" "$@"
 }
 
+echo "== an empty --build-dir is refused, in both spellings"
+for args in "--build-dir=" "--build-dir|"; do
+    IFS='|' read -r -a argv <<<"$args"
+    [[ $args == *'|' ]] && argv+=("")
+    status=0
+    run "$checkout/ops/install.sh" "${argv[@]}" >"$scratch/empty.log" 2>&1 || status=$?
+    [[ $status -eq 2 ]] || fail "install.sh with an empty --build-dir ($args) exited $status, not 2"
+    grep -q "needs a directory" "$scratch/empty.log" || fail "no message for an empty --build-dir"
+done
+
 echo "== install"
 run "$checkout/ops/install.sh" --build-dir "$scratch/build" >"$scratch/install.log" 2>&1 ||
     fail "install.sh failed; see $scratch/install.log"
