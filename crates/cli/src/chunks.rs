@@ -51,15 +51,13 @@ pub fn is_buffer(piece: &str) -> bool {
         && piece.bytes().all(|b| b.is_ascii_alphabetic() || b == b'\'')
 }
 
-/// Converts `line` piece by piece. The first piece is converted as the start of a sentence;
-/// each later one with the last word of the piece before it. A piece the engine cannot take
-/// is kept as typed and leaves the next piece with no known left context. An empty piece
-/// (two spaces in a row) is kept and changes nothing.
+/// Converts `line` piece by piece, with the left context a session gives when the line is
+/// typed into it: the first piece with none (a session never knows it is at the start of a
+/// sentence), each later one with the last word of the piece before it, as after Space. A
+/// piece the engine cannot take is kept as typed and leaves the next piece with no known
+/// left context. An empty piece (two spaces in a row) is kept and changes nothing.
 pub fn convert_line(engine: &dyn Convert, line: &str) -> Vec<Chunk> {
-    let mut left = LeftContext {
-        last_word: None,
-        at_start: true,
-    };
+    let mut left = LeftContext::default();
     let mut chunks = Vec::new();
     for piece in line.split(' ') {
         if piece.is_empty() {
@@ -102,6 +100,7 @@ pub fn joined(chunks: &[Chunk]) -> String {
 mod tests {
     use super::*;
     use kunchai_core::convert::{Candidate, CandidateWord};
+    use kunchai_core::session::{Key, Session};
     use kunchai_core::toy::ToyEngine;
     use std::cell::RefCell;
 
@@ -154,11 +153,9 @@ mod tests {
         fn learn(&mut self, _latin: &str, _picked: &Candidate, _over: Option<&Candidate>) {}
     }
 
+    /// What a session converts its first buffer with.
     fn start() -> LeftContext {
-        LeftContext {
-            last_word: None,
-            at_start: true,
-        }
+        LeftContext::default()
     }
 
     fn after(word: &str) -> LeftContext {
@@ -248,6 +245,38 @@ mod tests {
                 ("kai".to_string(), after("กิน")),
             ]
         );
+    }
+
+    /// Types `line` into a session, committing each piece's first row with Space and typing
+    /// the space after it, and returns the context each whole piece was converted with.
+    fn contexts_a_session_gives(engine: &mut Recorder, line: &str) -> Vec<(String, LeftContext)> {
+        let mut session = Session::new();
+        for piece in line.split(' ') {
+            for letter in piece.chars() {
+                session.handle_key(Key::Char(letter), engine);
+            }
+            session.handle_key(Key::Space, engine);
+            session.handle_key(Key::Space, engine);
+        }
+        let pieces: Vec<&str> = line.split(' ').collect();
+        let mut seen = engine.seen();
+        seen.retain(|(latin, _)| pieces.contains(&latin.as_str()));
+        seen
+    }
+
+    #[test]
+    fn each_piece_gets_the_context_a_session_would_give_it() {
+        let readings: &[(&str, &[&str])] = &[
+            ("kunmaechop", &["คุณแม่", "ชอบ"]),
+            ("kin", &["กิน"]),
+            ("kai", &["ไข่"]),
+        ];
+        let line = "kunmaechop kin kai";
+        let mut typed = Recorder::new(readings);
+        let in_a_session = contexts_a_session_gives(&mut typed, line);
+        let converted = Recorder::new(readings);
+        convert_line(&converted, line);
+        assert_eq!(converted.seen(), in_a_session);
     }
 
     #[test]

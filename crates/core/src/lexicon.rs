@@ -552,10 +552,10 @@ impl Lexicon {
         let mut pair_counts = Vec::new();
         let mut after_prev = 0u64;
         for _ in 0..rows {
-            let prev = after_prev + file.varint("a pair's first word")?;
-            if prev > u64::from(words) {
+            let prev = after_prev.checked_add(file.varint("a pair's first word")?);
+            let Some(prev) = prev.filter(|&prev| prev <= u64::from(words)) else {
                 return corrupt("a pair's first word is not in the word list");
-            }
+            };
             after_prev = prev + 1;
             row_start.resize(prev as usize + 1, pair_next.len() as u32);
             let entries = file.count(PAIR_BYTES, "a row's number of pairs")?;
@@ -564,10 +564,10 @@ impl Lexicon {
             }
             let mut after_next = 0u64;
             for _ in 0..entries {
-                let next = after_next + file.varint("a pair's second word")?;
-                if next > u64::from(words) {
+                let next = after_next.checked_add(file.varint("a pair's second word")?);
+                let Some(next) = next.filter(|&next| next <= u64::from(words)) else {
                     return corrupt("a pair's second word is not in the word list");
-                }
+                };
                 after_next = next + 1;
                 pair_next.push(next as u32);
                 pair_counts.push(Counts {
@@ -723,7 +723,7 @@ impl Lexicon {
     /// `pair` by raw id, with the boundary as `boundary()`. `None` when the pair was not seen.
     pub(crate) fn pair_by_id(&self, prev: u32, next: u32) -> Option<Counts> {
         let prev = prev as usize;
-        if prev + 1 >= self.row_start.len() {
+        if prev >= self.row_start.len().saturating_sub(1) {
             return None;
         }
         let row = self.row_start[prev] as usize..self.row_start[prev + 1] as usize;
@@ -883,6 +883,57 @@ mod tests {
             Lexicon::from_bytes(&bytes).err(),
             Some(LexiconError::Corrupt(
                 "the number of words is more than the file holds".into()
+            ))
+        );
+    }
+
+    /// A sealed file of one word, ก, whose pair rows are `rows`: the bytes of the pair
+    /// section after its row count, which is `count`.
+    fn one_word_with_pair_rows(count: u64, rows: &[u64]) -> Vec<u8> {
+        let mut builder = LexiconBuilder::new();
+        let ko = syl(Onset::K, Vowel::O, true, Coda::None);
+        builder.add_word("ก", 1, 1, &[reading(&[ko], 0.0)]);
+        let mut bytes = builder.build();
+        // With no pairs the body ends in a row count of zero, one byte.
+        let body = bytes.len() - 8;
+        assert_eq!(bytes[body - 1], 0);
+        bytes.truncate(body - 1);
+        put_varint(&mut bytes, count);
+        for &number in rows {
+            put_varint(&mut bytes, number);
+        }
+        bytes.extend_from_slice(&[0; 8]);
+        reseal(&mut bytes);
+        bytes
+    }
+
+    #[test]
+    fn a_pair_id_that_would_overflow_is_refused() {
+        // Each row: first word (after the last), entries, then per entry the second word
+        // (after the last) and two counts.
+        let good = one_word_with_pair_rows(2, &[0, 1, 0, 1, 1, 0, 1, 0, 1, 1]);
+        let lexicon = Lexicon::from_bytes(&good).expect("two rows, (ก, ก) and (boundary, ก)");
+        assert_eq!(
+            lexicon.pair_by_id(1, 0),
+            Some(Counts {
+                formal: 1,
+                casual: 1
+            })
+        );
+        // The second row's first word, u64::MAX after the first row's.
+        let first = one_word_with_pair_rows(2, &[0, 1, 0, 1, 1, u64::MAX, 1, 0, 1, 1]);
+        assert_eq!(
+            Lexicon::from_bytes(&first).err(),
+            Some(LexiconError::Corrupt(
+                "a pair's first word is not in the word list".into()
+            ))
+        );
+        // A row's second entry, u64::MAX after its first.
+        let second = one_word_with_pair_rows(1, &[0, 2, 0, 1, 1, u64::MAX, 1, 1]);
+        assert_eq!(
+            Lexicon::from_bytes(&second).err(),
+            Some(LexiconError::Corrupt(
+                "a pair's second word is not in the word list".into()
             ))
         );
     }

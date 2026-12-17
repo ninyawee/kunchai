@@ -128,9 +128,9 @@ impl Decoder<'_> {
                 let edge = &lattice.edges[arc.edge as usize];
                 let mut best = [(f32::INFINITY, START); PATHS_PER_WORD];
                 for (offset, same_word) in group_offsets(&kept) {
-                    let (count, _) = self.costs.given(self.lexicon, same_word[0].word, edge.word);
+                    let added = self.added(lattice, same_word[0].word, edge);
                     for (position, step) in same_word.iter().enumerate() {
-                        let cost = step.cost + count + edge.fixed;
+                        let cost = step.cost + added;
                         let Some(slot) = best.iter().position(|&(other, _)| cost < other) else {
                             // Paths of one word are in ascending order of cost.
                             break;

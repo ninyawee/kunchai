@@ -24,8 +24,11 @@ pub(crate) struct Edge {
     pub spelling: f32,
     /// The reading's penalty, unweighted.
     pub penalty: f32,
-    /// What the user's memory takes off.
+    /// What the user's memory takes off whatever the word before.
     pub memory: f32,
+    /// Where this edge's lifts that hold only after one word start and end in
+    /// `Lattice::lifts`.
+    pub lifts: (u32, u32),
     /// What the edge adds to a path whatever comes before it: weighted spelling and penalty,
     /// the cost per word, less `memory`.
     pub fixed: f32,
@@ -34,6 +37,9 @@ pub(crate) struct Edge {
 /// Every edge, ordered by `start`.
 pub(crate) struct Lattice {
     pub edges: Vec<Edge>,
+    /// The user's memory for one word after another: the word before, and how much the
+    /// edge is made cheaper after it. Edges point into this with `Edge::lifts`.
+    pub lifts: Vec<(u32, f32)>,
     /// For each letter, where its edges start in `edges`; one more entry closes the last.
     first: Vec<u32>,
 }
@@ -48,6 +54,17 @@ impl Lattice {
     pub(crate) fn numbered_at(&self, letter: usize) -> impl Iterator<Item = (u32, &Edge)> {
         let first = self.first[letter];
         (first..).zip(self.starting_at(letter))
+    }
+
+    /// What the user's memory takes off `edge` when `prev` is the word before it, besides
+    /// `Edge::memory`.
+    pub(crate) fn lift_after(&self, edge: &Edge, prev: u32) -> f32 {
+        let (start, end) = edge.lifts;
+        self.lifts[start as usize..end as usize]
+            .iter()
+            .filter(|&&(before, _)| before == prev)
+            .map(|&(_, lift)| lift)
+            .sum()
     }
 
     /// The lattice as a graph over letter positions, for a search of the whole buffer.
@@ -111,6 +128,7 @@ impl Walk<'_> {
                         spelling: cost,
                         penalty: sounding.penalty,
                         memory: 0.0,
+                        lifts: (0, 0),
                         fixed: 0.0,
                     });
                 }
@@ -137,6 +155,7 @@ impl Decoder<'_> {
 
         let mut lattice = Lattice {
             edges: Vec::new(),
+            lifts: Vec::new(),
             first: Vec::with_capacity(letters + 2),
         };
         let mut starts_a_word = vec![false; letters + 1];
@@ -171,7 +190,7 @@ impl Decoder<'_> {
             found.dedup_by_key(|edge| (edge.stop, edge.next, edge.word));
 
             for same_letters in found.chunk_by_mut(|a, b| a.stop == b.stop) {
-                self.remember(buffer, same_letters);
+                self.remember(buffer, same_letters, &mut lattice.lifts);
             }
             let first = lattice.edges.len();
             for same_stretch in found.chunk_by_mut(|a, b| (a.stop, a.next) == (b.stop, b.next)) {
@@ -209,51 +228,31 @@ impl Decoder<'_> {
         lattice
     }
 
-    /// Applies the user's memory to the edges that spell one stretch of letters. Each word
-    /// picked most for exactly these letters that is behind the best word not so picked is
-    /// made cheaper, until it is `Weights::memory_margin` ahead of that word. A single pick
-    /// moves it `Weights::memory_once` of the way. A picked word that is ahead already is
-    /// left alone, so accepting the usual reading never changes a ranking.
-    fn remember(&self, buffer: &Buffer, edges: &mut [Edge]) {
+    /// Applies the user's memory to the edges that spell one stretch of letters: each word
+    /// remembered for exactly these letters is made cheaper by its lift, on every edge it has
+    /// here, so a word whose last consonant is shared keeps the cost of sharing it. A lift
+    /// that holds only after one word goes to `lifts` for the search to apply.
+    fn remember(&self, buffer: &Buffer, edges: &mut [Edge], lifts: &mut Vec<(u32, f32)>) {
         let Some(first) = edges.first() else {
             return;
         };
         let letters = &buffer.letters()[usize::from(first.start)..usize::from(first.stop)];
         let picks = self.memory.picks(letters);
-        let Some(most) = picks.iter().map(|pick| pick.count).max() else {
-            return;
-        };
-        let picked: Vec<u32> = picks
-            .iter()
-            .filter(|pick| pick.count == most)
-            .filter_map(|pick| self.lexicon.find(&pick.text))
-            .map(|word| word.0)
-            .collect();
-        let likelihood = |edge: &Edge| self.costs.alone(edge.word) + edge.fixed;
-        let best_other = edges
-            .iter()
-            .filter(|edge| !picked.contains(&edge.word))
-            .map(likelihood)
-            .fold(f32::INFINITY, f32::min);
-        if !best_other.is_finite() {
+        if picks.is_empty() {
             return;
         }
-        let part = if most >= 2 {
-            1.0
-        } else {
-            self.weights.memory_once.clamp(0.0, 1.0)
-        };
         for edge in edges.iter_mut() {
-            let behind = likelihood(edge) - best_other;
-            if behind > 0.0 && picked.contains(&edge.word) {
-                let wanted = PICKED_SPREAD * behind - self.weights.memory_margin;
-                edge.memory = (behind - wanted) * part;
-                edge.fixed -= edge.memory;
+            let text = self.lexicon.text(crate::lexicon::WordId(edge.word));
+            let start = lifts.len() as u32;
+            for pick in picks.iter().filter(|pick| pick.text == text) {
+                if pick.before.is_empty() {
+                    edge.memory += pick.lift();
+                } else if let Some(before) = self.lexicon.find(&pick.before) {
+                    lifts.push((before.0, pick.lift()));
+                }
             }
+            edge.lifts = (start, lifts.len() as u32);
+            edge.fixed -= edge.memory;
         }
     }
 }
-
-/// Picked words that memory moves ahead keep their order among themselves: each keeps this
-/// part of the distance it was behind by.
-const PICKED_SPREAD: f32 = 0.01;

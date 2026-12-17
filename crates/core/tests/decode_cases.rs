@@ -534,3 +534,45 @@ fn the_explanation_adds_up_to_the_cost_of_the_first_candidate() {
     assert_eq!(engine.explain_text("ngannakmai", &left, "งานหนัก"), None);
     assert_eq!(engine.explain("zzz", &left), None);
 }
+
+fn prefix_rest<'c>(engine: &Engine, latin: &'c str, word: &str) -> &'c str {
+    let conversion = convert(engine, latin);
+    let row = conversion
+        .prefix
+        .iter()
+        .find(|row| row.text == word)
+        .unwrap_or_else(|| panic!("`{latin}` does not offer {word} alone"));
+    &latin[row.latin_len..]
+}
+
+#[test]
+fn a_first_word_offered_alone_leaves_what_the_first_reading_leaves() {
+    // `deeh` and `mar` also spell ดี and มา (a silent h, and `ar` for a long a), and the
+    // rest each would leave, `ok` and `oy`, is a common word. The first reading of the
+    // whole buffer takes the h or r, so the first word alone takes it too.
+    let words = || {
+        Lex::new()
+            .word("ดี", "di:", 900)
+            .word("หก", "hok", 50)
+            .word("อก", "ok", 900)
+            .word("มา", "ma:", 900)
+            .word("ร้อย", "ro:y", 50)
+            .word("อ้อย", "o:y", 900)
+    };
+    let engine = words().engine();
+    let cases = [("deehok", "ดี", "ดีอก", "ok"), ("maroi", "มา", "มาอ้อย", "oi")];
+    for (latin, word, lead, rest) in cases {
+        assert_eq!(first(&engine, latin), lead);
+        assert_eq!(prefix_rest(&engine, latin, word), rest, "{latin}");
+    }
+    // When the first reading does not begin with the word, a word readable with and
+    // without a following h or r is offered without it, and the letter starts the next.
+    let engine = words()
+        .word("ดีอก", "di:.ok", 5000)
+        .word("มาอ้อย", "ma:.o:y", 5000)
+        .engine();
+    for (latin, word, rest) in [("deehok", "ดี", "hok"), ("maroi", "มา", "roi")] {
+        assert_ne!(convert(&engine, latin).full[0].words[0].text, word);
+        assert_eq!(prefix_rest(&engine, latin, word), rest, "{latin}");
+    }
+}
