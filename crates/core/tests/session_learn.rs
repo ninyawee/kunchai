@@ -4,7 +4,7 @@
 mod kit;
 
 use kit::Lex;
-use kunchai_core::convert::Convert;
+use kunchai_core::convert::{Convert, LeftContext};
 use kunchai_core::session::{Key, Session};
 
 fn forest_aunt_or_particle() -> Lex {
@@ -83,4 +83,163 @@ fn accepting_the_first_row_changes_no_ranking() {
     }
     assert_eq!(engine.convert("paipa", &Default::default()), before);
     assert_eq!(engine.export_memory(), "");
+}
+
+// ---- Changes of mind, and the word before -----------------------------------------------
+
+/// The left context after committing `word`.
+fn after(word: &str) -> LeftContext {
+    LeftContext {
+        last_word: Some(word.to_string()),
+        at_start: false,
+    }
+}
+
+/// Starts afresh and, with `prev`, types it and accepts its first row, which must be
+/// `prev_word`: the next buffer then follows that word.
+fn start_after(session: &mut Session, engine: &mut dyn Convert, prev: Option<(&str, &str)>) {
+    session.reset();
+    if let Some((latin, word)) = prev {
+        assert_eq!(type_and(session, engine, latin, Key::Space), word);
+        assert_eq!(session.left_context(), &after(word));
+    }
+}
+
+/// Picks `text` for `latin` after `prev`, by its digit, until it is the first row. Returns
+/// how many picks that took: 0 when it was first already.
+fn picks_until_first(
+    session: &mut Session,
+    engine: &mut dyn Convert,
+    prev: Option<(&str, &str)>,
+    latin: &str,
+    text: &str,
+) -> usize {
+    for picks in 0..=3 {
+        start_after(session, engine, prev);
+        for c in latin.chars() {
+            session.handle_key(Key::Char(c), engine);
+        }
+        let rows = session.view().rows;
+        if rows[0].text == text {
+            session.handle_key(Key::Escape, engine);
+            return picks;
+        }
+        let at = rows
+            .iter()
+            .position(|row| row.text == text)
+            .unwrap_or_else(|| panic!("{text} is not on the first page of `{latin}`"));
+        let digit = char::from(b'1' + at as u8);
+        let result = session.handle_key(Key::Char(digit), engine);
+        assert_eq!(result.commit.as_deref(), Some(text));
+    }
+    panic!("{text} is not first for `{latin}` after three picks");
+}
+
+/// learn-4: the spec's "at most two picks" holds each time the user changes their mind, with
+/// no word before and after a word, and an accepted choice stays where it is.
+#[test]
+fn a_change_of_mind_takes_at_most_two_picks_each_way() {
+    for prev in [None, Some(("pai", "ไป"))] {
+        let mut engine = forest_aunt_or_particle().engine();
+        let mut session = Session::new();
+        start_after(&mut session, &mut engine, prev);
+        assert_eq!(first_row(&mut session, &mut engine, "pa"), "ป่า");
+        // To the particle, to the aunt, back to the particle, back to the engine's own
+        // first choice, and away from it again.
+        for (round, word) in ["ป่ะ", "ป้า", "ป่ะ", "ป่า", "ป้า"].into_iter().enumerate()
+        {
+            let picks = picks_until_first(&mut session, &mut engine, prev, "pa", word);
+            assert!(
+                (1..=2).contains(&picks),
+                "change {round} after {prev:?}: {word} took {picks} picks"
+            );
+            // Accepting it from now on teaches nothing and moves nothing.
+            let memory = engine.export_memory();
+            for _ in 0..3 {
+                start_after(&mut session, &mut engine, prev);
+                assert_eq!(type_and(&mut session, &mut engine, "pa", Key::Space), word);
+            }
+            assert_eq!(engine.export_memory(), memory);
+        }
+    }
+}
+
+/// The session tells the engine the word the buffer followed, as it was before the commit:
+/// a pick after a word is kept for that word and changes nothing anywhere else.
+#[test]
+fn a_pick_after_a_word_is_kept_for_that_word_only() {
+    let mut engine = forest_aunt_or_particle().word("กิน", "kin", 2000).engine();
+    let mut session = Session::new();
+    let alone = engine.convert("pa", &LeftContext::default());
+    let after_eat = engine.convert("pa", &after("กิน"));
+
+    let go = Some(("pai", "ไป"));
+    let picks = picks_until_first(&mut session, &mut engine, go, "pa", "ป่ะ");
+    assert!((1..=2).contains(&picks), "{picks} picks");
+    let memory = engine.export_memory();
+    assert_eq!(memory.lines().count(), 1, "{memory}");
+    assert!(memory.starts_with("pa\tไป\tป่ะ\t"), "{memory}");
+
+    // With no word before, and after another word, `pa` is what it was.
+    assert_eq!(engine.convert("pa", &LeftContext::default()), alone);
+    assert_eq!(engine.convert("pa", &after("กิน")), after_eat);
+    start_after(&mut session, &mut engine, None);
+    assert_eq!(first_row(&mut session, &mut engine, "pa"), "ป่า");
+    start_after(&mut session, &mut engine, Some(("kin", "กิน")));
+    assert_eq!(first_row(&mut session, &mut engine, "pa"), "ป่า");
+
+    // A pick with no word before is its own entry and leaves the one after ไป alone.
+    let picks = picks_until_first(&mut session, &mut engine, None, "pa", "ป้า");
+    assert!((1..=2).contains(&picks), "{picks} picks");
+    let memory = engine.export_memory();
+    assert!(memory.contains("pa\t\tป้า\t"), "{memory}");
+    assert!(memory.contains("pa\tไป\tป่ะ\t"), "{memory}");
+}
+
+/// A buffer committed word by word with digits: each rest is converted after the word just
+/// committed, and what is picked there is remembered after that word.
+#[test]
+fn committing_word_by_word_teaches_each_word_after_the_one_before() {
+    let mut engine = forest_aunt_or_particle().engine();
+    let mut session = Session::new();
+    assert_eq!(first_row(&mut session, &mut engine, "paipa"), "ไปป่า");
+    let digit_of = |session: &Session, text: &str| {
+        let rows = session.view().rows;
+        let at = rows.iter().position(|row| row.text == text);
+        char::from(b'1' + at.unwrap_or_else(|| panic!("{text} is not in {rows:?}")) as u8)
+    };
+    for _ in 0..2 {
+        session.reset();
+        for c in "paipa".chars() {
+            session.handle_key(Key::Char(c), &mut engine);
+        }
+        // The first word alone: it begins the first row, so it teaches nothing.
+        let memory = engine.export_memory();
+        let digit = digit_of(&session, "ไป");
+        let result = session.handle_key(Key::Char(digit), &mut engine);
+        assert_eq!(result.commit.as_deref(), Some("ไป"));
+        assert_eq!(engine.export_memory(), memory);
+        assert_eq!(session.view().preedit, "pa");
+        assert_eq!(session.left_context(), &after("ไป"));
+        // The rest, after ไป.
+        let digit = digit_of(&session, "ป่ะ");
+        let result = session.handle_key(Key::Char(digit), &mut engine);
+        assert_eq!(result.commit.as_deref(), Some("ป่ะ"));
+        assert!(!session.is_composing());
+    }
+    let memory = engine.export_memory();
+    assert_eq!(memory.lines().count(), 1, "{memory}");
+    assert!(memory.starts_with("pa\tไป\tป่ะ\t"), "{memory}");
+    session.reset();
+    assert_eq!(first_row(&mut session, &mut engine, "paipa"), "ไปป่ะ");
+    assert_eq!(first_row(&mut session, &mut engine, "pa"), "ป่า");
+    // Committing the taught reading word by word again changes nothing.
+    for c in "paipa".chars() {
+        session.handle_key(Key::Char(c), &mut engine);
+    }
+    let digit = digit_of(&session, "ไป");
+    session.handle_key(Key::Char(digit), &mut engine);
+    assert_eq!(session.view().rows[0].text, "ป่ะ");
+    session.handle_key(Key::Space, &mut engine);
+    assert_eq!(engine.export_memory(), memory);
 }
