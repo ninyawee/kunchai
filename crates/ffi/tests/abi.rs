@@ -141,10 +141,10 @@ fn the_toy_engine_through_the_c_abi() {
         assert!(!kunchai_session_key(session, engine, SPACE, 0));
         assert_eq!(text(kunchai_session_commit(session)), "");
 
-        // Punctuation commits and passes through.
+        // Punctuation commits the row and itself as one string, and is consumed.
         type_latin(session, engine, "kon");
-        assert!(!kunchai_session_key(session, engine, CHAR, ',' as u32));
-        assert_eq!(text(kunchai_session_commit(session)), "คน");
+        assert!(kunchai_session_key(session, engine, CHAR, ',' as u32));
+        assert_eq!(text(kunchai_session_commit(session)), "คน,");
 
         // A click commits a row of the page.
         type_latin(session, engine, "kraikin");

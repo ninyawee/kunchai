@@ -93,7 +93,9 @@ void kunchai_session_free(KunchaiSession *session);
 /* Applies one key; codepoint is read only for KUNCHAI_KEY_CHAR. Returns true
  * when the key was consumed. Afterwards kunchai_session_commit holds any text
  * to commit: commit it first, then, if the key was not consumed, pass the key
- * on to the application. */
+ * on to the application. A printable key that ends a composition comes back
+ * consumed, with its character at the end of the commit, so the two reach the
+ * application as one string. */
 bool kunchai_session_key(KunchaiSession *session, KunchaiEngine *engine,
                          uint32_t key, uint32_t codepoint);
 

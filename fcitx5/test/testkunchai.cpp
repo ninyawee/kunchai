@@ -154,10 +154,21 @@ void testKeys(Harness &h) {
     FCITX_ASSERT(h.key("Shift+Return"));
     h.assertIdle();
 
-    // Punctuation commits the highlighted row, then reaches the application.
+    // Punctuation commits the highlighted row and itself as one string, and is
+    // consumed: a commit followed by a forwarded key can be reordered by fast
+    // Wayland clients. Digits past the page's rows are typed the same way.
     h.type("kon");
-    h.expect("คน");
-    FCITX_ASSERT(!h.key("comma"));
+    h.expect("คน,");
+    FCITX_ASSERT(h.key("comma"));
+    h.assertIdle();
+    h.type("kon");
+    FCITX_ASSERT(h.key("Down"));
+    h.expect("ก้น7");
+    FCITX_ASSERT(h.key("7"));
+    h.assertIdle();
+    h.type("kon");
+    h.expect("คน.");
+    FCITX_ASSERT(h.key("KP_Decimal"));
     h.assertIdle();
 
     // A partial commit keeps composing the rest.

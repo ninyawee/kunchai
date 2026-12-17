@@ -24,7 +24,8 @@ fn scratch(name: &str) -> PathBuf {
     dir
 }
 
-/// Offers one reading, `x<latin>`, and remembers every pick as a `latin<TAB>text` line.
+/// Offers two readings, `o<latin>` and `x<latin>`, and remembers every pick as a
+/// `latin<TAB>text` line.
 #[derive(Default)]
 struct Remembers {
     lines: Vec<String>,
@@ -33,12 +34,15 @@ struct Remembers {
 impl Convert for Remembers {
     fn convert(&self, latin: &str, _left: &LeftContext) -> Conversion {
         Conversion {
-            full: vec![Candidate {
-                text: format!("x{latin}"),
-                latin_len: latin.len(),
-                words: vec![],
-                cost: 0.0,
-            }],
+            full: ["o", "x"]
+                .iter()
+                .map(|mark| Candidate {
+                    text: format!("{mark}{latin}"),
+                    latin_len: latin.len(),
+                    words: vec![],
+                    cost: 0.0,
+                })
+                .collect(),
             prefix: vec![],
         }
     }
@@ -60,12 +64,14 @@ impl Convert for Remembers {
     }
 }
 
+/// Picks `x<latin>`, the second row, for `latin`.
 fn pick(host: &mut Host, latin: &str) {
     let mut session = Session::new();
     for c in latin.chars() {
         session.handle_key(Key::Char(c), host.engine());
     }
-    let result = session.handle_key(Key::Space, host.engine());
+    // The second row: a pick the session tells the engine about.
+    let result = session.handle_key(Key::Char('2'), host.engine());
     assert_eq!(result.commit, Some(format!("x{latin}")));
 }
 
