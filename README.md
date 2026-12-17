@@ -69,7 +69,7 @@ cargo run --release -p kunchai-cli -- repl --lexicon data/lexicon.bin
 
 ## How it is built
 
-- `crates/core`: everything that decides what you get. Sounds, the lexicon format, the table of Latin spellings, the decoder, the memory, and the key-in, state-out session. It has no dependencies and is built without the standard library, so it cannot read a file or the clock, and it builds for WebAssembly.
+- `crates/core`: everything that decides what you get. Sounds, the lexicon format, the table of Latin spellings, the decoder, the memory, and the key-in, state-out session. It has no dependencies and is built without the standard library, so it cannot read a file or the clock; CI builds it for a target that has no standard library to hold that. It also builds for WebAssembly.
 - `crates/lexgen`: builds `data/lexicon.bin` from the snapshots in `data/sources/`.
 - `crates/ffi` and `fcitx5/`: a C interface over the core, and a one-file fcitx5 addon on top of it.
 - `crates/cli`: the `kunchai` command, for trying the decoder and running the evaluation.
@@ -96,7 +96,7 @@ This project follows `META_SOFTWARE.md`, with these departures:
 | GitLab merge requests (`glab`) | GitHub pull requests (`gh`) and GitHub Actions | The repository lives on GitHub. |
 | Anneal on the core, and on any `unsafe` granted as an exception | Not used on either | Not set up for this project yet. The `unsafe` in `crates/ffi` is covered by tests only. |
 | `mise.toml` pins every tool the repo calls | It pins `worktrunk` and `cmake`. `git`, `rustup`, `gh`, `jq`, `busctl` and a C++ compiler come from the system | The Rust toolchain is pinned in `rust-toolchain.toml`. The addon has to be built with the system's compiler against the system's fcitx5, and `busctl` and `jq` are only used by `ops/enable.sh` to talk to the fcitx5 that is running. |
-| The CI image tag equals the toolchain channel | One job installs the pinned channel with an action, the other with `rustup` inside `archlinux:base-devel` | The addon job needs Arch's fcitx5 headers, and there is no image with both. A guard test checks that every job uses the channel in `rust-toolchain.toml` and nothing else. |
+| The CI image tag equals the toolchain channel | One job installs the pinned channel with an action, the other with `rustup` inside `archlinux:base-devel` | The addon job needs Arch's fcitx5 headers, and there is no image with both. A guard test checks that every job that builds Rust uses the channel in `rust-toolchain.toml` and nothing else. |
 | (This repo's own rule: each domain's check runs in CI) | `ops/test-install.sh` is run by hand | It checks that the build leaves a read-only checkout alone, which means nothing for root, and the CI container runs as root. The script refuses to run as root. |
 | The standard's layout | Also `crates/lexgen`, `crates/ffi`, `fcitx5/`, `data/` and `eval/`; and `MVPs/`, `PIME/`, `Research/`, `Assets/` and `test.csv` remain | The lexicon has to be built from source data, and the evaluation set is how ranking is judged; each has a row in `REPO.md`. The earlier experiments were left untouched. |
 | A licence question is looked up in FourCorners and cited | No lookup was made. The data licence was chosen from the sources' own licence pages | FourCorners covers Thai law; these are Creative Commons terms. See the caveat under Licences. It is Ben's to confirm. |

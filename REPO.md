@@ -71,4 +71,4 @@ Code is MIT (`LICENSE`). Everything under `data/`, and the `lexicon.bin` built f
 
 One agent, one worktree, one branch: `wt switch --create <branch>`. Push the branch and open a pull request into `main` (`gh pr create`). Ben merges. `wt merge` is switched off in `.config/wt.toml`.
 
-CI gates: `cargo fmt --check`, `cargo clippy -- -D warnings`, `cargo test` (which holds the guard and the evaluation gates), the release speed test, each crate checked alone, the core built for `wasm32-unknown-unknown`, and the addon built and tested. Every step this repo writes prints a `CAUSE:` line naming what broke when it fails.
+CI gates: `cargo fmt --check`, `cargo clippy -- -D warnings`, `cargo test` (which holds the guard and the evaluation gates), the release speed test, each crate checked alone, the core built for `x86_64-unknown-none` (no standard library) and for `wasm32-unknown-unknown`, and the addon built and tested. Every step this repo writes prints a `CAUSE:` line naming what broke when it fails.
