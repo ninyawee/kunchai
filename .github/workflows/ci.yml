@@ -18,7 +18,7 @@ jobs:
         with:
           toolchain: "1.99.0"
           components: rustfmt, clippy
-          targets: wasm32-unknown-unknown
+          targets: wasm32-unknown-unknown, x86_64-unknown-none
       - name: Format
         run: cargo fmt --all --check || { echo "CAUSE: code is not formatted; run cargo fmt --all"; exit 1; }
       - name: Lint
@@ -34,6 +34,8 @@ jobs:
           for crate in kunchai-core kunchai-lexgen kunchai-cli kunchai-ffi guard; do
             cargo check -p "$crate" --no-default-features || { echo "CAUSE: $crate does not build on its own with no features"; exit 1; }
           done
+      - name: Core builds with no standard library
+        run: cargo build -p kunchai-core --lib --target x86_64-unknown-none || { echo "CAUSE: kunchai-core no longer builds for x86_64-unknown-none, a target with no standard library, so something in its library reaches for std"; exit 1; }
       - name: Core builds for the browser
         run: cargo build -p kunchai-core --target wasm32-unknown-unknown || { echo "CAUSE: kunchai-core no longer builds for wasm32-unknown-unknown"; exit 1; }
 

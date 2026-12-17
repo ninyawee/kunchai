@@ -1,11 +1,6 @@
 //! The rules, run on the tree as it is.
 
-use std::fs;
-
-fn read(path: &str) -> String {
-    fs::read_to_string(guard::root().join(path))
-        .unwrap_or_else(|e| panic!("CAUSE: cannot read {path}: {e}"))
-}
+use guard::read;
 
 fn pass(result: Result<(), String>) {
     if let Err(cause) = result {
@@ -13,45 +8,61 @@ fn pass(result: Result<(), String>) {
     }
 }
 
+fn names(entries: &[(String, bool)]) -> Vec<String> {
+    entries.iter().map(|(name, _)| name.clone()).collect()
+}
+
+fn crate_dirs() -> Vec<String> {
+    guard::crate_manifests()
+        .into_iter()
+        .map(|(dir, _)| dir)
+        .filter(|dir| !dir.is_empty())
+        .collect()
+}
+
 #[test]
 fn only_the_ffi_crate_opts_out_of_the_workspace_lints() {
     let manifests = guard::crate_manifests();
+    let crates = crate_dirs();
     for wanted in [guard::UNSAFE_CRATE, guard::CORE_CRATE, "ci/guard"] {
         assert!(
-            manifests.iter().any(|(dir, _)| dir == wanted),
+            crates.iter().any(|dir| dir == wanted),
             "CAUSE: {wanted}/Cargo.toml was not found; the guard names that crate."
         );
     }
     for (dir, manifest) in &manifests {
-        pass(guard::check_lints(dir, manifest));
+        pass(guard::check_crate_manifest(dir, manifest, &crates));
+        pass(guard::check_no_build_script(
+            dir,
+            &names(&guard::entries(dir)),
+        ));
     }
 }
 
 #[test]
-fn the_workspace_forbids_unsafe() {
-    pass(guard::check_workspace_forbids_unsafe(&read("Cargo.toml")));
+fn the_workspace_forbids_unsafe_and_holds_every_crate() {
+    pass(guard::check_root_manifest(
+        &read("Cargo.toml"),
+        &crate_dirs(),
+    ));
 }
 
 #[test]
-fn no_cargo_config_changes_the_compiler() {
-    for (file, text) in guard::cargo_configs() {
-        pass(guard::check_cargo_config(&file, &text));
-    }
+fn no_cargo_config_or_second_toolchain_file() {
+    pass(guard::check_tree(&guard::tree()));
+    pass(guard::check_no_symlinks(&guard::symlinks()));
 }
 
 #[test]
 fn the_core_depends_on_nothing() {
-    let core = guard::root().join(guard::CORE_CRATE);
     pass(guard::check_core_manifest(&read(&format!(
         "{}/Cargo.toml",
         guard::CORE_CRATE
     ))));
-    let files: Vec<String> = fs::read_dir(core)
-        .expect("crates/core")
-        .flatten()
-        .map(|entry| entry.file_name().to_string_lossy().to_string())
-        .collect();
-    pass(guard::check_core_files(&files));
+    pass(guard::check_core_layout(
+        &names(&guard::entries(guard::CORE_CRATE)),
+        &names(&guard::entries(&format!("{}/src", guard::CORE_CRATE))),
+    ));
 }
 
 #[test]
@@ -60,56 +71,68 @@ fn the_core_does_no_io() {
         "{}/src/lib.rs",
         guard::CORE_CRATE
     ))));
-    let files = guard::rust_files(&guard::root().join(guard::CORE_CRATE).join("src"));
+    let files = guard::crate_sources(guard::CORE_CRATE);
     assert!(
-        !files.is_empty(),
+        files.iter().any(|(file, _)| file.ends_with("src/lib.rs")),
         "CAUSE: no source found in crates/core/src."
     );
-    for (file, source) in files {
-        pass(guard::check_core_source(&file, &source));
-    }
 }
 
+/// Every crate's source: nothing compiled in, no exported macro, and the core's rules for the
+/// core.
 #[test]
-fn no_crate_compiles_a_file_in() {
-    for (dir, _) in guard::crate_manifests() {
-        let dir = guard::root().join(&dir);
-        let mut files = guard::rust_files(&dir.join("src"));
-        if let Ok(script) = fs::read_to_string(dir.join("build.rs")) {
-            files.push((dir.join("build.rs").display().to_string(), script));
-        }
-        for (file, source) in files {
-            pass(guard::check_no_file_compiled_in(&file, &source));
+fn no_crate_compiles_a_file_in_or_exports_a_macro() {
+    let mut read_any = false;
+    for dir in crate_dirs() {
+        for (file, source) in guard::crate_sources(&dir) {
+            read_any = true;
+            pass(guard::check_crate_source(&dir, &file, &source));
         }
     }
+    assert!(read_any, "CAUSE: no crate source was found.");
 }
 
 #[test]
 fn ci_installs_the_pinned_toolchain() {
-    pass(guard::check_ci_toolchain(
-        &read("rust-toolchain.toml"),
-        &read(".github/workflows/ci.yml"),
-    ));
+    let toolchain = read("rust-toolchain.toml");
+    pass(guard::check_toolchain_file(&toolchain));
+    let workflows = guard::entries(".github/workflows");
+    assert!(
+        !workflows.is_empty(),
+        "CAUSE: .github/workflows holds no workflow."
+    );
+    for (name, is_dir) in workflows {
+        let file = format!(".github/workflows/{name}");
+        assert!(
+            !is_dir,
+            "CAUSE: {file} is a directory; the guard reads workflows only."
+        );
+        pass(guard::check_workflow(&file, &toolchain, &read(&file)));
+    }
+    pass(guard::check_ci_runs_the_checks(&read(
+        ".github/workflows/ci.yml",
+    )));
+    for path in guard::tree() {
+        if path.ends_with("CMakeLists.txt") || path.ends_with(".cmake") {
+            pass(guard::check_build_file(&path, &toolchain, &read(&path)));
+        }
+    }
+    pass(guard::check_mise(&toolchain, &read("mise.toml")));
 }
 
 #[test]
 fn every_data_snapshot_is_recorded() {
-    let dir = guard::root().join("data/sources");
-    let mut files: Vec<String> = fs::read_dir(dir)
-        .map(|entries| {
-            entries
-                .flatten()
-                .map(|e| e.file_name().to_string_lossy().to_string())
-                .collect()
-        })
-        .unwrap_or_default();
-    files.sort();
+    let sources = guard::entries("data/sources");
     assert!(
-        !files.is_empty(),
+        !sources.is_empty(),
         "CAUSE: data/sources holds no snapshot, so no lexicon can be built."
     );
+    pass(guard::check_data_layout(
+        &names(&guard::entries("data")),
+        &sources,
+    ));
     pass(guard::check_sources_recorded(
-        &files,
+        &names(&sources),
         &read("data/SOURCES.md"),
     ));
 }
