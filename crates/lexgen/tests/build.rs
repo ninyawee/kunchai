@@ -44,3 +44,29 @@ fn formal_pairs_seen_five_times_are_kept() {
     let pair = lexicon.pair(Some(id("หนัก")), Some(id("ไหม")));
     assert_eq!(pair.formal, 6, "หนัก ไหม is not kept");
 }
+
+#[test]
+fn chat_and_profane_words_are_words_with_their_counts() {
+    use kunchai_core::lexicon::Lexicon;
+    let (_, bytes) = build_lexicon(&sources(), &Settings::default()).expect("the build");
+    let lexicon = Lexicon::from_bytes(&bytes).expect("the lexicon loads");
+    // Common in chat (VISTEC counts in brackets), missing from words_th, added by hand in
+    // extra.tsv; their counts come from the corpus.
+    for (word, casual) in [("แม่ง", 1342), ("สัส", 440), ("ฟิน", 296), ("ทวิต", 1028)]
+    {
+        let id = lexicon
+            .find(word)
+            .unwrap_or_else(|| panic!("{word} is not a word"));
+        assert_eq!(lexicon.counts(id).casual, casual, "{word}");
+        assert!(
+            lexicon.readings(id).next().is_some(),
+            "{word} has no reading"
+        );
+    }
+    // A whole phrase is not a word just because an example uses it.
+    assert!(lexicon.find("โรคปลายประสาท").is_none());
+    // An abbreviation that lost its dots, and a bound form, are not words.
+    assert!(lexicon.find("กค").is_none());
+    assert!(lexicon.find("อุป").is_none());
+    assert!(lexicon.find("รอ").is_some());
+}

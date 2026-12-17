@@ -16,6 +16,13 @@ The same Latin may be on two lines with different expected text only if both lin
 
 Ben, or an agent that has not seen the decoder's output for that case. An expected text is never changed to match what the engine gives. A case that is wrong is fixed for a reason that does not mention the engine.
 
+## What the set covers
+
+Everyday words and phrases, names, particles, and the user's examples. Lines 1255 to 1271 are
+chat and profane words (กู, มึง, แม่ง, สัส, ฟิน, ละกัน and the like), written from how people
+type them before the decoder's output for them was seen; the ones a reader could take two ways
+are `stretch`.
+
 ## Gates
 
 From `docs/spec.md`, "Evaluation": every `user` case is the first candidate; `must` cases are first at least 85% of the time and in the first three at least 95%.
