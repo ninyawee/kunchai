@@ -38,7 +38,10 @@ pub struct Conversion {
     /// the whole buffer come first, in order of the cost of the best such reading at the
     /// length they are read at, which is then their `cost`: the first word of the best
     /// reading leads. Words that begin no reading of the whole buffer come last, in order of
-    /// their own cost. A word readable at two lengths is listed once, at its better place.
+    /// their own cost. A word readable at two lengths is listed once, at its better place,
+    /// except that one whose two lengths differ by a trailing `h` or `r` is listed at the
+    /// shorter, so that the letter starts the next word, unless the first reading of the whole
+    /// buffer reads it at the longer (see `decode::STARTS_THE_NEXT_WORD`).
     pub prefix: Vec<Candidate>,
 }
 

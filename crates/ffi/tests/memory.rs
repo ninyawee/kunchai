@@ -686,3 +686,69 @@ fn the_last_save_syncs_a_file_written_earlier() {
     assert!(!host.save_memory_and_sync().expect("nothing new to write"));
     assert!(host.is_synced());
 }
+
+/// Offers `o<latin>` and `x<latin>` as [`Remembers`] does, and remembers every pick with the
+/// word it followed, as a `latin<TAB>word before<TAB>text` line.
+#[derive(Default)]
+struct RemembersContext {
+    lines: Vec<String>,
+}
+
+impl Convert for RemembersContext {
+    fn convert(&self, latin: &str, left: &LeftContext) -> Conversion {
+        Remembers::default().convert(latin, left)
+    }
+
+    fn learn(
+        &mut self,
+        latin: &str,
+        left: &LeftContext,
+        picked: &Candidate,
+        _over: Option<&Candidate>,
+    ) {
+        let before = left.last_word.as_deref().unwrap_or("");
+        self.lines
+            .push(format!("{latin}\t{before}\t{}", picked.text));
+    }
+
+    fn export_memory(&self) -> String {
+        self.lines.iter().map(|line| format!("{line}\n")).collect()
+    }
+
+    fn import_memory(&mut self, text: &str) {
+        self.lines = text
+            .lines()
+            .filter(|line| line.contains('\t'))
+            .map(str::to_string)
+            .collect();
+    }
+}
+
+/// A pick applied again on top of another process's file keeps the word it was made after.
+#[test]
+fn a_pick_replayed_over_another_process_file_keeps_its_left_context() {
+    let data = scratch("two-context");
+    let path = memory_path(&data);
+    let mut a = Host::with_engine(Box::<RemembersContext>::default(), Some(path.clone()));
+    let mut b = Host::with_engine(Box::<RemembersContext>::default(), Some(path.clone()));
+    // The other process writes first, so this one's save has to read the file and replay.
+    pick(&mut b, "dee");
+    assert!(b.save_memory().expect("save"));
+    // A word accepted, then a pick after it.
+    let mut session = Session::new();
+    for c in "kon".chars() {
+        session.handle_key(Key::Char(c), a.engine());
+    }
+    let accepted = session.handle_key(Key::Space, a.engine());
+    assert_eq!(accepted.commit.as_deref(), Some("okon"));
+    for c in "mai".chars() {
+        session.handle_key(Key::Char(c), a.engine());
+    }
+    let picked = session.handle_key(Key::Char('2'), a.engine());
+    assert_eq!(picked.commit.as_deref(), Some("xmai"));
+    assert!(a.save_memory().expect("save"));
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        "dee\t\txdee\nmai\tokon\txmai\n"
+    );
+}

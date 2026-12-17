@@ -14,11 +14,12 @@
 //! spelling <TAB> word before <TAB> thai word <TAB> times picked <TAB> lift <TAB> when last picked
 //! ```
 //!
-//! The spelling is lower-case letters only. The word before is empty when the entry holds
-//! whatever comes before: the word was the first of what the user picked. The lift is how
-//! much cheaper the word is made, in hundredths of a nat. "When" is not a time: it is the
-//! number of picks made before this one, and only says which entries are oldest when room
-//! runs out. Lines of any other shape, such as the four-field lines of earlier versions,
+//! The spelling is lower-case letters only. The word before is the word before it in what
+//! the user picked or, for the first word of a pick, the word the buffer followed; it is
+//! empty when no word was known, and the entry then holds whatever comes before. The lift
+//! is how much cheaper the word is made, in hundredths of a nat. "When" is not a time: it
+//! is the number of picks made before this one, and only says which entries are oldest
+//! when room runs out. Lines of any other shape, such as the four-field lines of earlier versions,
 //! are skipped.
 
 use crate::convert::MAX_BUFFER;
@@ -29,7 +30,8 @@ use alloc::collections::BTreeMap;
 /// One word picked for a spelling.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Pick {
-    /// The word before it in what the user picked; empty for any word before.
+    /// The word before it: in what the user picked, or for its first word the word the
+    /// buffer followed. Empty when none was known: the entry then holds after any word.
     pub before: String,
     pub text: String,
     /// How many times it was picked, up to [`UserMemory::MAX_COUNT`].
@@ -168,6 +170,25 @@ impl UserMemory {
         let grew = lift > pick.lift;
         pick.lift = lift;
         grew
+    }
+
+    /// Sets the lift of an entry already recorded to `nats`, rounded to a hundredth, between
+    /// 0 and [`UserMemory::MAX_LIFT`]. Returns whether there was such an entry.
+    pub fn set_lift(&mut self, latin: &str, before: &str, text: &str, nats: f32) -> bool {
+        let Some(spelling) = UserMemory::spelling(latin) else {
+            return false;
+        };
+        let Some(pick) = self.picks.get_mut(&spelling).and_then(|picks| {
+            picks
+                .iter_mut()
+                .find(|pick| pick.before == before && pick.text == text)
+        }) else {
+            return false;
+        };
+        let lift = num::round(nats.max(0.0) * 100.0);
+        let lift = if lift.is_nan() { 0 } else { lift as u32 };
+        pick.lift = lift.min(UserMemory::MAX_LIFT);
+        true
     }
 
     /// How many times `text` was picked for `latin` after `before`: 0 when never.

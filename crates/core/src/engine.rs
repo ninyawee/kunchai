@@ -31,6 +31,9 @@ type Key = (String, String, String);
 /// The most times `learn` makes the words of one pick cheaper while it still trails.
 const LEARN_ROUNDS: usize = 4;
 
+/// How many halvings `keep_first_row` tries when it scales a first pick's lifts down.
+const KEEP_STEPS: usize = 8;
+
 impl Engine {
     /// Builds an engine over lexicon bytes (the contents of `lexicon.bin`), with the default
     /// weights and an empty memory.
@@ -142,6 +145,66 @@ impl Engine {
         self.behind_with_rival(latin, left, picked).0
     }
 
+    /// How much `text` must be made cheaper to lead, by `margin`, the one-word readings of
+    /// `letters` typed alone after `left`: 0 when it does already, or when it is not one of
+    /// them.
+    fn own_need(&self, letters: &str, left: &LeftContext, text: &str, margin: f32) -> f32 {
+        let Some(cost) = self
+            .explain_text(letters, left, text)
+            .map(|found| found.total)
+        else {
+            return 0.0;
+        };
+        let conversion = self.convert(letters, left);
+        let others = (conversion.full.iter())
+            .filter(|row| row.words.len() == 1 && row.text != text)
+            .map(|row| row.cost)
+            .reduce(f32::min);
+        others.map_or(0.0, |other| (cost - other + margin).max(0.0))
+    }
+
+    /// After a first pick of words never picked before: if the lifts it gave put first a
+    /// reading that is neither `over` nor `picked`, scales them down until `over` or `picked`
+    /// is first again. A first pick never offers the user a text they did not see first or
+    /// choose.
+    fn keep_first_row(
+        &mut self,
+        latin: &str,
+        left: &LeftContext,
+        picked: &Candidate,
+        over: &Candidate,
+        new: &[Key],
+    ) {
+        let fine = |engine: &Engine| {
+            let conversion = engine.convert(latin, left);
+            (conversion.full.first())
+                .is_none_or(|first| first.text == over.text || first.text == picked.text)
+        };
+        if fine(self) {
+            return;
+        }
+        let lifts: Vec<f32> = (new.iter())
+            .map(|(letters, before, text)| self.memory.lift(letters, before, text))
+            .collect();
+        let scale = |engine: &mut Engine, by: f32| {
+            for ((letters, before, text), lift) in new.iter().zip(&lifts) {
+                engine.memory.set_lift(letters, before, text, lift * by);
+            }
+        };
+        let (mut good, mut bad) = (0.0f32, 1.0f32);
+        for _ in 0..KEEP_STEPS {
+            let mid = (good + bad) / 2.0;
+            scale(self, mid);
+            if fine(self) {
+                good = mid;
+            } else {
+                bad = mid;
+            }
+        }
+        // Half of what was still safe, so that the first row does not hang on a tie.
+        scale(self, good / 2.0);
+    }
+
     fn decoder(&self) -> Decoder<'_> {
         Decoder {
             lexicon: &self.lexicon,
@@ -166,8 +229,19 @@ impl Convert for Engine {
     ///
     /// The remembered words are made cheaper, between them, until `picked` leads the
     /// buffer's conversion, its first word leading for a row that covers part of the buffer.
+    /// A word picked from the start of the buffer is lifted at most until it leads the
+    /// one-word readings of its own letters by `Weights::memory_margin`, and may then not
+    /// lead the buffer it was picked from. After a word that bound holds for its first pick
+    /// there only: picked there again, it is lifted until it leads, as its entry holds only
+    /// after that word. If no reading of the whole buffer begins with it,
+    /// it is remembered with no lift. The first word of a several-word row picked with no
+    /// word before has the same bound, because its entry holds after any word: the row puts
+    /// the rest of what it needs on its later words, which hold only after the word before
+    /// them, and past the bound only what they cannot hold.
+    ///
     /// A first pick of words never picked before, over a first choice that still leads,
-    /// moves them only `Weights::memory_once` of the way. No entry is lifted past
+    /// moves them only `Weights::memory_once` of the way, and less if that would put first
+    /// a reading that is neither `over` nor `picked`. No entry is lifted past
     /// `UserMemory::MAX_LIFT`.
     ///
     /// Without `over`, the engine compares `picked` with its own first reading of `latin`:
@@ -181,7 +255,15 @@ impl Convert for Engine {
         picked: &Candidate,
         over: Option<&Candidate>,
     ) {
-        if self.behind(latin, left, picked) == Standing::Leads {
+        let whole =
+            picked.words.len() > 1 || picked.latin_len >= latin.trim_end_matches('\'').len();
+        // A word picked from the start of the buffer that no reading of the whole buffer
+        // begins with can never lead it: it is remembered, and lifted by nothing. Its own
+        // cost is not comparable with the cost of a whole reading.
+        let readable = whole
+            || (picked.words.first())
+                .is_some_and(|word| self.decoder().begins_a_reading(latin, word));
+        if readable && self.behind(latin, left, picked) == Standing::Leads {
             return;
         }
         let own;
@@ -233,10 +315,36 @@ impl Convert for Engine {
         }
         let fresh = (new.iter())
             .all(|(letters, before, text)| self.memory.count(letters, before, text) == 0);
+        // The first word of a row that covers part of the buffer is lifted at most until it
+        // leads the one-word readings of its own letters: that is all the pick says about
+        // those letters elsewhere. So is the first word of a several-word row when no word
+        // came before, as its entry then holds after any word; what it cannot take goes to
+        // the later words, which hold only after the word before them in the pick.
+        // After a word, a start word picked there before is not limited: its entry holds only
+        // after that word, and a phrase corrected one word at a time must come first.
+        let first_key = picked_keys.first().cloned().flatten();
+        let again = (first_key.as_ref())
+            .is_some_and(|(letters, before, text)| self.memory.count(letters, before, text) > 0);
+        let limited = if first_before.is_empty() {
+            !whole || picked.words.len() > 1
+        } else {
+            !whole && !again
+        };
+        let margin = self.weights.memory_margin.max(0.0);
+        let mut limits: Vec<Option<f32>> = Vec::with_capacity(new.len());
+        for key in &new {
+            let limit = (limited && Some(key) == first_key.as_ref()).then(|| {
+                let (letters, before, text) = key;
+                self.memory.lift(letters, before, text) + self.own_need(letters, left, text, margin)
+            });
+            limits.push(limit);
+        }
         for (letters, before, text) in &new {
             self.memory.record(letters, before, text, 0.0, 0.0);
         }
-        let margin = self.weights.memory_margin.max(0.0);
+        if !readable {
+            return;
+        }
         let once = self.weights.memory_once.clamp(0.0, 1.0);
         for round in 0..LEARN_ROUNDS {
             let (behind, rival) = match self.behind_with_rival(latin, left, picked) {
@@ -248,8 +356,9 @@ impl Convert for Engine {
             };
             // Lift only the words that tell `picked` apart from the reading in its way.
             let rival_keys = rival.as_ref().map(keys).unwrap_or_default();
-            let apart: Vec<&Key> = (new.iter())
-                .filter(|key| !rival_keys.contains(&Some((*key).clone())))
+            let apart: Vec<(&Key, Option<f32>)> = (new.iter().zip(&limits))
+                .filter(|(key, _)| !rival_keys.contains(&Some((*key).clone())))
+                .map(|(key, limit)| (key, *limit))
                 .collect();
             if apart.is_empty() {
                 break;
@@ -264,13 +373,50 @@ impl Convert for Engine {
                 }
                 step *= once;
             }
+            // A limited word takes what room its limit leaves, the other words share the
+            // rest, and only what they cannot hold goes past the limit: never for a row that
+            // covers part of the buffer.
+            let most = UserMemory::MAX_LIFT as f32 / 100.0;
+            let lifts: Vec<f32> = (apart.iter())
+                .map(|((letters, before, text), _)| self.memory.lift(letters, before, text))
+                .collect();
+            let mut give = vec![0.0f32; apart.len()];
+            let mut spare = step * apart.len() as f32;
+            for (at, (_, limit)) in apart.iter().enumerate() {
+                if let Some(limit) = limit {
+                    give[at] = step.min(limit - lifts[at]).min(most - lifts[at]).max(0.0);
+                    spare -= give[at];
+                }
+            }
+            let open = apart.iter().filter(|(_, limit)| limit.is_none()).count();
+            if open > 0 {
+                let share = spare / open as f32;
+                for (at, (_, limit)) in apart.iter().enumerate() {
+                    if limit.is_none() {
+                        give[at] = share.min(most - lifts[at]).max(0.0);
+                        spare -= give[at];
+                    }
+                }
+            }
+            if whole {
+                for (at, (_, limit)) in apart.iter().enumerate() {
+                    if limit.is_some() && spare > 0.0 {
+                        let more = spare.min(most - lifts[at] - give[at]).max(0.0);
+                        give[at] += more;
+                        spare -= more;
+                    }
+                }
+            }
             let mut grew = false;
-            for (letters, before, text) in apart {
-                grew |= self.memory.raise(letters, before, text, step);
+            for (((letters, before, text), _), nats) in apart.into_iter().zip(give) {
+                grew |= self.memory.raise(letters, before, text, nats);
             }
             if !grew {
                 break;
             }
+        }
+        if fresh && let Some(over) = over {
+            self.keep_first_row(latin, left, picked, over, &new);
         }
     }
 

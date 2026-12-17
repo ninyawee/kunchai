@@ -470,3 +470,96 @@ fn a_row_picked_twice_is_first_even_when_a_rival_shares_its_new_word() {
     pick(&mut engine, "annai", "อ่านไหน");
     assert_eq!(first(&engine, "annai"), "อ่านไหน");
 }
+
+// ---- Words picked from the start of the buffer ------------------------------------------
+
+/// `pathum` is ปทุม; ประ read from `pa` begins ประทุม, far behind. `panha` is ปัญหา, and
+/// ประ นะ would read it too.
+fn province_or_prefix() -> Lex {
+    Lex::new()
+        .word("ปทุม", "pa.thum", 400)
+        .word("ประ", "pra", 60)
+        .word("ป่ะ", "pa", 200)
+        .word("ทุม", "thum", 1)
+        .word("ปัญหา", "pan.ha:", 300)
+        .word("นะ", "na", 3000)
+        .word("ฮา", "ha:", 50)
+}
+
+#[test]
+fn a_word_picked_from_the_start_is_lifted_only_until_it_leads_its_own_letters() {
+    let mut engine = province_or_prefix().engine();
+    assert_eq!(first(&engine, "pathum"), "ปทุม");
+    assert_eq!(first(&engine, "pa"), "ป่ะ");
+    assert_eq!(first(&engine, "panha"), "ปัญหา");
+    pick(&mut engine, "pathum", "ประ");
+    pick(&mut engine, "pathum", "ประ");
+    // The user's choice of ประ for `pa`.
+    assert_eq!(first(&engine, "pa"), "ประ");
+    // No more than that: it does not take `pa` out of ปัญหา, and the lift is far from the
+    // most an entry may have.
+    assert_eq!(first(&engine, "panha"), "ปัญหา");
+    let lift = engine.memory().lift("pa", "", "ประ");
+    assert!(lift > 0.0 && lift < 8.0, "{lift}");
+    // So ประทุม, which needed more, is not first for `pathum`.
+    assert_eq!(first(&engine, "pathum"), "ปทุม");
+}
+
+#[test]
+fn a_word_that_begins_no_reading_of_the_buffer_is_remembered_with_no_lift() {
+    // `fin`: ฟรี reads `fi`, and nothing reads the `n` after it.
+    let mut engine = Lex::new()
+        .word("ฟิน", "fin", 300)
+        .word("ฟรี", "fri:", 200)
+        .word("ฟี", "fi:", 300)
+        .engine();
+    assert_eq!(first(&engine, "fin"), "ฟิน");
+    assert_eq!(first(&engine, "fi"), "ฟี");
+    pick(&mut engine, "fin", "ฟรี");
+    pick(&mut engine, "fin", "ฟรี");
+    assert_eq!(engine.export_memory(), "fi\t\tฟรี\t2\t0\t1\n");
+    // It still says what the user chose for those letters.
+    assert_eq!(first(&engine, "fi"), "ฟรี");
+    assert_eq!(first(&engine, "fin"), "ฟิน");
+}
+
+/// `lokpaiprasat`: โลก ไป ประสาท leads; the user means โรค ปลาย ประสาท, and โรค ภัย is a
+/// common pair.
+fn nerve_disease() -> Lex {
+    Lex::new()
+        .word("โลก", "lo:k", 2000)
+        .word("โรค", "ro:k", 400)
+        .word("ไป", "pay", 3000)
+        .word("ภัย", "phay", 300)
+        .word("ปลาย", "pla:y", 200)
+        .word("ประสาท", "pra.sa:t", 100)
+        .pair("โลก", "ไป", 600)
+        .pair("โรค", "ภัย", 65)
+        .pair("ไป", "ประสาท", 2)
+        .pair("ภัย", "ประสาท", 2)
+}
+
+/// Picks `word` from the start of `latin`, then `rest` for what is left, after `word`.
+fn pick_word_by_word(engine: &mut Engine, latin: &str, word: &str, rest: &str) {
+    pick(engine, latin, word);
+    let left = convert(engine, latin);
+    let row = (left.prefix.iter().chain(&left.full))
+        .find(|row| row.text == word)
+        .expect("the word is offered");
+    let rest_latin = latin[row.latin_len..].to_string();
+    pick_after(engine, &rest_latin, &after(word), rest);
+}
+
+#[test]
+fn a_first_pick_never_puts_first_a_text_the_user_did_not_see_first_or_pick() {
+    let mut engine = nerve_disease().engine();
+    assert_eq!(first(&engine, "lokpaiprasat"), "โลกไปประสาท");
+    pick_word_by_word(&mut engine, "lokpaiprasat", "โรค", "ปลายประสาท");
+    let now = first(&engine, "lokpaiprasat");
+    assert!(
+        ["โลกไปประสาท", "โรคปลายประสาท"].contains(&now.as_str()),
+        "{now}"
+    );
+    pick_word_by_word(&mut engine, "lokpaiprasat", "โรค", "ปลายประสาท");
+    assert_eq!(first(&engine, "lokpaiprasat"), "โรคปลายประสาท");
+}

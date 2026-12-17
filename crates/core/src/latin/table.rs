@@ -162,7 +162,9 @@ pub const VOWELS: &[(&str, Vowel, f32, f32)] = &[
     // อึ อือ
     ("ue",  Vowel::Ue,  0.0, 0.0),
     ("eu",  Vowel::Ue,  0.0, 0.0),
-    ("u",   Vowel::Ue,  0.8, 0.8),
+    // Short, never cheaper than `u` read as อุ: `kun` is คุณ before ขึ้น. Long, cheaper
+    // than อู, as before: `su` is ซื้อ before สู่.
+    ("u",   Vowel::Ue,  1.0, 0.8),
     ("ur",  Vowel::Ue,  NO,  1.0),
     ("uu",  Vowel::Ue,  2.0, 1.5),
 
