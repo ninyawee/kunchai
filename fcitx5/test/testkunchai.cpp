@@ -50,9 +50,10 @@ public:
 
     InputContext *ic() { return ic_; }
 
-    bool key(const char *name) {
-        return frontend_->call<ITestFrontend::sendKeyEvent>(uuid_, Key(name),
-                                                            false);
+    bool key(const char *name) { return key(Key(name)); }
+
+    bool key(const Key &key) {
+        return frontend_->call<ITestFrontend::sendKeyEvent>(uuid_, key, false);
     }
 
     void type(std::string_view text) {
@@ -154,6 +155,22 @@ void testKeys(Harness &h) {
     FCITX_ASSERT(h.key("Shift+Return"));
     h.assertIdle();
 
+    // The same for keypad Enter, whose Shift normalizing drops (key-1).
+    h.type("Kon");
+    h.expect("Kon");
+    FCITX_ASSERT(h.key("Shift+KP_Enter"));
+    h.assertIdle();
+
+    // Shift+keypad Tab moves the highlight up, like Shift+Tab (key-1).
+    h.type("kon");
+    FCITX_ASSERT(h.key("KP_Tab"));
+    FCITX_ASSERT(h.key("KP_Tab"));
+    FCITX_ASSERT(h.cursor() == 2);
+    FCITX_ASSERT(h.key("Shift+KP_Tab"));
+    FCITX_ASSERT(h.cursor() == 1) << h.cursor();
+    FCITX_ASSERT(h.key("Escape"));
+    h.assertIdle();
+
     // Punctuation commits the highlighted row and itself as one string, and is
     // consumed: a commit followed by a forwarded key can be reordered by fast
     // Wayland clients. Digits past the page's rows are typed the same way.
@@ -191,9 +208,17 @@ void testKeys(Harness &h) {
     }
     FCITX_ASSERT(h.preedit() == "kon");
 
-    // A chord while composing is not consumed and keeps the buffer.
-    FCITX_ASSERT(!h.key("Control+a"));
-    FCITX_ASSERT(h.preedit() == "kon");
+    // A chord while composing is not consumed and keeps the buffer, whatever
+    // the modifier other than Shift and Caps Lock (key-2: Hyper is Mod3).
+    for (const char *name : {"Control+a", "Alt+a", "Super+a", "Hyper+a"}) {
+        FCITX_ASSERT(!h.key(name)) << name;
+        FCITX_ASSERT(h.preedit() == "kon") << name << ": " << h.preedit();
+    }
+    // Caps Lock and Num Lock are not chords.
+    FCITX_ASSERT(h.key(Key(FcitxKey_K, KeyStates{KeyState::CapsLock,
+                                                  KeyState::NumLock})));
+    FCITX_ASSERT(h.preedit() == "konK") << h.preedit();
+    FCITX_ASSERT(h.key("BackSpace"));
 
     // A mouse click on a row commits it.
     auto list = ic->inputPanel().candidateList();
@@ -208,6 +233,7 @@ void testKeys(Harness &h) {
 
     // Not composing: a Ctrl+letter, digits, Space and Enter reach the application.
     FCITX_ASSERT(!h.key("Control+k"));
+    FCITX_ASSERT(!h.key("Hyper+k"));
     FCITX_ASSERT(!h.key("1"));
     FCITX_ASSERT(!h.key("space"));
     FCITX_ASSERT(!h.key("Return"));

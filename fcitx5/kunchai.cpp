@@ -53,10 +53,18 @@ const fcitx::KeyList &selectionKeys() {
     return keys;
 }
 
-// The session key code for an fcitx key with no Ctrl, Alt or Super held. For
+// Held modifiers that make a key a shortcut rather than typing: anything but
+// Shift and the locks (Caps Lock, Num Lock).
+constexpr fcitx::KeyStates kChordStates{
+    fcitx::KeyState::Ctrl,  fcitx::KeyState::Alt,    fcitx::KeyState::Hyper,
+    fcitx::KeyState::Super, fcitx::KeyState::Mod5,   fcitx::KeyState::Super2,
+    fcitx::KeyState::Hyper2, fcitx::KeyState::Meta};
+
+// The session key code for an fcitx key that is not a chord. `key` is the
+// normalized key; `shift` is read from the raw key, because normalizing drops
+// Shift from keys that have a character, such as keypad Enter. For
 // KUNCHAI_KEY_CHAR, `codepoint` receives the character.
-uint32_t sessionKey(const fcitx::Key &key, uint32_t &codepoint) {
-    const bool shift = key.states().test(fcitx::KeyState::Shift);
+uint32_t sessionKey(const fcitx::Key &key, bool shift, uint32_t &codepoint) {
     switch (key.sym()) {
     case FcitxKey_space:
     case FcitxKey_KP_Space:
@@ -292,8 +300,10 @@ void KunchaiState::keyEvent(fcitx::KeyEvent &event) {
     if (key.isModifier()) {
         return;
     }
-    const bool chord = key.states().testAny(fcitx::KeyStates{
-        fcitx::KeyState::Ctrl, fcitx::KeyState::Alt, fcitx::KeyState::Super});
+    // Modifiers come from the raw key: normalizing drops some (Shift on keypad
+    // Enter, Meta, Hyper2) and keeps others (Hyper) on an upper-cased letter.
+    const fcitx::KeyStates held = event.rawKey().states();
+    const bool chord = held.testAny(kChordStates);
     const bool wasComposing = composing();
     if (!wasComposing && !chord && handleCompose(event)) {
         return;
@@ -301,7 +311,8 @@ void KunchaiState::keyEvent(fcitx::KeyEvent &event) {
 
     uint32_t codepoint = 0;
     const uint32_t code =
-        chord ? KUNCHAI_KEY_CHORD : sessionKey(key, codepoint);
+        chord ? KUNCHAI_KEY_CHORD
+              : sessionKey(key, held.test(fcitx::KeyState::Shift), codepoint);
     const bool consumed =
         kunchai_session_key(session_.get(), engine_->core(), code, codepoint);
     noteIfDead();
