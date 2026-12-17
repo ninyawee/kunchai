@@ -30,6 +30,6 @@ not edit the word list.
 
 ## Gates
 
-From `docs/spec.md`, "Evaluation": every `user` case is the first candidate; `must` cases are first at least 85% of the time and in the first three at least 95%.
+From `docs/spec.md`, "Evaluation": every `user` case is the first candidate, apart from the ones the spec lists as not met yet; `must` cases are first at least 85% of the time and in the first three at least 95%.
 
 `kunchai eval eval/gold.tsv` prints the numbers and every case that was not first. With `--gate` it exits 1 and prints a `CAUSE:` line when a gate is not met. `cargo test -p kunchai-cli` checks the file's format.

@@ -29,6 +29,7 @@ If your change does not fit a row, stop and ask. Do not make a second place for 
 | The C ABI, and every file the engine reads or writes at run time | `crates/ffi/` | shell |
 | The fcitx5 addon, its `.conf` files and its tests | `fcitx5/` | shell |
 | Installing on a machine | `ops/` | shell |
+| The evaluation gates, their ratchets and the user examples not met yet | `crates/cli/tests/gates_real.rs` | core |
 | The repo's rules as tests | `ci/guard/src/lib.rs` | ops |
 | The proof that each rule bites | `ci/guard/tests/break_it.rs` | ops |
 | The pipeline | `.github/workflows/ci.yml` | ops |
@@ -42,8 +43,8 @@ If your change does not fit a row, stop and ask. Do not make a second place for 
 | Domain | Owns | Its check |
 |---|---|---|
 | core | `crates/core/` | `cargo test -p kunchai-core`, and `cargo build -p kunchai-core --target wasm32-unknown-unknown` |
-| data | `crates/lexgen/`, `data/` | `cargo run --release -p kunchai-lexgen -- build` gives the same bytes twice, and `cargo test -p kunchai-lexgen` |
-| shell | `crates/cli/`, `crates/ffi/`, `fcitx5/`, `ops/` | `cargo test -p kunchai-cli -p kunchai-ffi`, and `ctest --test-dir fcitx5/build` |
+| data | `crates/lexgen/`, `data/` | `cargo test -p kunchai-lexgen`, which builds the lexicon twice and compares the bytes (`tests/build.rs`) |
+| shell | `crates/cli/`, `crates/ffi/`, `fcitx5/`, `ops/` | `cargo test -p kunchai-cli -p kunchai-ffi`, `ctest --test-dir fcitx5/build`, and `ops/test-install.sh <empty dir>` |
 | ops | the workspace root, `ci/`, `.github/` | `cargo test -p guard` |
 
 ## Rules
@@ -64,4 +65,4 @@ Code is MIT (`LICENSE`). Everything under `data/`, and the `lexicon.bin` built f
 
 One agent, one worktree, one branch: `wt switch --create <branch>`. Push the branch and open a pull request into `main` (`gh pr create`). Ben merges. `wt merge` is switched off in `.config/wt.toml`.
 
-CI gates: `cargo fmt --check`, `cargo clippy -- -D warnings`, `cargo test`, each crate checked alone, the core built for `wasm32-unknown-unknown`, the addon built and tested, and the guard. Every failing step prints a `CAUSE:` line naming what broke.
+CI gates: `cargo fmt --check`, `cargo clippy -- -D warnings`, `cargo test` (which holds the guard and the evaluation gates), the release speed test, each crate checked alone, the core built for `wasm32-unknown-unknown`, and the addon built and tested. Every failing step prints a `CAUSE:` line naming what broke.
