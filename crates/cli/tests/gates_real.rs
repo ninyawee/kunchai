@@ -15,11 +15,13 @@ use kunchai_core::memory::UserMemory;
 use kunchai_core::session::{Key, Session};
 use std::path::PathBuf;
 
-/// `must` cases first, measured at 95.6% (1054 of 1103) when this was set.
-const MUST_FIRST_RATCHET: f64 = 94.5;
+/// `must` cases first, measured at 94.9% (1047 of 1103) when this was set, with each first
+/// piece converted as a session converts it: with no word known before it. (With a sentence
+/// start before it, which the session never asserts, it was 95.6%.)
+const MUST_FIRST_RATCHET: f64 = 93.9;
 
-/// `must` cases in the first three, measured at 99.6% (1099 of 1103) when this was set.
-const MUST_TOP3_RATCHET: f64 = 98.6;
+/// `must` cases in the first three, measured at 99.7% (1100 of 1103) when this was set.
+const MUST_TOP3_RATCHET: f64 = 98.7;
 
 /// The `user` cases that are not the first candidate, and why. Each one fixed comes off
 /// this list; nothing may join it.
@@ -30,7 +32,7 @@ const USER_NOT_FIRST: &[(&str, &str)] = &[
     ),
     (
         "popainai",
-        "พอ is likelier than พ่อ at a sentence start and before ไป; only the word after ไป, which a pair model cannot see, tells them apart",
+        "พอ is likelier than พ่อ on its own and before ไป; only the word after ไป, which a pair model cannot see, tells them apart",
     ),
     (
         "wannee penngaibang ngannakmai",
@@ -38,7 +40,7 @@ const USER_NOT_FIRST: &[(&str, &str)] = &[
     ),
     (
         "maha noydi",
-        "maha is its own buffer, and as a whole sentence มหา is likelier than มา หา; หน่อยดิ, which settles it, is in the next buffer",
+        "maha is its own buffer, and on its own มหา is likelier than มา หา; หน่อยดิ, which settles it, is in the next buffer",
     ),
 ];
 
