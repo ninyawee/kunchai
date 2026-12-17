@@ -20,8 +20,13 @@ Ben, or an agent that has not seen the decoder's output for that case. An expect
 
 Everyday words and phrases, names, particles, and the user's examples. Lines 1255 to 1271 are
 chat and profane words (กู, มึง, แม่ง, สัส, ฟิน, ละกัน and the like), written from how people
-type them before the decoder's output for them was seen; the ones a reader could take two ways
-are `stretch`.
+type them; the ones a reader could take two ways are `stretch`. They were written by the same
+person who added the missing words to `data/sources/extra.tsv`, so each expects a word the
+lexicon now has: they check that those words can be typed, not how the engine copes with a
+word it lacks. Three of them (`maeng` line 1256, `fin mak` line 1258, `up` line 1270) were
+written after a review had quoted what the decoder gave for those inputs. The set has no case
+yet that expects a word missing from the lexicon; such cases should come from someone who does
+not edit the word list.
 
 ## Gates
 
