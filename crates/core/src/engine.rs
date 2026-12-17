@@ -229,14 +229,13 @@ impl Convert for Engine {
     ///
     /// The remembered words are made cheaper, between them, until `picked` leads the
     /// buffer's conversion, its first word leading for a row that covers part of the buffer.
-    /// The first word of any pick but a one-word reading of the whole buffer is the one whose
-    /// lift holds wherever its letters are typed, so it is lifted at most until it leads the
-    /// one-word readings of its own letters by `Weights::memory_margin`. For a row that
-    /// covers part of the buffer that bound is final, and such a row may then not lead the
-    /// buffer; a row that covers the whole buffer puts the rest of what it needs on its later
-    /// words, which hold only after the word before them, and past the bound only what they
-    /// cannot hold. A word picked from the start of the buffer that no reading of the whole
-    /// buffer begins with is remembered with no lift.
+    /// A word picked from the start of the buffer is lifted at most until it leads the
+    /// one-word readings of its own letters by `Weights::memory_margin`, and may then not
+    /// lead the buffer it was picked from; if no reading of the whole buffer begins with it,
+    /// it is remembered with no lift. The first word of a several-word row picked with no
+    /// word before has the same bound, because its entry holds after any word: the row puts
+    /// the rest of what it needs on its later words, which hold only after the word before
+    /// them, and past the bound only what they cannot hold.
     ///
     /// A first pick of words never picked before, over a first choice that still leads,
     /// moves them only `Weights::memory_once` of the way, and less if that would put first
@@ -314,12 +313,13 @@ impl Convert for Engine {
         }
         let fresh = (new.iter())
             .all(|(letters, before, text)| self.memory.count(letters, before, text) == 0);
-        // The first word of a pick that is not one word for the whole buffer is lifted at
-        // most until it leads the one-word readings of its own letters: that is all the pick
-        // says about those letters elsewhere. What it cannot take goes to the later words,
-        // which hold only after the word before them in the pick.
+        // The first word of a row that covers part of the buffer is lifted at most until it
+        // leads the one-word readings of its own letters: that is all the pick says about
+        // those letters elsewhere. So is the first word of a several-word row when no word
+        // came before, as its entry then holds after any word; what it cannot take goes to
+        // the later words, which hold only after the word before them in the pick.
         let first_key = picked_keys.first().cloned().flatten();
-        let limited = !(whole && picked.words.len() == 1);
+        let limited = !whole || (picked.words.len() > 1 && first_before.is_empty());
         let margin = self.weights.memory_margin.max(0.0);
         let mut limits: Vec<Option<f32>> = Vec::with_capacity(new.len());
         for key in &new {
