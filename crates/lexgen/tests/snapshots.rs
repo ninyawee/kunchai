@@ -92,15 +92,17 @@ fn words_are_thai_script_only() {
     }
     for name in ["tnc-unigram.tsv", "vistec-unigram.tsv"] {
         let rows = rows(name);
-        // The first row has an empty word: the tokens of every word not listed.
+        // The first row has an empty word: the tokens of every word not listed. The second
+        // records the candidates the counts were kept for.
         assert!(
             rows[0][0].is_empty(),
             "{name}: no row for the unlisted words"
         );
+        assert_eq!(rows[1][0], "#candidates", "{name}: no fingerprint row");
         for row in &rows {
             row[1].parse::<u64>().expect("a count");
         }
-        for row in &rows[1..] {
+        for row in &rows[2..] {
             assert!(is_thai_word(&row[0]), "{name}: `{}`", row[0]);
         }
     }
@@ -172,7 +174,7 @@ fn count_snapshots_hold_only_candidate_words() {
     for name in ["tnc-unigram.tsv", "vistec-unigram.tsv"] {
         let strays: Vec<String> = rows(name)
             .into_iter()
-            .skip(1)
+            .skip(2)
             .map(|r| r[0].clone())
             .filter(|w| !candidates.contains(w))
             .take(5)

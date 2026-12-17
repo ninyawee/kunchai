@@ -48,7 +48,9 @@ fn counts(
     let mut counts = Counts::default();
     for row in tsv::parse(unigram_name, unigram, UNIGRAM_HEADER)? {
         let count = tsv::count(unigram_name, row[1])?;
-        if row[0].is_empty() {
+        if row[0] == crate::candidates::FINGERPRINT_ROW {
+            counts.candidates = Some(count);
+        } else if row[0].is_empty() {
             // The tokens of the words not listed.
             counts.rest += count;
         } else {
@@ -130,7 +132,7 @@ mod tests {
             extra: format!("{EXTRA_HEADER}\nป่ะ\t/paʔ˨˩/\t0\t500\tchat question particle\n"),
             wiktionary: "word\tedition\tn\trespelling\tipa\ttags\nคน\ten\t0\tคน\t/kʰon˧/\t\nคุณ\tth\t1\tคุน-นะ-\t/kʰun˧.na˦˥./\tbound,poetic\n".into(),
             volubilis: "word\trespelling\nอนาคต\tอะ-นา-คด\n".into(),
-            tnc_unigram: "word\tcount\n\t5\nคน\t10\n".into(),
+            tnc_unigram: "word\tcount\n\t5\n#candidates\t77\nคน\t10\n".into(),
             tnc_bigram: "prev\tnext\tcount\n\t\t12\n\tคน\t9\nคน\t\t8\n".into(),
             vistec_unigram: "word\tcount\nคน\t3\n".into(),
             vistec_bigram: "prev\tnext\tcount\nคน\tคน\t2\n".into(),
@@ -159,6 +161,10 @@ mod tests {
         assert_eq!(sources.formal.words, [("คน".to_string(), 10)]);
         assert_eq!((sources.formal.rest, sources.formal.sentences), (5, 12));
         assert_eq!((sources.casual.rest, sources.casual.sentences), (0, 0));
+        assert_eq!(
+            (sources.formal.candidates, sources.casual.candidates),
+            (Some(77), None)
+        );
     }
 
     #[test]

@@ -97,6 +97,8 @@ pub struct Counts {
     pub rest: u64,
     /// The number of sentences the pairs were counted from; 0 when unknown.
     pub sentences: u64,
+    /// The fingerprint of the candidates the counts were kept for (`crate::candidates`).
+    pub candidates: Option<u64>,
 }
 
 /// Everything the build reads, in the order of the snapshot files.
@@ -196,6 +198,9 @@ pub struct Report {
     pub misfit_respellings: Vec<(String, String)>,
     /// Words with a dictionary reading that spells out their letters by name.
     pub letter_name_words: Vec<String>,
+    /// Registers whose count snapshots were made for another set of candidates: a word added
+    /// since has no corpus counts until the snapshot is made again.
+    pub stale_counts: Vec<&'static str>,
     /// Pairs kept from each register, and distinct pairs given to the sink.
     pub formal_pairs: usize,
     pub casual_pairs: usize,
@@ -554,14 +559,17 @@ pub fn run(
         }
     }
 
-    let candidates: BTreeSet<&str> = sources
-        .words
-        .iter()
-        .map(String::as_str)
-        .filter(|w| crate::tsv::is_thai_word(w))
-        .chain(extra.keys().copied())
-        .collect();
+    let candidates = crate::candidates::candidates(
+        sources.words.iter().map(String::as_str),
+        extra.keys().copied(),
+    );
     report.words_in = candidates.len();
+    let fingerprint = crate::candidates::fingerprint(candidates.iter().copied());
+    for (name, counts) in [("formal", &sources.formal), ("casual", &sources.casual)] {
+        if counts.candidates != Some(fingerprint) {
+            report.stale_counts.push(name);
+        }
+    }
 
     let mut wiktionary: BTreeMap<&str, Vec<&WiktionaryRow>> = BTreeMap::new();
     let mut bound_only: BTreeSet<&str> = BTreeSet::new();
@@ -891,6 +899,12 @@ impl Report {
             "Volubilis respellings that cannot be the word's, refused: {}\n",
             self.misfit_respellings.len()
         ));
+        if !self.stale_counts.is_empty() {
+            out.push_str(&format!(
+                "WARNING: the {} count snapshots were made for other words than words.tsv and extra.tsv hold; make them again (data/SOURCES.md)\n",
+                self.stale_counts.join(" and ")
+            ));
+        }
         out.push_str(&format!(
             "pairs kept: formal {}, casual {}, distinct {}\n",
             self.formal_pairs, self.casual_pairs, self.pairs

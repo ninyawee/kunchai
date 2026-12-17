@@ -21,7 +21,9 @@
 //!
 //! Outputs, sorted in byte order:
 //! - `data/sources/vistec-unigram.tsv`: `word count`, candidate words only, plus one row with
-//!   an empty word: the tokens of every other word, so that the rows sum to all word tokens.
+//!   an empty word: the tokens of every other word, so that the rows sum to all word tokens;
+//!   and the `#candidates` row, whose count field is the fingerprint of the candidates
+//!   (`crate::candidates`).
 //! - `data/sources/vistec-bigram.tsv`: `prev next count`, an empty `prev` or `next` being a
 //!   boundary; runs of boundaries count as one; pairs below `--min-count` or with a word that is
 //!   not a candidate are dropped. One row with both fields empty holds the number of
@@ -125,6 +127,7 @@ impl Counts {
             }
         }
         rows.push(format!("\t{rest}"));
+        rows.push(candidates.fingerprint_row());
         rows
     }
 
@@ -263,9 +266,13 @@ mod tests {
                 "\t\t4"
             ]
         );
+        let fingerprint = format!(
+            "#candidates\t{}",
+            crate::candidates::fingerprint(["นะ", "มา", "ไป"])
+        );
         assert_eq!(
             counts.unigram_rows(&candidates),
-            ["นะ\t1", "มา\t3", "ไป\t1", "\t1"]
+            ["นะ\t1", "มา\t3", "ไป\t1", "\t1", &fingerprint]
         );
     }
 }

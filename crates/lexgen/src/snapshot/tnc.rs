@@ -9,7 +9,8 @@
 //! Outputs:
 //! - `data/sources/tnc-unigram.tsv`: `word count`, candidate words only, plus one row with an
 //!   empty word: the tokens of every other pure Thai-script word, so that the rows sum to the
-//!   corpus's Thai-script word tokens.
+//!   corpus's Thai-script word tokens; and the `#candidates` row, whose count field is the
+//!   fingerprint of the candidates (`crate::candidates`).
 //! - `data/sources/tnc-bigram.tsv`: `prev next count`, where an empty `prev` or `next` is a
 //!   sentence boundary. Kept: pairs of candidate words or boundaries, not boundary next to
 //!   boundary, with a count of at least `--min-count`. One row with both fields empty holds
@@ -68,6 +69,7 @@ pub fn unigrams(text: &str, candidates: &Candidates) -> Result<Taken, String> {
         }
     }
     taken.rows.push(format!("\t{rest}"));
+    taken.rows.push(candidates.fingerprint_row());
     Ok(taken)
 }
 
@@ -184,7 +186,11 @@ mod tests {
     fn unigrams_keep_candidates_and_sum_the_rest() {
         let words = candidates(&["ที่", "การ"]);
         let taken = unigrams("ที่\t10\nการ\t5\nABC\t3\nๆ\t2\nที่\t1\nเป้น\t4\n", &words).unwrap();
-        assert_eq!(taken.rows, ["การ\t5", "ที่\t11", "\t4"]);
+        let fingerprint = format!(
+            "#candidates\t{}",
+            crate::candidates::fingerprint(["การ", "ที่"])
+        );
+        assert_eq!(taken.rows, ["การ\t5", "ที่\t11", "\t4", &fingerprint]);
         assert_eq!(taken.not_thai, 2);
         assert_eq!(taken.not_candidates, 1);
         assert!(unigrams("ที่ 10\n", &words).is_err());

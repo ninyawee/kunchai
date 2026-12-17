@@ -22,6 +22,11 @@ fn a_second_build_gives_the_same_bytes() {
     assert_eq!(first.len(), size);
     let (again, second) = build_lexicon(&sources(), &settings).expect("the second build");
     assert_eq!(report, again, "the two builds report differently");
+    assert!(
+        report.stale_counts.is_empty(),
+        "the {:?} count snapshots were made for other words than words.tsv and extra.tsv hold; make them again as data/SOURCES.md says",
+        report.stale_counts
+    );
     assert!(first == second, "the two builds give different bytes");
     assert!(
         size < 12_000_000,

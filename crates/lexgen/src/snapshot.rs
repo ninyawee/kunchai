@@ -11,8 +11,8 @@ use crate::args::Flags;
 use crate::tsv;
 use std::collections::BTreeSet;
 
-/// The words the build may put in the lexicon: every word of `words.tsv` and `extra.tsv`. The
-/// count snapshots keep only these, since the build looks up no other word's count.
+/// The words the build may put in the lexicon (`crate::candidates`). The count snapshots keep
+/// only these, since the build looks up no other word's count.
 pub struct Candidates(BTreeSet<String>);
 
 impl Candidates {
@@ -26,14 +26,22 @@ impl Candidates {
 
     /// The first field of every row of `words.tsv` and `extra.tsv`, given as text.
     pub fn parse(words: &str, extra: &str) -> Result<Candidates, String> {
-        let mut set = BTreeSet::new();
-        for row in tsv::parse("words.tsv", words, words::HEADER)? {
-            set.insert(row[0].to_string());
-        }
-        for row in tsv::parse("extra.tsv", extra, crate::compile::EXTRA_HEADER)? {
-            set.insert(row[0].to_string());
-        }
-        Ok(Candidates(set))
+        let words = tsv::parse("words.tsv", words, words::HEADER)?;
+        let extra = tsv::parse("extra.tsv", extra, crate::compile::EXTRA_HEADER)?;
+        let set = crate::candidates::candidates(
+            words.iter().map(|row| row[0]),
+            extra.iter().map(|row| row[0]),
+        );
+        Ok(Candidates(set.into_iter().map(str::to_string).collect()))
+    }
+
+    /// The unigram row that records which candidates a count snapshot was made for.
+    pub fn fingerprint_row(&self) -> String {
+        format!(
+            "{}\t{}",
+            crate::candidates::FINGERPRINT_ROW,
+            crate::candidates::fingerprint(self.0.iter().map(String::as_str))
+        )
     }
 
     pub fn contains(&self, word: &str) -> bool {

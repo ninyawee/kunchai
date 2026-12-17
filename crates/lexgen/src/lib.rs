@@ -6,6 +6,7 @@
 //! build the lexicon with [`build_lexicon`].
 
 mod args;
+mod candidates;
 mod compile;
 mod snapshot;
 mod tsv;

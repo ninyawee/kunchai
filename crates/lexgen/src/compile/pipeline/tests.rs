@@ -813,3 +813,29 @@ fn added_counts_of_a_dropped_word_are_not_covered() {
     let (_, report) = build(&sources);
     assert_eq!((report.casual_covered, report.casual_total), (0, 100));
 }
+
+#[test]
+fn counts_made_for_other_candidates_are_reported() {
+    let mut sources = counted_sources();
+    let (_, report) = build(&sources);
+    // No fingerprint at all: both registers are stale.
+    assert_eq!(report.stale_counts, ["formal", "casual"]);
+    let fingerprint = crate::candidates::fingerprint(["คน", "ดี", "มา"]);
+    sources.formal.candidates = Some(fingerprint);
+    sources.casual.candidates = Some(fingerprint);
+    let (_, report) = build(&sources);
+    assert!(report.stale_counts.is_empty());
+    assert!(!report.render(0).contains("WARNING"));
+    // A word added to extra.tsv after the snapshots were made.
+    sources.extra.push(ExtraRow {
+        word: "ณ".into(),
+        ..ExtraRow::default()
+    });
+    let (_, report) = build(&sources);
+    assert_eq!(report.stale_counts, ["formal", "casual"]);
+    assert!(
+        report
+            .render(0)
+            .contains("WARNING: the formal and casual count snapshots")
+    );
+}
