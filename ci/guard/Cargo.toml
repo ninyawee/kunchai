@@ -1,0 +1,13 @@
+[package]
+name = "guard"
+version = "0.1.0"
+description = "Tests that enforce this repo's own rules (REPO.md). Each rule is proved by a case that breaks it."
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]

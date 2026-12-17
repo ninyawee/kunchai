@@ -1,0 +1,5 @@
+# CI installs this channel; ci/guard/tests/workspace.rs checks the workflow file agrees.
+[toolchain]
+channel = "1.99.0"
+components = ["rustfmt", "clippy"]
+targets = ["wasm32-unknown-unknown"]

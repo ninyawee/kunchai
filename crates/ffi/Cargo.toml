@@ -1,0 +1,19 @@
+[package]
+name = "kunchai-ffi"
+version = "0.1.0"
+description = "C ABI over kunchai-core for the fcitx5 addon. The only crate allowed to use `unsafe`, and the host that does file I/O for the core."
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["staticlib", "rlib"]
+
+# Deliberately not `workspace = true`: see the note in the workspace Cargo.toml.
+[lints.rust]
+unsafe_code = "allow"
+unsafe_op_in_unsafe_fn = "deny"
+
+[dependencies]
+kunchai-core.workspace = true

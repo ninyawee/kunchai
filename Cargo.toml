@@ -1,0 +1,30 @@
+[workspace]
+resolver = "3"
+members = ["crates/*", "ci/guard"]
+
+[workspace.package]
+edition = "2024"
+rust-version = "1.99"
+license = "MIT"
+publish = false
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+# crates/ffi is the one crate that does not inherit these lints: a C ABI cannot be written
+# without `unsafe`. ci/guard/tests/workspace.rs fails if any other crate opts out.
+
+[workspace.dependencies]
+kunchai-core = { path = "crates/core" }
+
+# Each worktree keeps its own target/, so debug info is cut to what a backtrace needs.
+[profile.dev]
+debug = "line-tables-only"
+opt-level = 1
+
+[profile.dev.package."*"]
+debug = false
+
+[profile.release]
+lto = "thin"
+codegen-units = 4

@@ -127,3 +127,9 @@ dmypy.json
 
 # Pyre type checker
 .pyre/
+
+# kunchai (Rust rebuild)
+/target/
+/fcitx5/build/
+/data/lexicon.bin
+/data/raw/

@@ -1,0 +1,52 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  rust:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      # The channel below must equal rust-toolchain.toml (ci/guard/tests/workspace.rs).
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.99.0"
+          components: rustfmt, clippy
+          targets: wasm32-unknown-unknown
+      - name: Format
+        run: cargo fmt --all --check || { echo "CAUSE: code is not formatted; run cargo fmt --all"; exit 1; }
+      - name: Lint
+        run: cargo clippy --workspace --all-targets -- -D warnings || { echo "CAUSE: clippy reported a warning; warnings are errors here"; exit 1; }
+      - name: Build the lexicon
+        run: cargo run --release -p kunchai-lexgen -- build || { echo "CAUSE: data/lexicon.bin could not be built from data/sources"; exit 1; }
+      - name: Test
+        run: cargo test --workspace || { echo "CAUSE: a test failed; the failing test's own output is above"; exit 1; }
+      - name: Each crate alone
+        run: |
+          for crate in kunchai-core kunchai-lexgen kunchai-cli kunchai-ffi guard; do
+            cargo check -p "$crate" --no-default-features || { echo "CAUSE: $crate does not build on its own with no features"; exit 1; }
+          done
+      - name: Core builds for the browser
+        run: cargo build -p kunchai-core --target wasm32-unknown-unknown || { echo "CAUSE: kunchai-core no longer builds for wasm32-unknown-unknown"; exit 1; }
+
+  fcitx5:
+    runs-on: ubuntu-24.04
+    container: archlinux:base-devel
+    steps:
+      - name: Packages
+        run: pacman -Syu --noconfirm --needed git cmake fcitx5 rustup || { echo "CAUSE: could not install the build packages"; exit 1; }
+      - uses: actions/checkout@v4
+      - name: Toolchain
+        run: rustup show active-toolchain || rustup toolchain install || { echo "CAUSE: could not install the pinned Rust toolchain"; exit 1; }
+      - name: Build the lexicon
+        run: cargo run --release -p kunchai-lexgen -- build || { echo "CAUSE: data/lexicon.bin could not be built from data/sources"; exit 1; }
+      - name: Build the addon
+        run: cmake -S fcitx5 -B fcitx5/build -DCMAKE_BUILD_TYPE=RelWithDebInfo && cmake --build fcitx5/build -j || { echo "CAUSE: the fcitx5 addon does not build"; exit 1; }
+      - name: Test the addon
+        run: ctest --test-dir fcitx5/build --output-on-failure || { echo "CAUSE: the fcitx5 addon failed its in-process test"; exit 1; }

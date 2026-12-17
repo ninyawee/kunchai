@@ -1,0 +1,10 @@
+#:schema https://worktrunk.dev/schema/project-config.json
+# worktrunk (wt) project config. REPO.md is the contract these hooks serve.
+
+# REPO.md "Landing a change". wt merge lands a branch on the local main and skips the pull request.
+[pre-merge]
+land-through-pr = """
+echo 'wt merge is off in this repo. Push the branch and open a pull request into main; Ben merges (REPO.md, Landing a change).' >&2
+echo '  git push -u origin HEAD && gh pr create --base main --title "..." --body-file why.md' >&2
+exit 1
+"""
