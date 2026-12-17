@@ -1,0 +1,30 @@
+//! The data domain's check (REPO.md): building the lexicon from the committed snapshots gives
+//! the same bytes twice, and the file stays under the spec's 12 MB. It goes through the
+//! library, as a test in another crate would.
+
+use kunchai_lexgen::{Settings, build_lexicon, write_lexicon};
+use std::path::PathBuf;
+
+fn sources() -> String {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../data/sources")
+        .to_string_lossy()
+        .into_owned()
+}
+
+#[test]
+fn a_second_build_gives_the_same_bytes() {
+    let out = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("lexicon-first.bin");
+    let out = out.to_string_lossy();
+    let settings = Settings::default();
+    let (report, size) = write_lexicon(&sources(), &out, &settings).expect("the first build");
+    let first = std::fs::read(&*out).expect("the first build was written");
+    assert_eq!(first.len(), size);
+    let (again, second) = build_lexicon(&sources(), &settings).expect("the second build");
+    assert_eq!(report, again, "the two builds report differently");
+    assert!(first == second, "the two builds give different bytes");
+    assert!(
+        size < 12_000_000,
+        "lexicon.bin is {size} bytes; docs/spec.md caps it at 12 MB"
+    );
+}

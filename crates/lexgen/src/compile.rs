@@ -10,7 +10,7 @@ use crate::tsv;
 use kunchai_core::lexicon::{LexiconBuilder, WordId};
 use kunchai_core::phon::Reading;
 use kunchai_core::thai;
-use pipeline::{Readers, Settings, Sink};
+use pipeline::{Readers, Report, Settings, Sink};
 use std::panic::{self, AssertUnwindSafe};
 
 impl Sink for LexiconBuilder {
@@ -98,21 +98,38 @@ pub fn run(args: &[String]) -> Result<(), String> {
     };
     let dir = flags.or("--sources", "data/sources");
     let out = flags.or("--out", "data/lexicon.bin");
+    let (report, size) = write_lexicon(dir, out, &settings)?;
+    print!("{}", report.render(size));
+    println!("wrote {out}");
+    Ok(())
+}
 
-    let sources = sources::parse(&sources::Texts::read(dir)?)?;
+/// Builds the lexicon from the snapshots in the directory `sources` (normally
+/// `data/sources`) and returns what the build did and the bytes of `lexicon.bin`. The same
+/// snapshots and settings give the same bytes.
+pub fn build_lexicon(sources: &str, settings: &Settings) -> Result<(Report, Vec<u8>), String> {
+    let sources = sources::parse(&sources::Texts::read(sources)?)?;
     check_readers(&CORE_READERS)?;
-    let (report, bytes) = without_panics("kunchai_core::lexicon::LexiconBuilder", || {
+    without_panics("kunchai_core::lexicon::LexiconBuilder", || {
         let mut builder = LexiconBuilder::new();
-        let report = pipeline::run(&sources, &CORE_READERS, &settings, &mut builder)?;
+        let report = pipeline::run(&sources, &CORE_READERS, settings, &mut builder)?;
         Ok::<_, String>((report, builder.build()))
     })
     .map_err(|e| {
         format!("{e}\nThe core's lexicon writer is not built yet in this checkout, or failed (docs/spec.md, \"Lexicon\").")
-    })??;
+    })?
+}
+
+/// [`build_lexicon`], then writes the bytes to the file `out`. Returns the report and the
+/// number of bytes written.
+pub fn write_lexicon(
+    sources: &str,
+    out: &str,
+    settings: &Settings,
+) -> Result<(Report, usize), String> {
+    let (report, bytes) = build_lexicon(sources, settings)?;
     tsv::write(out, &bytes)?;
-    print!("{}", report.render(bytes.len()));
-    println!("wrote {out}");
-    Ok(())
+    Ok((report, bytes.len()))
 }
 
 #[cfg(test)]
