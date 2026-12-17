@@ -761,7 +761,11 @@ pub fn run(
                 continue;
             };
             let count = &match boost(prev_word, words, formal) {
-                Some((num, den)) => (count * num + den / 2) / den,
+                Some((num, den)) => {
+                    let grown = (u128::from(*count) * u128::from(num) + u128::from(den / 2))
+                        / u128::from(den);
+                    u64::try_from(grown).unwrap_or(u64::MAX)
+                }
                 None => *count,
             };
             let entry = pairs.entry((prev, next)).or_default();

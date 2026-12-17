@@ -603,6 +603,24 @@ fn pairs_after_a_boosted_word_grow_with_it() {
 }
 
 #[test]
+fn a_huge_pair_after_a_boosted_word_saturates() {
+    let mut sources = counted_sources();
+    sources.extra = vec![ExtraRow {
+        word: "คน".into(),
+        casual: 60,
+        ..ExtraRow::default()
+    }];
+    sources.casual.pairs[2].2 = u64::MAX / 2;
+    let (sink, _) = build(&sources);
+    assert!(
+        sink.pairs()
+            .contains(&&Call::Pair(Some(0), Some(2), 0, u32::MAX)),
+        "{:?}",
+        sink.pairs()
+    );
+}
+
+#[test]
 fn pairs_are_thresholded_and_keep_boundaries() {
     let high = Settings {
         min_formal_pair: 12,
