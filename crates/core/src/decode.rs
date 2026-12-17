@@ -24,6 +24,12 @@ use search::{Arc, Found};
 /// The most readings of the whole buffer a conversion offers.
 pub const FULL_LIMIT: usize = 5;
 
+/// Letters that a word's spelling can end in but that can also start the next word: a
+/// silent `h` (`mah` for มา) and the `r` of `ar`, `or`, `er`, `ur` (`kor` for ขอ). A word
+/// offered as the first of the buffer at two lengths that differ by one of these, both
+/// leaving a readable rest, is offered at the shorter, so the letter goes to the next word.
+const STARTS_THE_NEXT_WORD: &[u8] = b"hr";
+
 /// The most one-word readings of the buffer's start a conversion offers.
 pub const PREFIX_LIMIT: usize = 12;
 
@@ -312,6 +318,25 @@ impl Decoder<'_> {
                 }
             })
             .collect();
+        let letters = buffer.letters().as_bytes();
+        let longer_by_an_onset = |longer: &Edge, shorter: &Edge| {
+            longer.word == shorter.word
+                && longer.next == longer.stop
+                && shorter.next == shorter.stop
+                && shorter.stop + 1 == longer.stop
+                && STARTS_THE_NEXT_WORD.contains(&letters[usize::from(shorter.stop)])
+        };
+        let readable: Vec<Edge> = firsts
+            .iter()
+            .filter(|first| first.0)
+            .map(|first| *first.3)
+            .collect();
+        firsts.retain(|first| {
+            !first.0
+                || !readable
+                    .iter()
+                    .any(|shorter| longer_by_an_onset(first.3, shorter))
+        });
         firsts.sort_by(|a, b| {
             (b.0.cmp(&a.0))
                 .then(a.1.total_cmp(&b.1))

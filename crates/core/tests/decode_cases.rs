@@ -534,3 +534,27 @@ fn the_explanation_adds_up_to_the_cost_of_the_first_candidate() {
     assert_eq!(engine.explain_text("ngannakmai", &left, "งานหนัก"), None);
     assert_eq!(engine.explain("zzz", &left), None);
 }
+
+#[test]
+fn a_first_word_offered_alone_leaves_a_following_h_or_r_to_the_next_word() {
+    // `deeh` and `mar` also spell ดี and มา (a silent h, and `ar` for a long a), and the
+    // rest each would leave, `ok` and `oy`, is a word too, a common one.
+    let engine = Lex::new()
+        .word("ดี", "di:", 900)
+        .word("หก", "hok", 50)
+        .word("อก", "ok", 900)
+        .word("มา", "ma:", 900)
+        .word("ร้อย", "ro:y", 50)
+        .word("อ้อย", "o:y", 900)
+        .engine();
+    for (latin, word, rest) in [("deehok", "ดี", "hok"), ("maroi", "มา", "roi")] {
+        let conversion = convert(&engine, latin);
+        let row = conversion
+            .full
+            .iter()
+            .chain(&conversion.prefix)
+            .find(|row| row.text == word && row.words.len() == 1)
+            .unwrap_or_else(|| panic!("`{latin}` does not offer {word} alone"));
+        assert_eq!(&latin[row.latin_len..], rest, "{latin}");
+    }
+}

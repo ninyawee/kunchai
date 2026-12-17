@@ -257,3 +257,47 @@ fn accepting_the_first_row_never_pushes_the_right_answer_off_the_page() {
         session.handle_key(Key::Space, &mut engine);
     }
 }
+
+#[test]
+fn a_first_word_picked_alone_leaves_the_next_word_its_first_letter() {
+    let bytes = std::fs::read(lexicon_path()).expect("the lexicon is readable");
+    let engine = Engine::new(&bytes).expect("the lexicon loads");
+    // Buffer, first word, the rest after picking it, and what the rest should offer.
+    let cases = [
+        ("maharaomai", "มา", "haraomai", "หาเราไม่"),
+        ("korong", "ขอ", "rong", "ร้อง"),
+        ("teehong", "ที่", "hong", "ห้อง"),
+        ("haroi", "ห้า", "roi", "ร้อย"),
+        // Before this was fixed, these took the h or r.
+        ("deehok", "ดี", "hok", "หก"),
+        ("doohok", "ดู", "hok", "หก"),
+        ("chahok", "ช้า", "hok", "หก"),
+        ("maroi", "มา", "roi", "ร้อย"),
+        ("korao", "ก็", "rao", "เรา"),
+        ("moruay", "หมอ", "ruay", "รวย"),
+        ("plarok", "ปลา", "rok", "โรค"),
+        ("pasarok", "ภาษา", "rok", "โรค"),
+    ];
+    for (latin, word, rest, meant) in cases {
+        let conversion = engine.convert(latin, &LeftContext::default());
+        let row = conversion
+            .prefix
+            .iter()
+            .find(|row| row.text == word)
+            .unwrap_or_else(|| panic!("CAUSE: `{latin}` does not offer {word} alone"));
+        assert_eq!(
+            &latin[row.latin_len..],
+            rest,
+            "CAUSE: {word} took the wrong letters of `{latin}`"
+        );
+        let after = LeftContext {
+            last_word: Some(word.to_string()),
+            at_start: false,
+        };
+        let next = engine.convert(rest, &after);
+        assert!(
+            next.full.iter().take(3).any(|c| c.text == meant),
+            "CAUSE: after {word}, `{rest}` does not offer {meant} in its first three"
+        );
+    }
+}
