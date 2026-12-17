@@ -5,12 +5,14 @@
 pub mod pipeline;
 mod sources;
 
+pub use sources::EXTRA_HEADER;
+
 use crate::args::Flags;
 use crate::tsv;
 use kunchai_core::lexicon::{LexiconBuilder, WordId};
 use kunchai_core::phon::Reading;
 use kunchai_core::thai;
-use pipeline::{Readers, Settings, Sink};
+use pipeline::{Readers, Report, Settings, Sink};
 use std::panic::{self, AssertUnwindSafe};
 
 impl Sink for LexiconBuilder {
@@ -30,6 +32,10 @@ impl Sink for LexiconBuilder {
 
     fn set_totals(&mut self, formal: u64, casual: u64) {
         LexiconBuilder::set_totals(self, formal, casual);
+    }
+
+    fn set_sentences(&mut self, formal: u64, casual: u64) {
+        LexiconBuilder::set_sentences(self, formal, casual);
     }
 }
 
@@ -98,21 +104,38 @@ pub fn run(args: &[String]) -> Result<(), String> {
     };
     let dir = flags.or("--sources", "data/sources");
     let out = flags.or("--out", "data/lexicon.bin");
+    let (report, size) = write_lexicon(dir, out, &settings)?;
+    print!("{}", report.render(size));
+    println!("wrote {out}");
+    Ok(())
+}
 
-    let sources = sources::parse(&sources::Texts::read(dir)?)?;
+/// Builds the lexicon from the snapshots in the directory `sources` (normally
+/// `data/sources`) and returns what the build did and the bytes of `lexicon.bin`. The same
+/// snapshots and settings give the same bytes.
+pub fn build_lexicon(sources: &str, settings: &Settings) -> Result<(Report, Vec<u8>), String> {
+    let sources = sources::parse(&sources::Texts::read(sources)?)?;
     check_readers(&CORE_READERS)?;
-    let (report, bytes) = without_panics("kunchai_core::lexicon::LexiconBuilder", || {
+    without_panics("kunchai_core::lexicon::LexiconBuilder", || {
         let mut builder = LexiconBuilder::new();
-        let report = pipeline::run(&sources, &CORE_READERS, &settings, &mut builder)?;
+        let report = pipeline::run(&sources, &CORE_READERS, settings, &mut builder)?;
         Ok::<_, String>((report, builder.build()))
     })
     .map_err(|e| {
         format!("{e}\nThe core's lexicon writer is not built yet in this checkout, or failed (docs/spec.md, \"Lexicon\").")
-    })??;
+    })?
+}
+
+/// [`build_lexicon`], then writes the bytes to the file `out`. Returns the report and the
+/// number of bytes written.
+pub fn write_lexicon(
+    sources: &str,
+    out: &str,
+    settings: &Settings,
+) -> Result<(Report, usize), String> {
+    let (report, bytes) = build_lexicon(sources, settings)?;
     tsv::write(out, &bytes)?;
-    print!("{}", report.render(bytes.len()));
-    println!("wrote {out}");
-    Ok(())
+    Ok((report, bytes.len()))
 }
 
 #[cfg(test)]
@@ -138,6 +161,52 @@ mod tests {
         assert!(err.contains("parse_ipa"));
         assert!(err.contains("read_respelling"));
         assert!(err.contains("g2p"));
+    }
+
+    fn respelled(word: &str, respelling: &str) -> bool {
+        let letters = pipeline::Letters::new(&CORE_READERS);
+        let syls = thai::read_respelling(respelling).expect("a respelling");
+        letters.fits_word(word, &syls, &thai::g2p(word, 8))
+    }
+
+    #[test]
+    fn respellings_that_cannot_be_the_words_are_refused() {
+        // Cut short, or another entry's, or a typo (Volubilis rows the build used before).
+        assert!(!respelled("การกุศล", "กุ-สน"));
+        assert!(!respelled("ธาตุแท้", "ทาด"));
+        assert!(!respelled("เหลวแหลก", "เหฺลว"));
+        assert!(!respelled("อันที่จริง", "อัน-อัน-จิง"));
+        assert!(!respelled("ดั้งจมูก", "จะ-หฺมูก"));
+        assert!(!respelled("ฆ่าเชื้อ", "น้ำ-ยา-ค่า-เชื้อ"));
+        assert!(!respelled("วันมาฆบูชา", "มา-คะ"));
+        // The last syllable's final consonant cut off, or cut short once an added ปะ is set
+        // aside.
+        assert!(!respelled("เพชรตาแมว", "เพ็ด-ตา-แม"));
+        assert!(!respelled("ปลาตะเพียน", "ปฺลา-ตะ-เพีย"));
+        assert!(!respelled("รถโรงเรียน", "รด-โรง-เรีย"));
+        assert!(!respelled("อัปยศอดสู", "อับ-ปะ-ยด"));
+        // Irregular but right: kept.
+        assert!(respelled("ปรสิตวิทยา", "ปะ-ระ-สิด-ตะ-วิด-ทะ-ยา"));
+        assert!(respelled("ทรมาทรกรรม", "ทอ-ระ-มา-ทอ-ระ-กำ"));
+        assert!(respelled("ถัทธ", "ถัด"));
+        assert!(respelled("อวิชชา", "อะ-วิด-ชา"));
+        assert!(respelled("ทราย", "ซาย"));
+        assert!(respelled("ปรนัย", "ปอ-ระ-ไน"));
+        assert!(respelled("อนาคต", "อะ-นา-คด"));
+        assert!(respelled("ปลาตะเพียน", "ปฺลา-ตะ-เพียน"));
+        assert!(respelled("กะโหลกศีรษะ", "กะ-โหฺลก-สี-สะ"));
+        assert!(respelled("ธรรมจรณะ", "ทำ-มะ-จะ-ระ-นะ"));
+        assert!(respelled("สรุสระ", "สะ-หฺรุ-สะ-หฺระ"));
+    }
+
+    #[test]
+    fn letter_names_are_recognised() {
+        let letters = pipeline::Letters::new(&CORE_READERS);
+        let ipa = |text: &str| thai::parse_ipa(text).expect("IPA");
+        assert!(letters.spells_names("พบ", &ipa("/pʰɔː˧.bɔː˧/")));
+        assert!(letters.spells_names("กทม", &ipa("/kɔː˧.tʰɔː˧.mɔː˧/")));
+        assert!(!letters.spells_names("พบ", &ipa("/pʰop̚˦˥/")));
+        assert!(!letters.spells_names("พอ", &ipa("/pʰɔː˧/")));
     }
 
     #[test]

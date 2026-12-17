@@ -47,17 +47,25 @@ fn counts(
 ) -> Result<Counts, String> {
     let mut counts = Counts::default();
     for row in tsv::parse(unigram_name, unigram, UNIGRAM_HEADER)? {
-        counts
-            .words
-            .push((row[0].to_string(), tsv::count(unigram_name, row[1])?));
+        let count = tsv::count(unigram_name, row[1])?;
+        if row[0] == crate::candidates::FINGERPRINT_ROW {
+            counts.candidates = Some(count);
+        } else if row[0].is_empty() {
+            // The tokens of the words not listed.
+            counts.rest += count;
+        } else {
+            counts.words.push((row[0].to_string(), count));
+        }
     }
     let token = |t: &str| (!t.is_empty()).then(|| t.to_string());
     for row in tsv::parse(bigram_name, bigram, BIGRAM_HEADER)? {
-        counts.pairs.push((
-            token(row[0]),
-            token(row[1]),
-            tsv::count(bigram_name, row[2])?,
-        ));
+        let count = tsv::count(bigram_name, row[2])?;
+        if row[0].is_empty() && row[1].is_empty() {
+            // Boundary next to boundary: the number of sentences.
+            counts.sentences += count;
+        } else {
+            counts.pairs.push((token(row[0]), token(row[1]), count));
+        }
     }
     Ok(counts)
 }
@@ -66,7 +74,11 @@ fn counts(
 pub fn parse(texts: &Texts) -> Result<Sources, String> {
     let mut sources = Sources::default();
     for row in tsv::parse("words.tsv", &texts.words, WORDS_HEADER)? {
-        sources.words.push(row[0].to_string());
+        if row[1] == "abbreviation" {
+            sources.abbreviations.insert(row[0].to_string());
+        } else {
+            sources.words.push(row[0].to_string());
+        }
     }
     sources.words.dedup();
     for row in tsv::parse("extra.tsv", &texts.extra, EXTRA_HEADER)? {
@@ -115,12 +127,13 @@ mod tests {
 
     fn texts() -> Texts {
         Texts {
-            words: "word\ttag\nคน\tword\nไทย\tcountry\nไทย\tword\n".into(),
+            words: "word\ttag\nกค\tabbreviation\nกค\tword\nคน\tword\nไทย\tcountry\nไทย\tword\n"
+                .into(),
             extra: format!("{EXTRA_HEADER}\nป่ะ\t/paʔ˨˩/\t0\t500\tchat question particle\n"),
             wiktionary: "word\tedition\tn\trespelling\tipa\ttags\nคน\ten\t0\tคน\t/kʰon˧/\t\nคุณ\tth\t1\tคุน-นะ-\t/kʰun˧.na˦˥./\tbound,poetic\n".into(),
             volubilis: "word\trespelling\nอนาคต\tอะ-นา-คด\n".into(),
-            tnc_unigram: "word\tcount\nคน\t10\n".into(),
-            tnc_bigram: "prev\tnext\tcount\n\tคน\t9\nคน\t\t8\n".into(),
+            tnc_unigram: "word\tcount\n\t5\n#candidates\t77\nคน\t10\n".into(),
+            tnc_bigram: "prev\tnext\tcount\n\t\t12\n\tคน\t9\nคน\t\t8\n".into(),
             vistec_unigram: "word\tcount\nคน\t3\n".into(),
             vistec_bigram: "prev\tnext\tcount\nคน\tคน\t2\n".into(),
         }
@@ -129,7 +142,8 @@ mod tests {
     #[test]
     fn reads_every_snapshot() {
         let sources = parse(&texts()).unwrap();
-        assert_eq!(sources.words, ["คน", "ไทย"]);
+        assert_eq!(sources.words, ["กค", "คน", "ไทย"]);
+        assert_eq!(sources.abbreviations.iter().collect::<Vec<_>>(), ["กค"]);
         assert_eq!(sources.extra[0].word, "ป่ะ");
         assert_eq!(sources.extra[0].casual, 500);
         assert_eq!(sources.wiktionary[1].tags, ["bound", "poetic"]);
@@ -143,6 +157,14 @@ mod tests {
             ]
         );
         assert_eq!(sources.casual.words, [("คน".to_string(), 3)]);
+        // The empty-word row and the boundary-boundary row are sums, not entries.
+        assert_eq!(sources.formal.words, [("คน".to_string(), 10)]);
+        assert_eq!((sources.formal.rest, sources.formal.sentences), (5, 12));
+        assert_eq!((sources.casual.rest, sources.casual.sentences), (0, 0));
+        assert_eq!(
+            (sources.formal.candidates, sources.casual.candidates),
+            (Some(77), None)
+        );
     }
 
     #[test]

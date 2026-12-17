@@ -7,6 +7,11 @@
 //! from: `word` (words_th), `country` or `province`. A string on several lists has one row
 //! per list. Only pure Thai-script strings are kept (`tsv::is_thai_word`): entries with spaces,
 //! digits, dots, Latin letters, ๆ or ฯ are dropped.
+//!
+//! One more tag marks a hazard: `abbreviation` is added to a `word` row when words_th also
+//! lists the same letters with dots (`กค` beside `ก.ค.`). Such a string is often only the
+//! abbreviation with its dots lost, which nobody says as a word; the build keeps it only if a
+//! dictionary reads it.
 
 use crate::args::Flags;
 use crate::tsv;
@@ -57,10 +62,31 @@ pub fn from_provinces(json: &str, into: &mut Taken) -> Result<(), String> {
     Ok(())
 }
 
+/// The `abbreviation` rows: each string of `text` (one per line) that is a pure Thai-script
+/// word once its dots and spaces are removed, had dots, and is itself a line of `text`.
+pub fn abbreviations(text: &str, into: &mut Taken) {
+    let lines: std::collections::BTreeSet<&str> = text.lines().map(str::trim).collect();
+    let mut found = std::collections::BTreeSet::new();
+    for line in &lines {
+        if !line.contains('.') {
+            continue;
+        }
+        let bare: String = line.chars().filter(|c| *c != '.' && *c != ' ').collect();
+        if tsv::is_thai_word(&bare) && lines.contains(bare.as_str()) {
+            found.insert(bare);
+        }
+    }
+    for word in found {
+        into.rows.push(format!("{word}\tabbreviation"));
+    }
+}
+
 pub fn run(args: &[String]) -> Result<(), String> {
     let flags = Flags::parse(args, &["--words", "--countries", "--provinces", "--out"])?;
     let mut taken = Taken::default();
-    from_lines(&tsv::read(flags.required("--words")?)?, "word", &mut taken);
+    let words = tsv::read(flags.required("--words")?)?;
+    from_lines(&words, "word", &mut taken);
+    abbreviations(&words, &mut taken);
     from_lines(
         &tsv::read(flags.required("--countries")?)?,
         "country",
@@ -93,6 +119,17 @@ mod tests {
         from_lines("ญี่ปุ่น\n", "country", &mut taken);
         assert_eq!(taken.rows, ["คน\tword", "ไก่\tword", "ญี่ปุ่น\tcountry"]);
         assert_eq!(taken.dropped, 6);
+    }
+
+    #[test]
+    fn undotted_twins_of_abbreviations_are_marked() {
+        let mut taken = Taken::default();
+        abbreviations("กค\nก.ค.\nรอ\nร.อ.\nพ.ศ.\nส.ส.ส.\nสสส\nคน\n", &mut taken);
+        // พศ is not on the list, so it gets no row.
+        assert_eq!(
+            taken.rows,
+            ["กค\tabbreviation", "รอ\tabbreviation", "สสส\tabbreviation"]
+        );
     }
 
     #[test]

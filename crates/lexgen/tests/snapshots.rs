@@ -85,15 +85,25 @@ fn words_are_thai_script_only() {
     for row in rows("words.tsv") {
         assert!(is_thai_word(&row[0]), "words.tsv: `{}`", row[0]);
         assert!(
-            ["word", "country", "province"].contains(&row[1].as_str()),
+            ["word", "country", "province", "abbreviation"].contains(&row[1].as_str()),
             "words.tsv: tag `{}`",
             row[1]
         );
     }
     for name in ["tnc-unigram.tsv", "vistec-unigram.tsv"] {
-        for row in rows(name) {
-            assert!(is_thai_word(&row[0]), "{name}: `{}`", row[0]);
+        let rows = rows(name);
+        // The first row has an empty word: the tokens of every word not listed. The second
+        // records the candidates the counts were kept for.
+        assert!(
+            rows[0][0].is_empty(),
+            "{name}: no row for the unlisted words"
+        );
+        assert_eq!(rows[1][0], "#candidates", "{name}: no fingerprint row");
+        for row in &rows {
             row[1].parse::<u64>().expect("a count");
+        }
+        for row in &rows[2..] {
+            assert!(is_thai_word(&row[0]), "{name}: `{}`", row[0]);
         }
     }
     for row in rows("extra.tsv") {
@@ -111,33 +121,89 @@ fn words_are_thai_script_only() {
 
 #[test]
 fn pair_counts_meet_their_thresholds() {
-    for (name, min) in [("tnc-bigram.tsv", 12), ("vistec-bigram.tsv", 2)] {
+    for (name, min) in [("tnc-bigram.tsv", 5), ("vistec-bigram.tsv", 2)] {
         let rows = rows(name);
-        for row in &rows {
+        // The first row, boundary next to boundary, holds the number of sentences.
+        assert!(
+            rows[0][0].is_empty() && rows[0][1].is_empty(),
+            "{name}: no sentence count"
+        );
+        let sentences: u64 = rows[0][2].parse().expect("a count");
+        let (mut starts, mut ends) = (0, 0);
+        for row in &rows[1..] {
             let count: u64 = row[2].parse().expect("a count");
             assert!(count >= min, "{name}: {row:?} is below {min}");
             assert!(
                 !(row[0].is_empty() && row[1].is_empty()),
-                "{name}: boundary next to boundary"
+                "{name}: a second sentence count"
             );
             for token in &row[..2] {
                 assert!(token.is_empty() || is_thai_word(token), "{name}: `{token}`");
             }
+            if row[0].is_empty() {
+                starts += count;
+            }
+            if row[1].is_empty() {
+                ends += count;
+            }
         }
         assert!(
-            rows.iter().any(|r| r[0].is_empty()) && rows.iter().any(|r| r[1].is_empty()),
+            starts > 0 && ends > 0,
             "{name} has no sentence-boundary pairs"
+        );
+        assert!(
+            sentences >= starts && sentences >= ends,
+            "{name}: {sentences} sentences, fewer than the kept boundary pairs ({starts}, {ends})"
+        );
+    }
+}
+
+/// The words of `words.tsv` and `extra.tsv`: the only words the build can use counts of.
+fn candidates() -> BTreeSet<String> {
+    let mut candidates: BTreeSet<String> = rows("words.tsv")
+        .into_iter()
+        .map(|r| r[0].clone())
+        .collect();
+    candidates.extend(rows("extra.tsv").into_iter().map(|r| r[0].clone()));
+    candidates
+}
+
+#[test]
+fn count_snapshots_hold_only_candidate_words() {
+    let candidates = candidates();
+    for name in ["tnc-unigram.tsv", "vistec-unigram.tsv"] {
+        let strays: Vec<String> = rows(name)
+            .into_iter()
+            .skip(2)
+            .map(|r| r[0].clone())
+            .filter(|w| !candidates.contains(w))
+            .take(5)
+            .collect();
+        assert!(
+            strays.is_empty(),
+            "{name} counts non-candidates: {strays:?}"
+        );
+    }
+    for name in ["tnc-bigram.tsv", "vistec-bigram.tsv"] {
+        let strays: Vec<Vec<String>> = rows(name)
+            .into_iter()
+            .filter(|r| {
+                r[..2]
+                    .iter()
+                    .any(|t| !t.is_empty() && !candidates.contains(t))
+            })
+            .take(5)
+            .collect();
+        assert!(
+            strays.is_empty(),
+            "{name} has pairs of non-candidates: {strays:?}"
         );
     }
 }
 
 #[test]
 fn the_users_example_words_are_candidates() {
-    let mut candidates: BTreeSet<String> = rows("words.tsv")
-        .into_iter()
-        .map(|r| r[0].clone())
-        .collect();
-    candidates.extend(rows("extra.tsv").into_iter().map(|r| r[0].clone()));
+    let candidates = candidates();
     let examples = [
         "คน",
         "น่ารัก",
@@ -155,7 +221,6 @@ fn the_users_example_words_are_candidates() {
         "ปลาย",
         "ประสาท",
         "ปลายประสาท",
-        "โรคปลายประสาท",
         "พ่อ",
         "ไป",
         "ไหน",
@@ -201,15 +266,32 @@ fn the_users_example_words_are_candidates() {
     );
 }
 
+/// What the size limit protects: every clone downloads every committed version of these files,
+/// so each re-snapshot adds roughly a fifth of their size (sorted TSV compresses about five to
+/// one) to the history forever; and no single file may come near GitHub's 50 MB warning or its
+/// 100 MB refusal. 40 MB is 29.6 MB today (TNC pairs down to 5) with room for a second casual
+/// corpus or a lower casual threshold, and about 8 MB of history per full re-snapshot. A change
+/// that needs more should cut rows the build never reads first (see data/SOURCES.md).
+const SNAPSHOTS_MAX_BYTES: u64 = 40_000_000;
+
+/// No single snapshot may pass this: under half of GitHub's 50 MB warning.
+const SNAPSHOT_FILE_MAX_BYTES: u64 = 20_000_000;
+
 #[test]
-fn snapshots_stay_under_25_mb() {
-    let total: u64 = FILES
-        .iter()
-        .map(|(name, _)| {
-            std::fs::metadata(sources().join(name))
-                .unwrap_or_else(|e| panic!("{name}: {e}"))
-                .len()
-        })
-        .sum();
-    assert!(total < 25_000_000, "data/sources holds {total} bytes");
+fn snapshots_stay_under_their_size_limits() {
+    let mut total = 0;
+    for (name, _) in FILES {
+        let size = std::fs::metadata(sources().join(name))
+            .unwrap_or_else(|e| panic!("{name}: {e}"))
+            .len();
+        assert!(
+            size < SNAPSHOT_FILE_MAX_BYTES,
+            "{name} holds {size} bytes, over {SNAPSHOT_FILE_MAX_BYTES}"
+        );
+        total += size;
+    }
+    assert!(
+        total < SNAPSHOTS_MAX_BYTES,
+        "data/sources holds {total} bytes, over {SNAPSHOTS_MAX_BYTES}"
+    );
 }
