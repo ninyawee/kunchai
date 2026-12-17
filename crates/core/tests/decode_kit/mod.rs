@@ -9,6 +9,8 @@
 
 #![allow(dead_code)]
 
+pub mod made;
+
 use kunchai_core::convert::{Candidate, Conversion, Convert, LeftContext};
 use kunchai_core::engine::Engine;
 use kunchai_core::lexicon::{LexiconBuilder, WordId};
