@@ -119,6 +119,7 @@ fn toy_g2p(word: &str, k: usize) -> Vec<Reading> {
             reading("kan.mii.taa.dii", 1.0),
         ],
         "มั้ย" => vec![reading("may", 0.0)],
+        "คนกม" => vec![reading("kon.kom", 0.0)],
         // Single letters read as their names, as the real g2p does.
         "ก" => vec![reading("koo", 0.0)],
         "ม" => vec![reading("moo", 0.0)],
@@ -752,4 +753,22 @@ fn letter_name_readings_cost_more() {
     let (sink, report) = build(&sources);
     assert_eq!(sink.readings_of("กม"), ["kom@0", "koo.moo@12"]);
     assert_eq!(report.letter_name_words, ["กม"]);
+}
+
+#[test]
+fn a_word_read_only_by_letter_names_is_no_piece() {
+    // กม stands in for สต: its only reading is its letters' names, so คนกม (สตรีม) is read
+    // by rule, not as kon.koo.moo.
+    let sources = Sources {
+        words: words(&["กม", "คน", "คนกม"]),
+        wiktionary: vec![
+            wikt("กม", "", "/koo.moo/", &[]),
+            wikt("คน", "", "/kon/", &[]),
+        ],
+        ..Sources::default()
+    };
+    let (sink, report) = build(&sources);
+    assert_eq!(sink.readings_of("กม"), ["koo.moo@12"]);
+    assert_eq!(sink.readings_of("คนกม"), ["kon.kom@0"]);
+    assert_eq!(report.by_source[&Source::Rules], 1);
 }

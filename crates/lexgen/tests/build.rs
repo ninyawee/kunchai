@@ -97,3 +97,14 @@ fn composed_compounds_keep_their_linking_syllables() {
         assert!(readings.iter().any(|r| r == said), "{word}: {readings:?}");
     }
 }
+
+#[test]
+fn letter_names_are_not_pieces_of_longer_words() {
+    use kunchai_core::lexicon::Lexicon;
+    let (_, bytes) = build_lexicon(&sources(), &Settings::default()).expect("the build");
+    let lexicon = Lexicon::from_bytes(&bytes).expect("the lexicon loads");
+    // สต and สห are read only as their letters' names (สอ-ตอ, สอ-หอ): สตรีม and สหศึกษา are
+    // read by rule instead of being composed from them.
+    assert_eq!(readings_of(&lexicon, "สตรีม"), ["sa.triːm@0"]);
+    assert_eq!(readings_of(&lexicon, "สหศึกษา")[0], "sa.ha.sɯk.saː@0");
+}

@@ -14,9 +14,9 @@
 //!    lost its dots (`กค`), or when its every Wiktionary row is a bound form (`อุป`).
 //! 3. A word without a dictionary reading is read by composition or by rule, whichever is
 //!    cheaper (`Settings::join_cost`, `Settings::rules_cost`):
-//!    - composition: the fewest dictionary words, each at least two characters long, that
-//!      spell it exactly, their readings joined; never for a word whose first rule reading has
-//!      one syllable (one written syllable). When every piece has at least
+//!    - composition: the fewest dictionary words, each at least two characters long and not
+//!      read only by its letters' names, that spell it exactly, their readings joined; never
+//!      for a word whose first rule reading has one syllable (one written syllable). When every piece has at least
 //!      `Settings::long_piece_chars` characters, composition wins however many pieces there are,
 //!      and the rule readings that only add open short-a syllables to a composed one are kept
 //!      after it (the linking cha of เสด็จพระราชดำเนิน, which ราช alone lacks);
@@ -603,7 +603,17 @@ pub fn run(
         }
     }
 
-    // Composition or rules for the rest.
+    // Composition or rules for the rest. A word read only by its letters' names (สต as
+    // สอ-ตอ) is no piece: สตรีม is not สอ-ตอ-รีม.
+    let pieces: BTreeMap<String, Vec<Reading>> = dictionary
+        .iter()
+        .filter(|(_, readings)| {
+            readings
+                .iter()
+                .any(|r| r.penalty < settings.letter_name_penalty)
+        })
+        .map(|(word, readings)| (word.clone(), readings.clone()))
+        .collect();
     let mut lexicon: BTreeMap<&str, Vec<Reading>> = BTreeMap::new();
     for &word in &candidates {
         if let Some(readings) = dictionary.get(word) {
@@ -626,19 +636,19 @@ pub fn run(
         let composed = if one_syllable {
             None
         } else {
-            split(word, &dictionary).map(|pieces| {
+            split(word, &pieces).map(|split| {
                 let long = |&(a, b): &(usize, usize)| {
                     word[a..b].chars().count() >= settings.long_piece_chars
                 };
                 // Pieces this long are words, not syllables that happen to be words: their
                 // dictionary readings beat rules however many there are.
-                let cost = if pieces.iter().all(long) {
+                let cost = if split.iter().all(long) {
                     0.0
                 } else {
-                    settings.join_cost * (pieces.len() - 1) as f32
+                    settings.join_cost * (split.len() - 1) as f32
                 };
-                let readings = composed_readings(word, &pieces, &dictionary, settings.max_composed);
-                (cost, readings, pieces.iter().all(long))
+                let readings = composed_readings(word, &split, &pieces, settings.max_composed);
+                (cost, readings, split.iter().all(long))
             })
         };
         let chosen = match composed {
