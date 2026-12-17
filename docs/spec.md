@@ -1,13 +1,13 @@
 # kunchai: what the system has to be
 
-kunchai is a Thai input method. The user types Thai the way it sounds, in Latin letters on a US keyboard, and gets Thai script: `kon` gives คน, `kraikinkaikai` gives ใครกินไข่ไก่. It runs as an fcitx5 input method on Omarchy (Arch Linux, Hyprland, Wayland).
+kunchai is a Thai input method. The user types Thai the way it sounds, in Latin letters on a US keyboard, and gets Thai script: `kon` gives คน, `kunmaechop` gives คุณแม่ชอบ. It runs as an fcitx5 input method on Omarchy (Arch Linux, Hyprland, Wayland).
 
 ## The user's spelling
 
 The target is casual Thai chat romanization ("karaoke Thai"), as this user writes it:
 
 - No tones. Vowel length is rarely marked.
-- Plain `k`, `p`, `t` for both the aspirated and unaspirated sounds (`kon` คน, `tee` ที่, `po` พ่อ). `kh`, `ph`, `th` mean aspirated only; `g`, `bp`, `dt` mean unaspirated only.
+- Plain `k`, `p`, `t` for both the aspirated and unaspirated sounds (`kon` คน, `tee` ที่, `pai` ไป). `kh`, `ph`, `th` mean aspirated only; `g`, `bp`, `dt` mean unaspirated only.
 - `ee` is อี and `oo` is อู (`wannee`, `doo`), the chat way, not the textbook way.
 - `r` and `l` swap, and the second consonant of a cluster is often dropped (`lok` โรค, `pai` ปลาย).
 - Words are often run together with no spaces.
@@ -41,28 +41,29 @@ A slip is a typing error, not a spelling habit. The engine does not have to repa
 | Typed | First candidate now | Why |
 |---|---|---|
 | `kraikinkaikai` | ใครกินไก่ไข่ (the right text is second) | ไก่ ไข่ is a pair the corpora have; ไข่ไก่ after กิน is not. |
-| `lokpaiprasat` | โลกไปประสาท | โรค ปลาย is in neither corpus, and โลก and ไป are far more frequent words. The right text is reached by picking โรค, then ปลายประสาท. |
+| `lokpaiprasat` | โลกไปประสาท | โรค ปลาย is in neither corpus, and โลก and ไป are far more frequent words. The right text is reached by picking โรค, then ปลาย, then ประสาท. |
 | `popainai` | พอไปไหน | พอ and พ่อ sound the same, and พอ is the likelier word before ไป. Only the word after ไป tells them apart, which a word-pair model does not see. |
 | `maha` in `maha noydi` | มหา (มาหา is second) | `maha` is its own buffer here. Typed as one buffer, `mahanoydi` gives มาหาหน่อยดิ. |
 
-`crates/cli/tests/gates_real.rs` holds this list with the reasons. A case leaves the list when it is fixed. A case joins it only on purpose, with the reason in the pull request.
+`crates/cli/src/eval.rs` holds this list with the reasons (`USER_NOT_MET_YET`), and `kunchai eval --gate` and the gate test both read it. A case leaves the list when it is fixed: the gate fails until it is taken off. A case joins it only on purpose, with the reason in the pull request.
 
 ## Parts
 
 ```
-crates/core     the product: sounds, lexicon, decoder, session. No I/O, no dependencies.
+crates/core     the product: sounds, lexicon, decoder, session. No dependencies, and built
+                without the standard library (`#![no_std]`), so it cannot do I/O.
 crates/lexgen   builds data/lexicon.bin from data/sources, and makes those snapshots
-crates/cli      `kunchai`: decode, interactive line mode, evaluation run
+crates/cli      `kunchai`: decode, explain, interactive line mode, evaluation run and its gates
 crates/ffi      C ABI over the core, and the host that reads files for it
 fcitx5/         the fcitx5 addon: one C++ file over crates/ffi, its tests, its .conf files
-data/           snapshots, their licences, and the evaluation set's inputs
+data/           the source snapshots, where each came from, and their licences
 eval/           the evaluation set
-ops/            install and uninstall on this machine
+ops/            install, enable and uninstall on this machine, and the test of those scripts
 ```
 
 ## Sounds (`core::phon`)
 
-A syllable is onset, glide, vowel, length, coda, packed in 16 bits as `Syl`. 21 onsets, 4 glides (none, r, l, w), 12 vowels (9 with a length contrast and 3 diphthongs), 9 codas. There is no tone. Loan finals fold: s and ch to `T`, l and r to `N`, f to `P`. `Syl` displays as broad IPA (`kʰon`).
+A syllable is onset, glide, vowel, length, coda, packed in 16 bits as `Syl`. 21 onsets (20 consonants and the empty onset), 4 glides (none, r, l, w), 12 vowels (9 with a length contrast and 3 diphthongs), 9 codas. There is no tone. Loan finals fold: s and ch to `T`, l and r to `N`, f to `P`. `Syl` displays as broad IPA (`kʰon`).
 
 ## Thai spelling to sound (`core::thai`)
 
@@ -70,7 +71,7 @@ Three pure functions, all returning `Syl` sequences.
 
 - `parse_ipa(ipa)` reads the IPA Wiktionary gives for a Thai word (`/ʔa˨˩.naː˧.kʰot̚˦˥/`), ignoring tone. It must read every IPA string in `data/sources/wiktionary.tsv`, apart from a listed handful with stated reasons.
 - `read_respelling(text)` reads Wiktionary's hyphenated phonemic respelling (`อะ-นา-คด`), including its extra notation (mai taikhu with a tone mark to force a short vowel, phinthu for clusters and leading ห, a macron for a forced mid tone, en-dash separators). Gate: it agrees with `parse_ipa` of the same row on at least 99% of rows.
-- `g2p(word, k)` reads ordinary spelling by rule and returns the k most likely readings: a memoised search over character positions where each edge is one written syllable, cheapest paths first. It never panics and always terminates, for any string. Gates, measured against the first pronunciation of each English-edition row in `data/sources/wiktionary.tsv`, vowel length ignored: first reading right on at least 88% of words; right within the first 3 on at least 94%; words of one or two syllables at least 96%. The same measurement on the Thai-edition-only rows is reported and gated at 85%.
+- `g2p(word, k)` reads ordinary spelling by rule and returns the k most likely readings: a memoised search over character positions where each edge is one written syllable, cheapest paths first. It never panics and always terminates, for any string. Gates, measured against the first pronunciation of each English-edition row in `data/sources/wiktionary.tsv`, vowel length ignored: first reading right on at least 88% of words; right within the first 3 on at least 94%; words of one or two syllables at least 96%. The same measurement on the Thai-edition-only rows is reported and gated at 85%. `crates/core/tests/thai_dictionary.rs` holds each of these gates about one point under what it last measured (99.9, 88.9, 95.2, 96.8 and 89.6), so a fall shows.
 
 Rules cannot predict linking syllables (ผลไม้ phon-la-mai, รัฐบาล rat-tha-ban) or unwritten short a (ผลิต pha-lit). `g2p` returns those as costed alternatives; the dictionary settles them.
 
@@ -90,7 +91,7 @@ It holds, for each word: the Thai text, one or more readings (syllables and a pe
 | Formal counts and pair counts | Thai National Corpus lists mirrored by PyThaiNLP (`tnc_freq.txt`, TNC 2017 bigrams) | CC0-1.0 (PyThaiNLP's label; origin is Chulalongkorn University) |
 | Casual counts and pair counts | VISTEC-TP-TH-2021, counted from its hand-segmented tweets | CC BY-SA 3.0 |
 | Province and country names | thai-province-data; PyThaiNLP country list | MIT; CC0-1.0 |
-| Words and readings the sources lack | `data/sources/extra.tsv`, written by hand. Each row says where its reading comes from. No row exists only to make an evaluation case pass. | CC BY-SA 4.0 |
+| Words and readings the sources lack | `data/sources/extra.tsv`, written by hand. Each row says where its reading comes from. A row is a word in its own right, not a phrase added to make an evaluation case pass. | CC BY-SA 4.0 |
 
 **Rules for the build**
 
@@ -116,7 +117,7 @@ A table of spellings people use for each sound, with a cost for each, turns a st
 - `ee` is อี, `oo` is อู. `u` is also short a in a closed syllable (`krub`, `gun`). `or` and `er` and `ur` are vowels (ออ, เออ), with `or` for เออ allowed at a higher cost.
 - Finals collapse: `k g` → K; `t d s j ch th` → T; `p b f` → P; `n l r` → N.
 - A consonant can serve as both the end of one syllable and the start of the next (`wanee` for วันนี้, `yangai` for ยังไง), at a cost.
-- `'` in the buffer forces a syllable boundary.
+- `'` in the buffer forces a syllable boundary (`mangai` มาไง, `man'gai` มันใกล้).
 - Input is case-insensitive.
 
 ## Decoder (`core::decode`, `core::engine`, `core::memory`)
@@ -141,7 +142,7 @@ Key in, state out. One `Session` per text field; the engine is passed in with ea
 
 `handle_key(key, engine)` returns whether the key was consumed and any text to commit. A key that ends a composition and types a character comes back consumed, with the character at the end of the text, so the two reach the application as one string and cannot change order. A host must still handle text with "not consumed" by committing the text and then letting the key through, but the session does not ask for it. `view()` gives the preedit text, the current page of candidates, the highlighted row, and whether there are pages before and after.
 
-**Display.** The preedit is the Latin as typed. The candidate list is: the `full` readings (at most 5 if the best is one word, at most 3 otherwise), then the `prefix` readings, then the `full` readings that cut left out, with the raw Latin as the last row of the first page and the rest of the readings on later pages. Every reading the engine returns is on some row. Page size is 6. If there are no readings at all, the raw Latin is the only row. The first row is highlighted.
+**Display.** The preedit is the Latin as typed. The candidate list is: the `full` readings (at most 5 if the best is one word, at most 3 otherwise), then the `prefix` readings, then the `full` readings that cut left out, with the raw Latin as the last row of the first page and the rest of the readings on later pages. Every reading the engine returns is on some row. Page size is 6. If there are no readings at all, the raw Latin is the only row. The first row is highlighted. The highlight wraps: up from the first row goes to the last row of the last page, and down from the last row goes to the first.
 
 **Keys while composing**
 
@@ -155,13 +156,14 @@ Key in, state out. One `Session` per text field; the engine is passed in with ea
 | 1–6 | Commit that row of the page. A digit with no row is swallowed. |
 | Backspace | Delete the last letter. Deleting the only letter ends composing. |
 | Escape | Discard the buffer. |
-| Down, Tab / Up, Shift+Tab | Move the highlight, turning the page at its ends. |
+| Down, Tab / Up, Shift+Tab | Move the highlight, turning the page at its ends and wrapping at the ends of the list. |
 | PageDown / PageUp | Next / previous page. |
 | Left, Right, Home, End, Delete | Swallowed. |
 | Any other printable character | Commit the highlighted row, then the first row of whatever is left, then the character itself, as one commit. The key is consumed. |
 | A key with Ctrl, Alt, Super, Hyper or Meta held | Not consumed; the buffer stays. Shift, Caps Lock, Num Lock and AltGr only choose the character, and the key is handled as that character. |
+| A key that types nothing and is not named above (F1, a bare modifier) | Not consumed; the buffer stays. |
 
-Committing a row that uses only part of the buffer commits it and keeps composing the rest, with that word as the left context. After every commit the last committed word becomes the left context for the next buffer.
+Committing a row that uses only part of the buffer commits it and keeps composing the rest, with that word as the left context. After a commit of Thai text the last committed word becomes the left context for the next buffer. Committing the raw Latin, or a commit ended by a printable character, clears the left context.
 
 **Learning.** When the user commits a row other than the first (a digit, a click, or moving the highlight and then committing), the engine is told with `learn`. Accepting the first row, committing the raw Latin, and the rows committed after the chosen one when a printable character ends the buffer teach nothing.
 
@@ -171,29 +173,30 @@ Committing a row that uses only part of the buffer commits it and keeps composin
 
 ## fcitx5 addon (`fcitx5/`, `crates/ffi`)
 
-- One C++ file subclassing `fcitx::InputMethodEngineV2`, exported with `FCITX_ADDON_FACTORY_V2(kunchai, ...)`, needing fcitx5 5.1.12 or later. It maps fcitx keys to session keys and renders the session's view; it holds no input logic.
+- One C++ file subclassing `fcitx::InputMethodEngineV2`, exported with `FCITX_ADDON_FACTORY_V2(kunchai, ...)`, needing fcitx5 5.1.12 or later. It maps fcitx keys to session keys and renders the session's view; it holds no input logic. In a password field it does nothing: every key passes through.
 - `crates/ffi` is a Rust static library with a hand-written C header. It is the only crate with `unsafe`. Every entry point catches panics and checks pointers; a panic disables that session and never unwinds into fcitx.
-- The host side of file access lives in `crates/ffi`: it finds `lexicon.bin` (`$KUNCHAI_LEXICON`, then `kunchai/lexicon.bin` under `$XDG_DATA_HOME` and each of `$XDG_DATA_DIRS`) and keeps the user's memory in `$XDG_DATA_HOME/kunchai/memory.tsv`. If the lexicon cannot be loaded, the input method still loads, logs why once, and offers only the raw Latin. When it loads, one info line names the file, its word count and the load time.
-- The memory file is written atomically, only when the engine learned something, keeping the file's permissions (a new file is 0600) and following a symlink to its target. Picks another process saved meanwhile are kept. A file that cannot be read in full, at load or at save, is moved aside to `memory.tsv.unreadable-<n>`, never overwritten, and reported once; what could be read is kept. If it cannot be moved, nothing is written. A failed save is logged once, not on every focus change. Only the save when fcitx5 stops waits for the disk.
+- The host side of file access lives in `crates/ffi`: it finds `lexicon.bin` (`$KUNCHAI_LEXICON`, then `kunchai/lexicon.bin` under `$XDG_DATA_HOME` and each of `$XDG_DATA_DIRS`) and keeps the user's memory in `$XDG_DATA_HOME/kunchai/memory.tsv`. `$KUNCHAI_ENGINE=toy` makes it use the dozen-word test engine instead of a lexicon; the addon's tests set it. If the lexicon cannot be loaded, the input method still loads, logs why once, and offers only the raw Latin. When it loads, one info line names the file, its word count and the load time.
+- The memory file is written atomically, only when the engine learned something or a damaged file was moved aside, keeping the file's permissions (a new file is 0600) and following a symlink to its target. When the target's directory cannot be written, the symlink itself is replaced. Picks another process saved meanwhile are kept. A file that cannot be read in full, at load or at save, is moved aside to `memory.tsv.unreadable-<n>`, never overwritten, and reported once; what could be read is kept. If it cannot be moved, nothing is written. A failed save is logged once, not on every focus change. Only the save when fcitx5 stops waits for the disk.
 - The preedit is shown in the application when it supports that, otherwise in the popup, and is flagged so that neither fcitx nor a Qt client commits it on focus loss.
 - Focus loss, client reset and switching input method all call `reset()`. The addon never commits from `deactivate`: on Wayland that text lands in the next window.
 - When not composing, compose-key sequences keep working: the addon passes keys through fcitx's compose handling as the keyboard engine does.
 - Tests run in-process against the test frontend with no D-Bus and no display, with the capability flags the Wayland frontend sets, and push a commit expectation before the first key that could commit.
-- Install is per user and needs no root: the library in `~/.local/lib/fcitx5/`, the `.conf` files in `~/.local/share/fcitx5/addon/` and `inputmethod/` with `Library=` as an absolute path, the lexicon in `~/.local/share/kunchai/`. `ops/install.sh` does this and `ops/uninstall.sh` undoes it, leaving only the user's memory file. The install always builds the lexicon again, and `--build-dir <dir>` keeps every build product outside the checkout. `ops/test-install.sh` checks both scripts against a fake home. Adding kunchai to the user's input method group is a separate, explicit step through fcitx5's D-Bus controller; nothing edits `~/.config/fcitx5/profile` by hand.
+- Install is per user and needs no root: the library in `~/.local/lib/fcitx5/`, the `.conf` files in `~/.local/share/fcitx5/addon/` and `inputmethod/` with `Library=` as an absolute path, the lexicon in `~/.local/share/kunchai/`. `ops/install.sh` does this and `ops/uninstall.sh` undoes it, leaving the user's memory file and any `memory.tsv.unreadable-*` beside it. The install always builds the lexicon again, and `--build-dir <dir>` keeps every build product outside the checkout. `ops/test-install.sh` checks both scripts against a fake home. Adding kunchai to the user's input method group is a separate, explicit step through fcitx5's D-Bus controller (`ops/enable.sh`, which shows the change and asks first); nothing edits `~/.config/fcitx5/profile` by hand. Uninstalling does not take kunchai out of the group; the user does that in fcitx5's configuration tool.
 
 ## Command line (`crates/cli`)
 
 - `kunchai decode <latin>...` prints the candidates for one buffer. Words separated by spaces are converted one by one, each with the one before as left context, and joined with spaces.
 - `kunchai repl` reads lines and prints the conversion of each.
-- `kunchai eval <file>` runs the evaluation set and prints, per tag and overall, how often the expected text is first and how often it is in the first three, then lists the failures.
-- `--lexicon <path>` picks the lexicon. Otherwise the addon's own search is used (one function in `crates/ffi`), then `data/lexicon.bin` under the current directory.
+- `kunchai eval <file>` runs the evaluation set and prints, per tag and overall, how often the expected text is first and how often it is in the first three, then lists the failures. `--gate` exits 1 with a `CAUSE:` line when a gate is not met. `--half tune|held` runs only the tuning half (even line numbers) or the held-out half (odd).
+- `kunchai explain <latin> [<thai>]` takes the best reading's cost apart word by word, with the cost of `<thai>` beside it.
+- `--lexicon <path>` picks the lexicon. Otherwise the addon's own search is used (one function in `crates/ffi`), then `data/lexicon.bin` under the current directory. So after an install, a command without `--lexicon` uses the installed lexicon. `--toy` uses the dozen-word test engine and no lexicon. `--weight name=value` changes one field of the decoder's `Weights` for the run.
 - Every command converts a line as a session would: the first piece with no word known before it, each later piece after the last word of the piece before.
 
 ## Evaluation (`eval/`)
 
-`eval/gold.tsv` holds one case per line: typed Latin, expected Thai, tags. It is written independently of the decoder, in this user's spelling style. Tags: `user` (the examples above), `must` (has to pass), `stretch` (slips and hard cases, tracked but not gated), and a kind (`word`, `phrase`, `particle`, `name`).
+`eval/gold.tsv` holds one case per line: typed Latin, expected Thai, tags. It is written independently of the decoder, in this user's spelling style; `eval/README.md` names the three cases written after seeing decoder output. Tags: `user` (the examples above), `must` (has to pass), `stretch` (slips and hard cases, tracked but not gated), and a kind (`word`, `phrase`, `particle`, `name`).
 
-Gates, checked by a test that builds the real lexicon from `data/sources` (`crates/cli/tests/gates_real.rs`): every `user` case is first, apart from the ones listed under "Not met yet" above; `must` cases are first at least 85% of the time and in the first three at least 95%. The numbers only go up: the test also holds each number one point under its last measurement, and a change that lowers one by more than half a point says why in its pull request.
+Gates, checked by a test that builds the real lexicon from `data/sources` (`crates/cli/tests/gates_real.rs`): every `user` case is first, apart from the ones listed under "Not met yet" above; `must` cases are first at least 85% of the time and in the first three at least 95%. The test also holds each `must` number one point under its last measurement, so a fall of more than a point fails it. A change that lowers one by more than half a point says why in its pull request.
 
 Measured on 2026-12-18 over 1,270 cases: `user` 13 of 17 first and 15 in the first three; `must` 1,051 of 1,110 first (94.7%) and 1,107 in the first three (99.7%).
 

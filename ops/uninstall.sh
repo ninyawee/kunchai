@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Removes what ops/install.sh put in place. Keeps the user's memory
-# (~/.local/share/kunchai/memory.tsv), and does not change the fcitx5 input method group:
+# (~/.local/share/kunchai/memory.tsv and any memory.tsv.unreadable-* beside it), and does not
+# change the fcitx5 input method group:
 # remove kunchai from it first in fcitx5's configuration tool if it is listed there.
 #
 #   ops/uninstall.sh
@@ -40,7 +41,10 @@ for dir in \
     fi
 done
 
-if [[ -e $data_dir/memory.tsv ]]; then
-    echo "kept $data_dir/memory.tsv (what kunchai learned of your picks)"
-fi
+# What kunchai learned of the user's picks stays, with any copy set aside as unreadable.
+for kept in "$data_dir"/memory.tsv*; do
+    if [[ -e $kept ]]; then
+        echo "kept $kept"
+    fi
+done
 echo "A running fcitx5 keeps a loaded kunchai until it restarts."

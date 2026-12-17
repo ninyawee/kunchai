@@ -177,7 +177,10 @@ fn parse_line(line: usize, content: &str) -> Result<Case, String> {
         }
     }
     for piece in &thai_pieces {
-        if let Some(bad) = piece.chars().find(|c| !is_thai_letter(*c)) {
+        if let Some(bad) = piece
+            .chars()
+            .find(|c| !kunchai_core::thai::is_word_char(*c))
+        {
             return Err(format!(
                 "the thai side may hold only Thai letters and marks and spaces, found `{bad}` (U+{:04X})",
                 bad as u32
@@ -214,12 +217,6 @@ fn pieces<'a>(side: &'a str, name: &str) -> Result<Vec<&'a str>, String> {
         ));
     }
     Ok(pieces)
-}
-
-/// True for the Thai consonants, vowels and marks a word is written with. Thai digits, the
-/// baht sign and `ๆ` are not: the engine never produces them.
-fn is_thai_letter(c: char) -> bool {
-    matches!(c, '\u{0E01}'..='\u{0E3A}' | '\u{0E40}'..='\u{0E45}' | '\u{0E47}'..='\u{0E4E}')
 }
 
 fn parse_tags(tags: &str) -> Result<(GateClass, Kind), String> {

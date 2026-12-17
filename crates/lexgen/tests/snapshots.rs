@@ -43,10 +43,7 @@ fn rows(name: &str) -> Vec<Vec<String>> {
 }
 
 fn is_thai_word(word: &str) -> bool {
-    !word.is_empty()
-        && word.chars().all(|c| {
-            matches!(c, '\u{0E01}'..='\u{0E3A}' | '\u{0E40}'..='\u{0E4E}') && c != 'ฯ' && c != 'ๆ'
-        })
+    !word.is_empty() && word.chars().all(kunchai_core::thai::is_word_char)
 }
 
 #[test]

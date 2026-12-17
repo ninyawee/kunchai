@@ -62,6 +62,15 @@ fn key_codes_match() {
 }
 
 #[test]
+fn page_size_matches_the_session() {
+    let line = format!(
+        "#define KUNCHAI_PAGE_SIZE {}\n",
+        kunchai_core::session::PAGE_SIZE
+    );
+    assert!(HEADER.contains(&line), "kunchai.h lacks `{}`", line.trim());
+}
+
+#[test]
 fn abi_version_matches() {
     let line = format!(
         "#define KUNCHAI_ABI_VERSION {}u",

@@ -14,6 +14,14 @@ mod respelling;
 
 use crate::phon::{Reading, Syl};
 
+/// True for a character a lexicon word may be written with: the Thai consonants, vowels,
+/// tone marks and signs (U+0E01–U+0E3A and U+0E40–U+0E4E), without ฯ and ๆ. Thai digits and
+/// the baht sign are outside it. This is the one definition; the lexicon build and the
+/// evaluation set's reader both use it.
+pub fn is_word_char(c: char) -> bool {
+    matches!(c, '\u{0E01}'..='\u{0E3A}' | '\u{0E40}'..='\u{0E4E}') && c != 'ฯ' && c != 'ๆ'
+}
+
 /// Reads one Wiktionary-style IPA transcription of a Thai word, tones ignored:
 /// `/ʔa˨˩.naː˧.kʰot̚˦˥/` gives three syllables. `None` if any syllable cannot be read.
 pub fn parse_ipa(ipa: &str) -> Option<Vec<Syl>> {

@@ -25,6 +25,9 @@ extern "C" {
 
 #define KUNCHAI_ABI_VERSION 2u
 
+/* Rows on one page of candidates: the session's page size. */
+#define KUNCHAI_PAGE_SIZE 6
+
 /* Key codes for kunchai_session_key. */
 #define KUNCHAI_KEY_CHAR 0        /* a printable character, given as codepoint */
 #define KUNCHAI_KEY_SPACE 1

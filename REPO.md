@@ -12,13 +12,13 @@ If your change does not fit a row, stop and ask. Do not make a second place for 
 | Why a decision was made | the pull request's `## Why`. There are no ADR files. | whoever opens it |
 | The sound inventory and its 16-bit packing | `crates/core/src/phon.rs` | core |
 | The float functions the core needs without the standard library | `crates/core/src/num.rs` | core |
-| Thai spelling to sound: IPA, respelling, rules | `crates/core/src/thai.rs`, `crates/core/src/thai/` | core |
+| Thai spelling to sound: IPA, respelling, rules; which characters a word is written with | `crates/core/src/thai.rs`, `crates/core/src/thai/` | core |
 | Which Latin spellings mean which sounds, and their costs | `crates/core/src/latin.rs`, `crates/core/src/latin/` | core |
 | The lexicon's byte format, reading and writing it | `crates/core/src/lexicon.rs`, `crates/core/src/lexicon/` | core |
 | Ranking: paths, costs, weights | `crates/core/src/decode.rs`, `crates/core/src/decode/`, `crates/core/src/engine.rs` | core |
 | What the engine remembers of the user's picks | `crates/core/src/memory.rs` | core |
 | The seam between ranking and presentation | `crates/core/src/convert.rs` | core |
-| What each key does and which candidates show | `crates/core/src/session.rs` | core |
+| What each key does, which candidates show, and the page size | `crates/core/src/session.rs` (`crates/ffi/include/kunchai.h` repeats the page size for C++; a test compares them) | core |
 | A stand-in engine for tests that are not about ranking | `crates/core/src/toy.rs` | core |
 | Turning upstream files into snapshots, and snapshots into `lexicon.bin` | `crates/lexgen/` | data |
 | The snapshots themselves | `data/sources/` | data |
@@ -34,6 +34,7 @@ If your change does not fit a row, stop and ask. Do not make a second place for 
 | The evaluation gates, their ratchets and the user examples not met yet | `crates/cli/src/eval.rs`, checked by `crates/cli/tests/gates_real.rs` | shell |
 | The repo's rules as tests | `ci/guard/src/lib.rs` | ops |
 | The proof that each rule bites | `ci/guard/tests/break_it.rs` | ops |
+| The rules run against this repo | `ci/guard/tests/workspace.rs` | ops |
 | The pipeline | `.github/workflows/ci.yml` | ops |
 | Workspace, toolchain, build profile, ignore rules | `Cargo.toml`, `rust-toolchain.toml`, `mise.toml`, `.gitignore` | ops |
 | How `wt` makes a worktree here, and why `wt merge` refuses | `.config/wt.toml` | ops |

@@ -79,7 +79,7 @@ the empty-word row. Pairs keep only candidates and boundaries, never boundary ne
 
 **Pair threshold: 5.** Of 1,326,915 upstream pairs, the 526,319 with a count of at least 5
 whose words are candidates are kept (the research note's threshold). The build keeps every
-formal pair in the snapshot by default (`--min-formal-pair 5`). `lexicon.bin` is 4.6 MB with
+formal pair in the snapshot by default (`--min-formal-pair 5`). `lexicon.bin` is 4.7 MB with
 it, well under the spec's 12 MB; raise the flag if the file ever grows past 12 MB. The
 threshold was 12 before, to keep `data/sources/` under an arbitrary 25 MB; that cost pairs
 such as หนัก ไหม (seen 6 times), which the user's example `ngannakmai` needs.

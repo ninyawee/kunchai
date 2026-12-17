@@ -70,7 +70,8 @@ these files CC0-1.0; that label is PyThaiNLP's, and no licence statement from th
 National Corpus itself was found.
 
 **Changes made.** Words not written purely in Thai script were dropped; pairs seen fewer than
-12 times were dropped.
+5 times were dropped. Only the words the lexicon could hold are listed one by one, with their
+pairs; the counts of every other word are kept as one sum.
 
 ## PyThaiNLP word lists
 

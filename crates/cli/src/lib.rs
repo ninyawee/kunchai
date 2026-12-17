@@ -15,7 +15,7 @@ pub mod print;
 pub use eval::{Gates, run_gates};
 
 use args::{Command, EngineChoice, Invocation};
-use kunchai_core::convert::{Candidate, Conversion, Convert, LeftContext};
+use kunchai_core::convert::Convert;
 use kunchai_core::decode::Weights;
 use kunchai_core::engine::Engine;
 use kunchai_core::toy::ToyEngine;
@@ -243,7 +243,7 @@ fn load(
         "kunchai: running with no lexicon: nothing converts, every word stays as typed"
     )?;
     Ok(Loaded {
-        engine: Box::new(NoLexicon),
+        engine: Box::new(kunchai_ffi::host::NoEngine),
         name: "none (no lexicon loaded)".into(),
         missing: Some(why),
     })
@@ -253,22 +253,4 @@ fn load(
 fn engine_over(path: &Path, weights: &Weights) -> Result<Engine, String> {
     let bytes = std::fs::read(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
     Engine::with_weights(&bytes, weights.clone()).map_err(|e| format!("{}: {e}", path.display()))
-}
-
-/// The engine of a command that found no lexicon: it has no reading for anything.
-struct NoLexicon;
-
-impl Convert for NoLexicon {
-    fn convert(&self, _latin: &str, _left: &LeftContext) -> Conversion {
-        Conversion::default()
-    }
-
-    fn learn(
-        &mut self,
-        _latin: &str,
-        _left: &LeftContext,
-        _picked: &Candidate,
-        _over: Option<&Candidate>,
-    ) {
-    }
 }

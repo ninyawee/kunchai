@@ -39,8 +39,6 @@ FCITX_DEFINE_LOG_CATEGORY(kunchai_log, "kunchai");
 
 namespace {
 
-constexpr int kPageSize = 6;
-
 std::string toString(KunchaiStr s) {
     return s.len ? std::string(reinterpret_cast<const char *>(s.ptr), s.len)
                  : std::string();
@@ -51,6 +49,7 @@ const fcitx::KeyList &selectionKeys() {
         fcitx::Key(FcitxKey_1), fcitx::Key(FcitxKey_2), fcitx::Key(FcitxKey_3),
         fcitx::Key(FcitxKey_4), fcitx::Key(FcitxKey_5), fcitx::Key(FcitxKey_6),
     };
+    static_assert(KUNCHAI_PAGE_SIZE == 6, "one selection key per row of a page");
     return keys;
 }
 
@@ -396,7 +395,7 @@ void KunchaiState::render() {
         auto list = std::make_unique<PageList>(
             engine_, ic_, kunchai_session_has_prev_page(s),
             kunchai_session_has_next_page(s));
-        list->setPageSize(kPageSize);
+        list->setPageSize(KUNCHAI_PAGE_SIZE);
         list->setSelectionKey(selectionKeys());
         const size_t rows = kunchai_session_row_count(s);
         for (size_t row = 0; row < rows; row++) {

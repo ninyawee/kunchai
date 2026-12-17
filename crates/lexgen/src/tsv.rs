@@ -4,14 +4,11 @@
 use std::fs::File;
 use std::io::Write;
 
-/// True when `word` is made only of Thai letters, vowels, tone marks and signs:
-/// U+0E01–U+0E3A and U+0E40–U+0E4E, without ฯ (U+0E2F) or ๆ (U+0E46). Thai digits, spaces,
-/// dots and Latin letters are all outside it.
+/// True when `word` is not empty and made only of the characters a lexicon word may be
+/// written with (`kunchai_core::thai::is_word_char`). Thai digits, spaces, dots, Latin
+/// letters, ฯ and ๆ are all outside it.
 pub fn is_thai_word(word: &str) -> bool {
-    !word.is_empty()
-        && word.chars().all(|c| {
-            matches!(c, '\u{0E01}'..='\u{0E3A}' | '\u{0E40}'..='\u{0E4E}') && c != 'ฯ' && c != 'ๆ'
-        })
+    !word.is_empty() && word.chars().all(kunchai_core::thai::is_word_char)
 }
 
 /// The snapshot as text: the header, then `rows` sorted and with exact repeats removed.
