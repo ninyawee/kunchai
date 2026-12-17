@@ -16,3 +16,4 @@ workspace = true
 
 [dependencies]
 kunchai-core.workspace = true
+kunchai-ffi = { path = "../ffi" }

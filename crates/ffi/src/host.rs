@@ -37,6 +37,19 @@ impl Env {
         }
     }
 
+    /// The variables as `get` gives them, for a caller with its own view of the environment
+    /// (the command line's tests).
+    pub fn from_fn(get: &dyn Fn(&str) -> Option<String>) -> Env {
+        let var = |name: &str| get(name).map(OsString::from);
+        Env {
+            kunchai_lexicon: var("KUNCHAI_LEXICON"),
+            kunchai_engine: var("KUNCHAI_ENGINE"),
+            xdg_data_home: var("XDG_DATA_HOME"),
+            xdg_data_dirs: var("XDG_DATA_DIRS"),
+            home: var("HOME"),
+        }
+    }
+
     /// True when `$KUNCHAI_ENGINE` asks for the toy engine.
     pub fn wants_toy(&self) -> bool {
         self.kunchai_engine.as_deref() == Some("toy".as_ref())
@@ -110,11 +123,22 @@ pub fn lexicon_search_path(data_home: Option<&Path>, env: &Env) -> Vec<PathBuf> 
 }
 
 /// The lexicon file to load: the one named, else `$KUNCHAI_LEXICON`, else the first file of
-/// the search path that exists. `Err` lists the places searched.
+/// the search path that exists. `Err` lists the places searched. This is the one place the
+/// rule is written; the addon and the command line both call it.
 pub fn find_lexicon(
     named: Option<&Path>,
     data_home: Option<&Path>,
     env: &Env,
+) -> Result<PathBuf, String> {
+    find_lexicon_where(named, data_home, env, &|path| path.is_file())
+}
+
+/// [`find_lexicon`], with `is_file` saying which files exist, for tests.
+pub fn find_lexicon_where(
+    named: Option<&Path>,
+    data_home: Option<&Path>,
+    env: &Env,
+    is_file: &dyn Fn(&Path) -> bool,
 ) -> Result<PathBuf, String> {
     if let Some(path) = named {
         return Ok(path.to_path_buf());
@@ -125,7 +149,7 @@ pub fn find_lexicon(
     let searched = lexicon_search_path(data_home, env);
     searched
         .iter()
-        .find(|path| path.is_file())
+        .find(|path| is_file(path))
         .cloned()
         .ok_or_else(|| {
             let places: Vec<String> = searched.iter().map(|p| p.display().to_string()).collect();

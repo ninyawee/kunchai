@@ -230,6 +230,7 @@ name = "kunchai-cli"
 version = "0.1.0"
 dependencies = [
  "kunchai-core",
+ "kunchai-ffi",
 ]
 
 [[package]]
