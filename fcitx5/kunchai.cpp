@@ -35,6 +35,7 @@ namespace kunchai {
 
 FCITX_DEFINE_LOG_CATEGORY(kunchai_log, "kunchai");
 #define KUNCHAI_WARN() FCITX_LOGC(::kunchai::kunchai_log, Warn)
+#define KUNCHAI_INFO() FCITX_LOGC(::kunchai::kunchai_log, Info)
 
 namespace {
 
@@ -53,10 +54,19 @@ const fcitx::KeyList &selectionKeys() {
     return keys;
 }
 
-// The session key code for an fcitx key with no Ctrl, Alt or Super held. For
+// Held modifiers that make a key a shortcut rather than typing: anything but
+// Shift, the locks (Caps Lock, Num Lock) and AltGr (Mod5), which only picks
+// another character on the same key, as Shift does.
+constexpr fcitx::KeyStates kChordStates{
+    fcitx::KeyState::Ctrl,   fcitx::KeyState::Alt,    fcitx::KeyState::Hyper,
+    fcitx::KeyState::Super,  fcitx::KeyState::Super2, fcitx::KeyState::Hyper2,
+    fcitx::KeyState::Meta};
+
+// The session key code for an fcitx key that is not a chord. `key` is the
+// normalized key; `shift` is read from the raw key, because normalizing drops
+// Shift from keys that have a character, such as keypad Enter. For
 // KUNCHAI_KEY_CHAR, `codepoint` receives the character.
-uint32_t sessionKey(const fcitx::Key &key, uint32_t &codepoint) {
-    const bool shift = key.states().test(fcitx::KeyState::Shift);
+uint32_t sessionKey(const fcitx::Key &key, bool shift, uint32_t &codepoint) {
     switch (key.sym()) {
     case FcitxKey_space:
     case FcitxKey_KP_Space:
@@ -208,9 +218,18 @@ public:
         if (!core_) {
             throw std::runtime_error("kunchai: the engine could not be made");
         }
-        if (auto why = toString(kunchai_engine_load_error(core_.get()));
+        if (auto why = toString(kunchai_engine_lexicon_error(core_.get()));
             !why.empty()) {
-            KUNCHAI_WARN() << "offering only the typed Latin: " << why;
+            KUNCHAI_WARN() << "lexicon not loaded, offering only the typed "
+                              "Latin: "
+                           << why;
+        } else {
+            KUNCHAI_INFO() << "lexicon "
+                           << toString(kunchai_engine_lexicon_info(core_.get()));
+        }
+        if (auto why = toString(kunchai_engine_memory_error(core_.get()));
+            !why.empty()) {
+            KUNCHAI_WARN() << "memory: " << why;
         }
         instance_->inputContextManager().registerProperty("kunchaiState",
                                                           &factory_);
@@ -241,10 +260,14 @@ public:
     }
 
 private:
+    // Cheap when nothing was learned since the last save. A failure is logged
+    // the first time it happens, not at every focus change.
     void saveMemory() {
         if (!kunchai_engine_save_memory(core_.get())) {
-            KUNCHAI_WARN() << "could not save memory: "
-                           << toString(kunchai_engine_save_error(core_.get()));
+            if (auto why = toString(kunchai_engine_save_error(core_.get()));
+                !why.empty()) {
+                KUNCHAI_WARN() << "memory save: " << why;
+            }
         }
     }
 
@@ -292,8 +315,10 @@ void KunchaiState::keyEvent(fcitx::KeyEvent &event) {
     if (key.isModifier()) {
         return;
     }
-    const bool chord = key.states().testAny(fcitx::KeyStates{
-        fcitx::KeyState::Ctrl, fcitx::KeyState::Alt, fcitx::KeyState::Super});
+    // Modifiers come from the raw key: normalizing drops some (Shift on keypad
+    // Enter, Meta, Hyper2) and keeps others (Hyper) on an upper-cased letter.
+    const fcitx::KeyStates held = event.rawKey().states();
+    const bool chord = held.testAny(kChordStates);
     const bool wasComposing = composing();
     if (!wasComposing && !chord && handleCompose(event)) {
         return;
@@ -301,7 +326,8 @@ void KunchaiState::keyEvent(fcitx::KeyEvent &event) {
 
     uint32_t codepoint = 0;
     const uint32_t code =
-        chord ? KUNCHAI_KEY_CHORD : sessionKey(key, codepoint);
+        chord ? KUNCHAI_KEY_CHORD
+              : sessionKey(key, held.test(fcitx::KeyState::Shift), codepoint);
     const bool consumed =
         kunchai_session_key(session_.get(), engine_->core(), code, codepoint);
     noteIfDead();

@@ -21,9 +21,14 @@ set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 # cargo runs from the repository root, so rust-toolchain.toml picks the toolchain, and it
 # tracks its own sources: the target is always run and cargo decides what to rebuild.
 find_program(CARGO_EXECUTABLE cargo REQUIRED)
-set(KUNCHAI_FFI_ARCHIVE "${KUNCHAI_REPO}/target/release/libkunchai_ffi.a")
+# Where cargo builds. The default is the repository's own target/; ops/install.sh
+# --build-dir puts it outside, so a read-only checkout can be built.
+set(KUNCHAI_CARGO_TARGET_DIR "${KUNCHAI_REPO}/target" CACHE PATH
+    "cargo's target directory for the Rust static library")
+set(KUNCHAI_FFI_ARCHIVE "${KUNCHAI_CARGO_TARGET_DIR}/release/libkunchai_ffi.a")
 add_custom_target(kunchai-ffi-cargo
     COMMAND ${CARGO_EXECUTABLE} build --release --locked -p kunchai-ffi
+            --target-dir "${KUNCHAI_CARGO_TARGET_DIR}"
     BYPRODUCTS "${KUNCHAI_FFI_ARCHIVE}"
     WORKING_DIRECTORY "${KUNCHAI_REPO}"
     COMMENT "cargo build --release -p kunchai-ffi"

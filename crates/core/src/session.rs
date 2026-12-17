@@ -10,10 +10,9 @@ use crate::convert::{Candidate, Convert, LeftContext, MAX_BUFFER};
 /// How many rows one page of candidates holds.
 pub const PAGE_SIZE: usize = 6;
 
-/// How many `full` readings are shown when the best one is a single word.
+/// How many whole-buffer readings come before the prefix rows when the best is one word.
 const FULL_ONE_WORD: usize = 5;
-
-/// How many `full` readings are shown when the best one is several words.
+/// The same when the best is several words.
 const FULL_SEVERAL_WORDS: usize = 3;
 
 /// A key press, as the session sees it. The host maps its own key events onto these.
@@ -51,7 +50,9 @@ pub struct KeyResult {
     /// True when the host must not pass the key on to the application.
     pub consumed: bool,
     /// Text to commit. When `consumed` is false the host commits it first, then passes the
-    /// key on.
+    /// key on. The session itself never asks for both: a key that ends a composition and
+    /// types a character comes back consumed, with the character at the end of `commit`, so
+    /// the two reach the application as one string and cannot be reordered.
     pub commit: Option<String>,
 }
 
@@ -238,13 +239,17 @@ impl Session {
                 consumed(None)
             }
             Key::Left | Key::Right | Key::Home | Key::End | Key::Delete => consumed(None),
-            Key::Char(_) => {
+            Key::Char(c) => {
+                // The highlighted row, then the first row of whatever is left, then the
+                // character itself, all in one string: a commit followed by a forwarded key
+                // can arrive in the wrong order in Wayland clients when keys come fast.
                 let mut text = self.commit_row(self.cursor, engine);
                 while self.is_composing() {
                     text.push_str(&self.commit_row(self.cursor, engine));
                 }
+                text.push(c);
                 self.left = LeftContext::default();
-                passed(Some(text))
+                consumed(Some(text))
             }
             Key::Chord | Key::Other => passed(None),
         }
@@ -257,6 +262,11 @@ impl Session {
 
     /// Commits `rows[at]` and returns its text. A row that uses part of the buffer leaves the
     /// rest composing, converted with the committed word as left context.
+    ///
+    /// The engine is told (`learn`) only when the row is not the first: the user then chose
+    /// it over the engine's first reading. Accepting the first row teaches nothing, and the
+    /// raw Latin row is not a reading. `learn` gets the whole buffer, because the words'
+    /// letter ranges may run past the part the row uses (a shared consonant).
     fn commit_row(&mut self, at: usize, engine: &mut dyn Convert) -> String {
         let row = self.rows[at].clone();
         if at == self.raw_at {
@@ -268,7 +278,10 @@ impl Session {
             } else {
                 row.latin_len
             };
-            engine.learn(&self.buffer[..used], &row, None);
+            if at != 0 {
+                let over = (self.raw_at != 0).then(|| &self.rows[0]);
+                engine.learn(&self.buffer, &row, over);
+            }
             let last_word = row.words.last().map_or(&row.text, |word| &word.text);
             self.left = LeftContext {
                 last_word: Some(last_word.clone()),
@@ -290,19 +303,26 @@ impl Session {
         if self.buffer.is_empty() {
             return;
         }
+        // Up to 5 readings of the whole buffer when the best is one word, up to 3 when it is
+        // several (so the first words stay on page one for picking word by word), then the
+        // one-word readings of its start, then the rest of the whole-buffer readings. The
+        // engine leaves out of `prefix` any word that is in `full`, so no reading of `full`
+        // may be dropped: it could not be reached at all.
         let conversion = engine.convert(&self.buffer, &self.left);
         let best_is_one_word = conversion
             .full
             .first()
             .is_some_and(|best| best.words.len() <= 1);
-        let full_shown = if best_is_one_word {
+        let first = if best_is_one_word {
             FULL_ONE_WORD
         } else {
             FULL_SEVERAL_WORDS
         };
-        self.rows
-            .extend(conversion.full.into_iter().take(full_shown));
+        let mut full = conversion.full;
+        let later = full.split_off(first.min(full.len()));
+        self.rows.extend(full);
         self.rows.extend(conversion.prefix);
+        self.rows.extend(later);
         self.raw_at = self.rows.len().min(PAGE_SIZE - 1);
         self.rows.insert(
             self.raw_at,

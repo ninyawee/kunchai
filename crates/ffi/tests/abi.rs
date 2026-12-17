@@ -108,7 +108,7 @@ fn the_toy_engine_through_the_c_abi() {
     unsafe {
         let engine = kunchai_engine_new_toy(data.as_ptr());
         assert!(!engine.is_null());
-        assert_eq!(text(kunchai_engine_load_error(engine)), "");
+        assert_eq!(text(kunchai_engine_lexicon_error(engine)), "");
         let session = kunchai_session_new();
         assert!(!session.is_null());
         assert_eq!(shown(session), nothing_shown());
@@ -141,10 +141,10 @@ fn the_toy_engine_through_the_c_abi() {
         assert!(!kunchai_session_key(session, engine, SPACE, 0));
         assert_eq!(text(kunchai_session_commit(session)), "");
 
-        // Punctuation commits and passes through.
+        // Punctuation commits the row and itself as one string, and is consumed.
         type_latin(session, engine, "kon");
-        assert!(!kunchai_session_key(session, engine, CHAR, ',' as u32));
-        assert_eq!(text(kunchai_session_commit(session)), "คน");
+        assert!(kunchai_session_key(session, engine, CHAR, ',' as u32));
+        assert_eq!(text(kunchai_session_commit(session)), "คน,");
 
         // A click commits a row of the page.
         type_latin(session, engine, "kraikin");
@@ -179,7 +179,7 @@ fn a_lexicon_that_cannot_be_loaded_leaves_only_the_raw_latin() {
         unsafe {
             let engine = kunchai_engine_new(lexicon.as_ptr(), data.as_ptr());
             assert!(!engine.is_null());
-            let why = text(kunchai_engine_load_error(engine));
+            let why = text(kunchai_engine_lexicon_error(engine));
             assert!(
                 why.contains(path.to_str().unwrap()),
                 "the load error names the file: {why}"
@@ -214,7 +214,9 @@ fn null_pointers_are_refused_quietly() {
         assert_eq!(shown(null()), nothing_shown());
         assert_eq!(text(kunchai_session_row_text(null(), 0)), "");
         assert!(!kunchai_session_row_is_raw(null(), 0));
-        assert_eq!(text(kunchai_engine_load_error(null())), "");
+        assert_eq!(text(kunchai_engine_lexicon_error(null())), "");
+        assert_eq!(text(kunchai_engine_lexicon_info(null())), "");
+        assert_eq!(text(kunchai_engine_memory_error(null())), "");
         assert_eq!(text(kunchai_engine_save_error(null())), "");
         assert!(!kunchai_engine_save_memory(null_mut()));
         kunchai_session_free(null_mut());

@@ -23,7 +23,7 @@
 extern "C" {
 #endif
 
-#define KUNCHAI_ABI_VERSION 1u
+#define KUNCHAI_ABI_VERSION 2u
 
 /* Key codes for kunchai_session_key. */
 #define KUNCHAI_KEY_CHAR 0        /* a printable character, given as codepoint */
@@ -63,8 +63,8 @@ uint32_t kunchai_abi_version(void);
  * $XDG_DATA_HOME (default ~/.local/share) and holds kunchai/memory.tsv, the
  * user's memory, which is loaded here. With $KUNCHAI_ENGINE=toy the toy engine
  * is used instead of the lexicon. If the lexicon cannot be loaded the engine
- * still works and offers only the raw Latin; kunchai_engine_load_error says
- * why. Returns NULL only if building it panicked. */
+ * still works and offers only the raw Latin; kunchai_engine_lexicon_error
+ * says why. Returns NULL only if building it panicked. */
 KunchaiEngine *kunchai_engine_new(const char *lexicon_path, const char *data_dir);
 
 /* The toy engine of kunchai_core::toy, a dozen words, for tests. data_dir as
@@ -74,16 +74,30 @@ KunchaiEngine *kunchai_engine_new_toy(const char *data_dir);
 /* Saves memory if it changed, then frees. Free every session first. */
 void kunchai_engine_free(KunchaiEngine *engine);
 
-/* Why the lexicon or the memory file could not be loaded; empty if both
- * loaded. Fixed at creation. */
-KunchaiStr kunchai_engine_load_error(const KunchaiEngine *engine);
+/* Why the lexicon could not be loaded; empty if it loaded or the toy engine is
+ * used. Fixed at creation. */
+KunchaiStr kunchai_engine_lexicon_error(const KunchaiEngine *engine);
 
-/* Writes memory.tsv if the memory changed since it was loaded or last saved,
- * atomically (temporary file in the same directory, then rename). Returns
- * false on failure; kunchai_engine_save_error then says why. */
+/* The lexicon loaded: its path, word count and load time. Empty when none
+ * was. Fixed at creation. */
+KunchaiStr kunchai_engine_lexicon_info(const KunchaiEngine *engine);
+
+/* Why memory.tsv could not be used as it was (unreadable or damaged; it is
+ * then moved aside, never overwritten); empty if it could. Fixed at creation. */
+KunchaiStr kunchai_engine_memory_error(const KunchaiEngine *engine);
+
+/* Writes memory.tsv if the engine learned something since it was loaded or
+ * last saved; otherwise returns at once. Atomic (temporary file beside it,
+ * then rename) without waiting for the disk; a symlink is followed and the
+ * file keeps its permissions. Picks another process saved meanwhile are kept.
+ * Returns false on failure, and also when the save worked but first had to
+ * move aside a file another process left that could not be fully read;
+ * kunchai_engine_save_error then says why, naming the file. */
 bool kunchai_engine_save_memory(KunchaiEngine *engine);
 
-/* Why the last kunchai_engine_save_memory failed; empty after a success. */
+/* Why the last kunchai_engine_save_memory failed, the first time that failure
+ * happens; empty after a success and when the failure repeats the one reported
+ * before, so a caller that logs it logs each failure once. */
 KunchaiStr kunchai_engine_save_error(const KunchaiEngine *engine);
 
 /* A session with an empty buffer. Returns NULL only if building it panicked. */
@@ -93,7 +107,9 @@ void kunchai_session_free(KunchaiSession *session);
 /* Applies one key; codepoint is read only for KUNCHAI_KEY_CHAR. Returns true
  * when the key was consumed. Afterwards kunchai_session_commit holds any text
  * to commit: commit it first, then, if the key was not consumed, pass the key
- * on to the application. */
+ * on to the application. A printable key that ends a composition comes back
+ * consumed, with its character at the end of the commit, so the two reach the
+ * application as one string. */
 bool kunchai_session_key(KunchaiSession *session, KunchaiEngine *engine,
                          uint32_t key, uint32_t codepoint);
 

@@ -56,10 +56,15 @@ impl Convert for Many {
         Conversion { full, prefix }
     }
 
-    fn learn(&mut self, latin: &str, picked: &Candidate, _over: Option<&Candidate>) {
+    fn learn(&mut self, latin: &str, picked: &Candidate, over: Option<&Candidate>) {
         assert!(!latin.is_empty(), "learn with an empty buffer");
         assert!(latin.len() <= 64);
         assert!(!picked.text.is_empty());
+        for word in &picked.words {
+            assert!(word.latin.end <= latin.len(), "a word read past the buffer");
+        }
+        let over = over.expect("a pick is always made over a first row");
+        assert_ne!(over.text, picked.text, "the first row is never taught");
     }
 }
 
