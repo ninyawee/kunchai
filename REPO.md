@@ -50,10 +50,11 @@ If your change does not fit a row, stop and ask. Do not make a second place for 
 
 Each of these is a test in `ci/guard`, proved by a case that breaks it.
 
-- **Only `crates/ffi` may write `unsafe`.** The workspace forbids it; `crates/ffi` keeps its own lint table because a C ABI cannot be written without it.
-- **The core depends on nothing and does no I/O.** No crates, no filesystem, clock, threads, environment or sockets. A host reads the lexicon and hands it over as bytes. This is what keeps the core building for the browser.
-- **CI installs the toolchain `rust-toolchain.toml` pins.**
-- **Every file in `data/sources/` is recorded in `data/SOURCES.md`.**
+- **Only `crates/ffi` may write `unsafe`.** The workspace forbids it; `crates/ffi` keeps its own lint table because a C ABI cannot be written without it. Every `Cargo.toml` in the tree is checked, wherever it sits.
+- **The core depends on nothing and does no I/O.** No crates, dev-dependencies included, and no filesystem, clock, threads, environment or sockets. It may name only the modules of `std` listed in `ci/guard/src/lib.rs`, each as a written-out path. A host reads the lexicon and hands it over as bytes. This is what keeps the core building for the browser.
+- **No crate compiles data in.** `include_bytes!` is refused everywhere, so the lexicon stays a separate work.
+- **CI installs the toolchain `rust-toolchain.toml` pins**, in every job, and nothing else.
+- **Every file in `data/sources/` has a row in the table of `data/SOURCES.md`** with its origin, date, upstream hash and licence filled in.
 
 ## Licences
 

@@ -9,27 +9,17 @@ fn read(path: &str) -> String {
 
 #[test]
 fn only_the_ffi_crate_opts_out_of_the_workspace_lints() {
-    let crates = guard::root().join("crates");
-    let mut seen_ffi = false;
-    for entry in fs::read_dir(crates).expect("crates/").flatten() {
-        let name = entry.file_name().to_string_lossy().to_string();
-        let manifest = entry.path().join("Cargo.toml");
-        if !manifest.exists() {
-            continue;
-        }
-        seen_ffi |= name == guard::UNSAFE_CRATE;
-        let manifest = fs::read_to_string(manifest).expect("manifest");
-        if let Err(cause) = guard::check_lints(&name, &manifest) {
+    let manifests = guard::crate_manifests();
+    for wanted in [guard::UNSAFE_CRATE, guard::CORE_CRATE, "ci/guard"] {
+        assert!(
+            manifests.iter().any(|(dir, _)| dir == wanted),
+            "CAUSE: {wanted}/Cargo.toml was not found; the guard names that crate."
+        );
+    }
+    for (dir, manifest) in &manifests {
+        if let Err(cause) = guard::check_lints(dir, manifest) {
             panic!("{cause}");
         }
-    }
-    assert!(
-        seen_ffi,
-        "CAUSE: crates/{} is missing; the guard names it as the one unsafe crate.",
-        guard::UNSAFE_CRATE
-    );
-    if let Err(cause) = guard::check_lints("guard", &read("ci/guard/Cargo.toml")) {
-        panic!("{cause}");
     }
 }
 
@@ -47,16 +37,33 @@ fn the_workspace_forbids_unsafe() {
 
 #[test]
 fn the_core_depends_on_nothing() {
-    if let Err(cause) = guard::check_core_has_no_dependencies(&read("crates/core/Cargo.toml")) {
+    let manifest = read(&format!("{}/Cargo.toml", guard::CORE_CRATE));
+    if let Err(cause) = guard::check_core_has_no_dependencies(&manifest) {
         panic!("{cause}");
     }
 }
 
 #[test]
 fn the_core_does_no_io() {
-    for (file, source) in guard::rust_files(&guard::root().join("crates/core/src")) {
+    let files = guard::rust_files(&guard::root().join(guard::CORE_CRATE).join("src"));
+    assert!(
+        !files.is_empty(),
+        "CAUSE: no source found in crates/core/src."
+    );
+    for (file, source) in files {
         if let Err(cause) = guard::check_core_source(&file, &source) {
             panic!("{cause}");
+        }
+    }
+}
+
+#[test]
+fn no_crate_compiles_data_in() {
+    for (dir, _) in guard::crate_manifests() {
+        for (file, source) in guard::rust_files(&guard::root().join(&dir).join("src")) {
+            if let Err(cause) = guard::check_no_bytes_compiled_in(&file, &source) {
+                panic!("{cause}");
+            }
         }
     }
 }
@@ -84,9 +91,10 @@ fn every_data_snapshot_is_recorded() {
         .unwrap_or_default();
     files.retain(|name| !name.starts_with('.'));
     files.sort();
-    if files.is_empty() {
-        return;
-    }
+    assert!(
+        !files.is_empty(),
+        "CAUSE: data/sources holds no snapshot, so no lexicon can be built."
+    );
     if let Err(cause) = guard::check_sources_recorded(&files, &read("data/SOURCES.md")) {
         panic!("{cause}");
     }

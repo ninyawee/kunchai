@@ -27,6 +27,8 @@ jobs:
         run: cargo run --release -p kunchai-lexgen -- build || { echo "CAUSE: data/lexicon.bin could not be built from data/sources"; exit 1; }
       - name: Test
         run: cargo test --workspace || { echo "CAUSE: a test failed; the failing test's own output is above"; exit 1; }
+      - name: Speed
+        run: cargo test --release -p kunchai-core --test decode_speed -- --ignored || { echo "CAUSE: decoding or loading is slower than the limits in docs/spec.md"; exit 1; }
       - name: Each crate alone
         run: |
           for crate in kunchai-core kunchai-lexgen kunchai-cli kunchai-ffi guard; do
