@@ -571,7 +571,7 @@ fn every_other_key_passes_through_and_clears_the_left_context() {
 // ---- Arrangement ---------------------------------------------------------------------------
 
 #[test]
-fn every_full_reading_comes_before_the_prefix_with_latin_last_on_page_one() {
+fn one_word_best_shows_five_full_readings_then_prefix_then_the_rest() {
     let mut engine = Fixed::counted(7, 3);
     let mut session = Session::new();
     type_text(&mut session, &mut engine, "abc");
@@ -579,7 +579,7 @@ fn every_full_reading_comes_before_the_prefix_with_latin_last_on_page_one() {
     assert_eq!(texts(&view), ["f0", "f1", "f2", "f3", "f4", "abc"]);
     assert_eq!(raw_rows(&view), [5]);
     session.handle_key(Key::PageDown, &mut engine);
-    assert_eq!(texts(&session.view()), ["f5", "f6", "p0", "p1", "p2"]);
+    assert_eq!(texts(&session.view()), ["p0", "p1", "p2", "f5", "f6"]);
 }
 
 /// rows-1: the engine leaves a word out of `prefix` when it is in `full`, so a one-word
@@ -592,10 +592,27 @@ fn a_one_word_reading_behind_a_several_word_best_is_offered() {
     );
     let mut session = Session::new();
     type_text(&mut session, &mut engine, "xy");
-    assert_eq!(texts(&session.view()), ["a", "b", "c", "d", "e", "xy"]);
+    assert_eq!(texts(&session.view()), ["a", "b", "c", "p", "d", "xy"]);
     assert_eq!(raw_rows(&session.view()), [5]);
     session.handle_key(Key::PageDown, &mut engine);
-    assert_eq!(texts(&session.view()), ["p"]);
+    assert_eq!(texts(&session.view()), ["e"]);
+}
+
+/// rows-2: a several-word best shows only three full readings, so that the first words
+/// (the prefix rows) stay on page one for word-by-word picking. The other full readings
+/// come after the prefix rows.
+#[test]
+fn several_word_best_keeps_prefix_rows_on_page_one() {
+    let mut engine = Fixed::new(
+        &[("a", 2), ("b", 2), ("c", 2), ("d", 1), ("e", 1)],
+        &[("p0", 1), ("p1", 1), ("p2", 1), ("p3", 1)],
+    );
+    let mut session = Session::new();
+    type_text(&mut session, &mut engine, "xy");
+    assert_eq!(texts(&session.view()), ["a", "b", "c", "p0", "p1", "xy"]);
+    assert_eq!(raw_rows(&session.view()), [5]);
+    session.handle_key(Key::PageDown, &mut engine);
+    assert_eq!(texts(&session.view()), ["p2", "p3", "d", "e"]);
 }
 
 #[test]

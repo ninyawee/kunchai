@@ -10,6 +10,11 @@ use crate::convert::{Candidate, Convert, LeftContext, MAX_BUFFER};
 /// How many rows one page of candidates holds.
 pub const PAGE_SIZE: usize = 6;
 
+/// How many whole-buffer readings come before the prefix rows when the best is one word.
+const FULL_ONE_WORD: usize = 5;
+/// The same when the best is several words.
+const FULL_SEVERAL_WORDS: usize = 3;
+
 /// A key press, as the session sees it. The host maps its own key events onto these.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Key {
@@ -298,12 +303,26 @@ impl Session {
         if self.buffer.is_empty() {
             return;
         }
-        // Every reading of the whole buffer comes before the one-word readings of its start.
-        // The engine leaves out of `prefix` any word that is in `full`, so a reading of
-        // `full` the session dropped could not be reached at all.
+        // Up to 5 readings of the whole buffer when the best is one word, up to 3 when it is
+        // several (so the first words stay on page one for picking word by word), then the
+        // one-word readings of its start, then the rest of the whole-buffer readings. The
+        // engine leaves out of `prefix` any word that is in `full`, so no reading of `full`
+        // may be dropped: it could not be reached at all.
         let conversion = engine.convert(&self.buffer, &self.left);
-        self.rows.extend(conversion.full);
+        let best_is_one_word = conversion
+            .full
+            .first()
+            .is_some_and(|best| best.words.len() <= 1);
+        let first = if best_is_one_word {
+            FULL_ONE_WORD
+        } else {
+            FULL_SEVERAL_WORDS
+        };
+        let mut full = conversion.full;
+        let later = full.split_off(first.min(full.len()));
+        self.rows.extend(full);
         self.rows.extend(conversion.prefix);
+        self.rows.extend(later);
         self.raw_at = self.rows.len().min(PAGE_SIZE - 1);
         self.rows.insert(
             self.raw_at,
