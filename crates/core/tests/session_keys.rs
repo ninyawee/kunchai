@@ -1,0 +1,764 @@
+//! The session against docs/spec.md, "Session": every row of both key tables, the candidate
+//! arrangement, paging, partial commits and the left context.
+
+use std::cell::RefCell;
+
+use kunchai_core::convert::{Candidate, CandidateWord, Conversion, Convert, LeftContext};
+use kunchai_core::session::{Key, KeyResult, PAGE_SIZE, Row, Session, View};
+use kunchai_core::toy::ToyEngine;
+
+/// Wraps an engine and records every call the session makes to it.
+struct Recorder<E> {
+    inner: E,
+    converts: RefCell<Vec<(String, LeftContext)>>,
+    learned: Vec<(String, String)>,
+}
+
+impl<E: Convert> Recorder<E> {
+    fn new(inner: E) -> Self {
+        Recorder {
+            inner,
+            converts: RefCell::new(Vec::new()),
+            learned: Vec::new(),
+        }
+    }
+
+    fn last_convert(&self) -> (String, LeftContext) {
+        self.converts
+            .borrow()
+            .last()
+            .cloned()
+            .expect("the session converted at least once")
+    }
+}
+
+impl<E: Convert> Convert for Recorder<E> {
+    fn convert(&self, latin: &str, left: &LeftContext) -> Conversion {
+        self.converts
+            .borrow_mut()
+            .push((latin.to_string(), left.clone()));
+        self.inner.convert(latin, left)
+    }
+
+    fn learn(&mut self, latin: &str, picked: &Candidate) {
+        self.learned.push((latin.to_string(), picked.text.clone()));
+        self.inner.learn(latin, picked);
+    }
+}
+
+/// Offers the same readings for any buffer: `full` texts with their word counts, and
+/// `prefix` texts with how many bytes of the buffer each uses.
+struct Fixed {
+    full: Vec<(String, usize)>,
+    prefix: Vec<(String, usize)>,
+}
+
+impl Fixed {
+    fn new(full: &[(&str, usize)], prefix: &[(&str, usize)]) -> Fixed {
+        Fixed {
+            full: full.iter().map(|(t, n)| (t.to_string(), *n)).collect(),
+            prefix: prefix.iter().map(|(t, n)| (t.to_string(), *n)).collect(),
+        }
+    }
+
+    /// `full` readings named f0, f1, ... of one word each and `prefix` readings p0, p1, ...
+    /// each using one byte.
+    fn counted(full: usize, prefix: usize) -> Fixed {
+        Fixed {
+            full: (0..full).map(|i| (format!("f{i}"), 1)).collect(),
+            prefix: (0..prefix).map(|i| (format!("p{i}"), 1)).collect(),
+        }
+    }
+}
+
+impl Convert for Fixed {
+    fn convert(&self, latin: &str, _left: &LeftContext) -> Conversion {
+        let full = self
+            .full
+            .iter()
+            .map(|(text, words)| Candidate {
+                text: text.clone(),
+                latin_len: latin.len(),
+                words: (0..*words)
+                    .map(|i| CandidateWord {
+                        text: format!("{text}#{i}"),
+                        latin: 0..latin.len(),
+                    })
+                    .collect(),
+                cost: 0.0,
+            })
+            .collect();
+        let prefix = self
+            .prefix
+            .iter()
+            .filter(|(_, used)| *used <= latin.len())
+            .map(|(text, used)| Candidate {
+                text: text.clone(),
+                latin_len: *used,
+                words: vec![CandidateWord {
+                    text: text.clone(),
+                    latin: 0..*used,
+                }],
+                cost: 1.0,
+            })
+            .collect();
+        Conversion { full, prefix }
+    }
+
+    fn learn(&mut self, _latin: &str, _picked: &Candidate) {}
+}
+
+fn type_text(session: &mut Session, engine: &mut dyn Convert, text: &str) {
+    for c in text.chars() {
+        let result = session.handle_key(Key::Char(c), engine);
+        assert_eq!(result, consumed(None), "typing {c:?} of {text:?}");
+    }
+}
+
+fn consumed(commit: Option<&str>) -> KeyResult {
+    KeyResult {
+        consumed: true,
+        commit: commit.map(str::to_string),
+    }
+}
+
+fn passed(commit: Option<&str>) -> KeyResult {
+    KeyResult {
+        consumed: false,
+        commit: commit.map(str::to_string),
+    }
+}
+
+fn texts(view: &View) -> Vec<&str> {
+    view.rows.iter().map(|row| row.text.as_str()).collect()
+}
+
+fn raw_rows(view: &View) -> Vec<usize> {
+    (0..view.rows.len()).filter(|&i| view.rows[i].raw).collect()
+}
+
+fn composing(text: &str) -> (Session, Recorder<ToyEngine>) {
+    let mut engine = Recorder::new(ToyEngine::new());
+    let mut session = Session::new();
+    type_text(&mut session, &mut engine, text);
+    (session, engine)
+}
+
+// ---- Keys while composing ------------------------------------------------------------------
+
+#[test]
+fn letters_append_in_the_case_typed() {
+    let (session, engine) = composing("KoN");
+    let view = session.view();
+    assert_eq!(view.preedit, "KoN");
+    assert_eq!(texts(&view), ["คน", "ก้น", "ค้น", "KoN"]);
+    assert_eq!(view.highlight, 0);
+    assert_eq!(engine.last_convert().0, "KoN");
+}
+
+#[test]
+fn letters_past_64_are_swallowed() {
+    let mut engine = ToyEngine::new();
+    let mut session = Session::new();
+    for i in 0..80 {
+        let c = if i % 2 == 0 { 'a' } else { 'B' };
+        assert_eq!(
+            session.handle_key(Key::Char(c), &mut engine),
+            consumed(None)
+        );
+    }
+    assert_eq!(session.view().preedit.len(), 64);
+    assert_eq!(
+        session.handle_key(Key::Char('\''), &mut engine),
+        consumed(None)
+    );
+    assert_eq!(session.view().preedit.len(), 64);
+}
+
+#[test]
+fn apostrophe_appends_while_composing() {
+    let (mut session, mut engine) = composing("kon");
+    assert_eq!(
+        session.handle_key(Key::Char('\''), &mut engine),
+        consumed(None)
+    );
+    type_text(&mut session, &mut engine, "kin");
+    assert_eq!(session.view().preedit, "kon'kin");
+    assert_eq!(engine.last_convert().0, "kon'kin");
+}
+
+#[test]
+fn space_commits_the_highlighted_row_without_a_space() {
+    let (mut session, mut engine) = composing("kon");
+    assert_eq!(
+        session.handle_key(Key::Space, &mut engine),
+        consumed(Some("คน"))
+    );
+    assert!(!session.is_composing());
+    assert_eq!(session.view(), View::default());
+    assert_eq!(engine.learned, [("kon".to_string(), "คน".to_string())]);
+}
+
+#[test]
+fn enter_commits_the_highlighted_row_without_a_newline() {
+    let (mut session, mut engine) = composing("kon");
+    session.handle_key(Key::Down, &mut engine);
+    assert_eq!(
+        session.handle_key(Key::Enter, &mut engine),
+        consumed(Some("ก้น"))
+    );
+    assert!(!session.is_composing());
+    assert_eq!(engine.learned, [("kon".to_string(), "ก้น".to_string())]);
+}
+
+#[test]
+fn shift_enter_commits_the_latin_and_does_not_learn() {
+    let (mut session, mut engine) = composing("Kon");
+    assert_eq!(
+        session.handle_key(Key::ShiftEnter, &mut engine),
+        consumed(Some("Kon"))
+    );
+    assert!(!session.is_composing());
+    assert!(engine.learned.is_empty());
+    assert_eq!(session.left_context(), &LeftContext::default());
+}
+
+#[test]
+fn digits_commit_that_row_of_the_page() {
+    for (digit, expected) in [('1', "คน"), ('2', "ก้น"), ('3', "ค้น"), ('4', "kon")]
+    {
+        let (mut session, mut engine) = composing("kon");
+        assert_eq!(
+            session.handle_key(Key::Char(digit), &mut engine),
+            consumed(Some(expected)),
+            "digit {digit}"
+        );
+        assert!(!session.is_composing());
+    }
+}
+
+#[test]
+fn a_digit_with_no_row_is_swallowed() {
+    let (mut session, mut engine) = composing("kon");
+    let before = session.view();
+    for digit in ['5', '6'] {
+        assert_eq!(
+            session.handle_key(Key::Char(digit), &mut engine),
+            consumed(None)
+        );
+        assert_eq!(session.view(), before);
+    }
+    assert!(engine.learned.is_empty());
+}
+
+#[test]
+fn backspace_deletes_the_last_letter_and_the_only_letter_ends_composing() {
+    let (mut session, mut engine) = composing("kon");
+    assert_eq!(
+        session.handle_key(Key::Backspace, &mut engine),
+        consumed(None)
+    );
+    assert_eq!(session.view().preedit, "ko");
+    session.handle_key(Key::Backspace, &mut engine);
+    assert_eq!(
+        session.handle_key(Key::Backspace, &mut engine),
+        consumed(None)
+    );
+    assert!(!session.is_composing());
+    assert_eq!(session.view(), View::default());
+    assert_eq!(
+        session.handle_key(Key::Backspace, &mut engine),
+        passed(None)
+    );
+}
+
+#[test]
+fn escape_discards_the_buffer_and_commits_nothing() {
+    let (mut session, mut engine) = composing("kon");
+    assert_eq!(session.handle_key(Key::Escape, &mut engine), consumed(None));
+    assert!(!session.is_composing());
+    assert_eq!(session.view(), View::default());
+    assert!(engine.learned.is_empty());
+}
+
+#[test]
+fn down_tab_up_shift_tab_move_the_highlight() {
+    let (mut session, mut engine) = composing("kon");
+    for (key, expected) in [
+        (Key::Down, 1),
+        (Key::Tab, 2),
+        (Key::Up, 1),
+        (Key::ShiftTab, 0),
+    ] {
+        assert_eq!(session.handle_key(key, &mut engine), consumed(None));
+        assert_eq!(session.view().highlight, expected, "after {key:?}");
+    }
+}
+
+#[test]
+fn highlight_wraps_on_a_single_page() {
+    let (mut session, mut engine) = composing("kon");
+    session.handle_key(Key::Up, &mut engine);
+    assert_eq!(session.view().highlight, 3);
+    session.handle_key(Key::Down, &mut engine);
+    assert_eq!(session.view().highlight, 0);
+}
+
+#[test]
+fn left_right_home_end_delete_are_swallowed() {
+    let (mut session, mut engine) = composing("kon");
+    session.handle_key(Key::Down, &mut engine);
+    let before = session.view();
+    for key in [Key::Left, Key::Right, Key::Home, Key::End, Key::Delete] {
+        assert_eq!(session.handle_key(key, &mut engine), consumed(None));
+        assert_eq!(session.view(), before, "after {key:?}");
+    }
+}
+
+#[test]
+fn other_printable_characters_commit_the_highlighted_row_and_pass_through() {
+    for c in [',', '.', '?', '7', '0', '-', 'é'] {
+        let (mut session, mut engine) = composing("kon");
+        session.handle_key(Key::Down, &mut engine);
+        assert_eq!(
+            session.handle_key(Key::Char(c), &mut engine),
+            passed(Some("ก้น")),
+            "key {c:?}"
+        );
+        assert!(!session.is_composing());
+        assert_eq!(session.left_context(), &LeftContext::default());
+    }
+}
+
+#[test]
+fn punctuation_on_a_partial_row_commits_the_rest_too() {
+    let (mut session, mut engine) = composing("kraikin");
+    // Rows: ใครกิน, ใคร (krai), ไกล (krai), raw.
+    session.handle_key(Key::Down, &mut engine);
+    assert_eq!(
+        session.handle_key(Key::Char('!'), &mut engine),
+        passed(Some("ใครกิน"))
+    );
+    assert!(!session.is_composing());
+    assert_eq!(
+        engine.learned,
+        [
+            ("krai".to_string(), "ใคร".to_string()),
+            ("kin".to_string(), "กิน".to_string())
+        ]
+    );
+}
+
+#[test]
+fn chords_and_other_keys_are_not_consumed_and_keep_the_buffer() {
+    for key in [Key::Chord, Key::Other, Key::Char('\u{7}')] {
+        let (mut session, mut engine) = composing("kon");
+        session.handle_key(Key::Down, &mut engine);
+        let before = session.view();
+        assert_eq!(session.handle_key(key, &mut engine), passed(None));
+        assert_eq!(session.view(), before, "after {key:?}");
+    }
+}
+
+// ---- Keys while not composing --------------------------------------------------------------
+
+/// A session whose left context is the word คน, not composing.
+fn after_commit() -> (Session, Recorder<ToyEngine>) {
+    let (mut session, mut engine) = composing("kon");
+    session.handle_key(Key::Space, &mut engine);
+    assert_eq!(
+        session.left_context().last_word.as_deref(),
+        Some("คน"),
+        "a commit sets the left context"
+    );
+    (session, engine)
+}
+
+#[test]
+fn a_letter_starts_a_buffer() {
+    for c in ['k', 'K', 'z'] {
+        let mut engine = ToyEngine::new();
+        let mut session = Session::new();
+        assert_eq!(
+            session.handle_key(Key::Char(c), &mut engine),
+            consumed(None)
+        );
+        assert!(session.is_composing());
+        assert_eq!(session.view().preedit, c.to_string());
+    }
+}
+
+#[test]
+fn space_passes_through_and_keeps_the_left_context() {
+    let (mut session, mut engine) = after_commit();
+    assert_eq!(session.handle_key(Key::Space, &mut engine), passed(None));
+    assert_eq!(session.left_context().last_word.as_deref(), Some("คน"));
+    type_text(&mut session, &mut engine, "kin");
+    assert_eq!(
+        engine.last_convert(),
+        (
+            "kin".to_string(),
+            LeftContext {
+                last_word: Some("คน".to_string()),
+                at_start: false
+            }
+        )
+    );
+}
+
+#[test]
+fn every_other_key_passes_through_and_clears_the_left_context() {
+    let keys = [
+        Key::Char('1'),
+        Key::Char('6'),
+        Key::Char('\''),
+        Key::Char(','),
+        Key::Enter,
+        Key::ShiftEnter,
+        Key::Backspace,
+        Key::Escape,
+        Key::Tab,
+        Key::ShiftTab,
+        Key::Up,
+        Key::Down,
+        Key::Left,
+        Key::Right,
+        Key::Home,
+        Key::End,
+        Key::Delete,
+        Key::PageUp,
+        Key::PageDown,
+        Key::Chord,
+        Key::Other,
+    ];
+    for key in keys {
+        let (mut session, mut engine) = after_commit();
+        assert_eq!(
+            session.handle_key(key, &mut engine),
+            passed(None),
+            "{key:?}"
+        );
+        assert!(!session.is_composing(), "{key:?}");
+        assert_eq!(
+            session.left_context(),
+            &LeftContext::default(),
+            "{key:?} clears the left context"
+        );
+    }
+}
+
+// ---- Arrangement ---------------------------------------------------------------------------
+
+#[test]
+fn one_word_best_shows_five_full_readings_then_prefix_with_latin_last_on_page_one() {
+    let mut engine = Fixed::counted(7, 3);
+    let mut session = Session::new();
+    type_text(&mut session, &mut engine, "abc");
+    let view = session.view();
+    assert_eq!(texts(&view), ["f0", "f1", "f2", "f3", "f4", "abc"]);
+    assert_eq!(raw_rows(&view), [5]);
+    session.handle_key(Key::PageDown, &mut engine);
+    assert_eq!(texts(&session.view()), ["p0", "p1", "p2"]);
+}
+
+#[test]
+fn several_word_best_shows_three_full_readings() {
+    let mut engine = Fixed::new(
+        &[("a", 2), ("b", 1), ("c", 1), ("d", 1), ("e", 1)],
+        &[("p", 1)],
+    );
+    let mut session = Session::new();
+    type_text(&mut session, &mut engine, "xy");
+    assert_eq!(texts(&session.view()), ["a", "b", "c", "p", "xy"]);
+    assert_eq!(raw_rows(&session.view()), [4]);
+}
+
+#[test]
+fn no_readings_leaves_the_latin_as_the_only_row() {
+    let mut engine = ToyEngine::new();
+    let mut session = Session::new();
+    type_text(&mut session, &mut engine, "zzz");
+    let view = session.view();
+    assert_eq!(
+        view.rows,
+        [Row {
+            text: "zzz".into(),
+            raw: true
+        }]
+    );
+    assert!(!view.has_prev_page && !view.has_next_page);
+    assert_eq!(
+        session.handle_key(Key::Space, &mut engine),
+        consumed(Some("zzz"))
+    );
+    assert!(engine.learned.is_empty());
+}
+
+#[test]
+fn prefix_only_readings_come_before_the_latin() {
+    let (session, _engine) = composing("konzz");
+    assert_eq!(texts(&session.view()), ["คน", "ก้น", "ค้น", "konzz"]);
+    assert_eq!(raw_rows(&session.view()), [3]);
+}
+
+// ---- Paging --------------------------------------------------------------------------------
+
+#[test]
+fn paging_across_three_pages() {
+    // 5 full + 12 prefix + the Latin = 18 rows = 3 full pages.
+    let mut engine = Fixed::counted(5, 12);
+    let mut session = Session::new();
+    type_text(&mut session, &mut engine, "abc");
+
+    let view = session.view();
+    assert_eq!(texts(&view), ["f0", "f1", "f2", "f3", "f4", "abc"]);
+    assert!(!view.has_prev_page && view.has_next_page);
+
+    assert_eq!(
+        session.handle_key(Key::PageDown, &mut engine),
+        consumed(None)
+    );
+    let view = session.view();
+    assert_eq!(texts(&view), ["p0", "p1", "p2", "p3", "p4", "p5"]);
+    assert!(view.has_prev_page && view.has_next_page);
+    assert_eq!(view.highlight, 0);
+    assert!(raw_rows(&view).is_empty());
+
+    session.handle_key(Key::PageDown, &mut engine);
+    let view = session.view();
+    assert_eq!(texts(&view), ["p6", "p7", "p8", "p9", "p10", "p11"]);
+    assert!(view.has_prev_page && !view.has_next_page);
+
+    // PageDown on the last page stays.
+    session.handle_key(Key::Down, &mut engine);
+    session.handle_key(Key::PageDown, &mut engine);
+    assert_eq!(session.view().rows[0].text, "p6");
+    assert_eq!(session.view().highlight, 1);
+
+    // A digit commits that row of the current page.
+    let mut on_page_three = session.clone();
+    assert_eq!(
+        on_page_three.handle_key(Key::Char('3'), &mut engine),
+        consumed(Some("p8"))
+    );
+
+    session.handle_key(Key::PageUp, &mut engine);
+    assert_eq!(session.view().rows[0].text, "p0");
+    session.handle_key(Key::PageUp, &mut engine);
+    assert_eq!(session.view().rows[0].text, "f0");
+    session.handle_key(Key::Down, &mut engine);
+    assert_eq!(session.handle_key(Key::PageUp, &mut engine), consumed(None));
+    assert_eq!(session.view().rows[0].text, "f0");
+    assert_eq!(session.view().highlight, 1, "PageUp on page one stays");
+}
+
+#[test]
+fn a_short_last_page_shows_only_its_rows() {
+    let mut engine = Fixed::counted(5, 2);
+    let mut session = Session::new();
+    type_text(&mut session, &mut engine, "abc");
+    session.handle_key(Key::PageDown, &mut engine);
+    let view = session.view();
+    assert_eq!(texts(&view), ["p0", "p1"]);
+    assert_eq!(
+        session.handle_key(Key::Char('4'), &mut engine),
+        consumed(None)
+    );
+    assert_eq!(
+        session.view(),
+        view,
+        "a digit past the short page is swallowed"
+    );
+}
+
+#[test]
+fn highlight_turns_the_page_at_its_ends_and_wraps() {
+    let mut engine = Fixed::counted(5, 8);
+    let mut session = Session::new();
+    type_text(&mut session, &mut engine, "abc");
+    // 14 rows: page one (6), page two (6), page three (2).
+
+    for _ in 0..5 {
+        session.handle_key(Key::Down, &mut engine);
+    }
+    assert_eq!(session.view().highlight, 5);
+    assert_eq!(session.view().rows[5].text, "abc");
+
+    session.handle_key(Key::Tab, &mut engine);
+    let view = session.view();
+    assert_eq!(view.rows[0].text, "p0");
+    assert_eq!(view.highlight, 0);
+
+    session.handle_key(Key::ShiftTab, &mut engine);
+    let view = session.view();
+    assert_eq!(view.rows[0].text, "f0");
+    assert_eq!(view.highlight, 5);
+
+    // Up from the first row of the first page goes to the last row of the last page.
+    for _ in 0..5 {
+        session.handle_key(Key::Up, &mut engine);
+    }
+    assert_eq!(session.view().highlight, 0);
+    session.handle_key(Key::Up, &mut engine);
+    let view = session.view();
+    assert_eq!(texts(&view), ["p6", "p7"]);
+    assert_eq!(view.highlight, 1);
+
+    // Down from there goes back to the first row of the first page.
+    session.handle_key(Key::Down, &mut engine);
+    let view = session.view();
+    assert_eq!(view.rows[0].text, "f0");
+    assert_eq!(view.highlight, 0);
+}
+
+#[test]
+fn space_commits_the_highlight_on_a_later_page() {
+    let mut engine = Fixed::counted(5, 8);
+    let mut session = Session::new();
+    type_text(&mut session, &mut engine, "abc");
+    session.handle_key(Key::PageDown, &mut engine);
+    session.handle_key(Key::Down, &mut engine);
+    // p1 uses one byte: "bc" keeps composing.
+    assert_eq!(
+        session.handle_key(Key::Space, &mut engine),
+        consumed(Some("p1"))
+    );
+    assert_eq!(session.view().preedit, "bc");
+    assert_eq!(session.view().highlight, 0);
+    assert!(!session.view().has_prev_page);
+}
+
+// ---- Partial commits and the left context --------------------------------------------------
+
+#[test]
+fn partial_commit_keeps_composing_the_rest() {
+    let (mut session, mut engine) = composing("kraikin");
+    assert_eq!(texts(&session.view()), ["ใครกิน", "ใคร", "ไกล", "kraikin"]);
+
+    assert_eq!(
+        session.handle_key(Key::Char('2'), &mut engine),
+        consumed(Some("ใคร"))
+    );
+    assert!(session.is_composing());
+    let view = session.view();
+    assert_eq!(view.preedit, "kin");
+    assert_eq!(texts(&view), ["กิน", "kin"]);
+    assert_eq!(view.highlight, 0);
+    assert_eq!(engine.learned, [("krai".to_string(), "ใคร".to_string())]);
+    assert_eq!(
+        engine.last_convert(),
+        (
+            "kin".to_string(),
+            LeftContext {
+                last_word: Some("ใคร".to_string()),
+                at_start: false
+            }
+        )
+    );
+
+    // Continue typing onto the rest, then commit it.
+    type_text(&mut session, &mut engine, "kai");
+    assert_eq!(session.view().preedit, "kinkai");
+    assert_eq!(engine.last_convert().1.last_word.as_deref(), Some("ใคร"));
+    assert_eq!(
+        session.handle_key(Key::Space, &mut engine),
+        consumed(Some("กินไก่"))
+    );
+    assert!(!session.is_composing());
+    assert_eq!(
+        engine.learned[1],
+        ("kinkai".to_string(), "กินไก่".to_string())
+    );
+}
+
+#[test]
+fn the_last_word_of_a_commit_is_the_next_left_context() {
+    let (mut session, mut engine) = composing("kraikinkai");
+    session.handle_key(Key::Space, &mut engine);
+    assert_eq!(session.left_context().last_word.as_deref(), Some("ไก่"));
+    type_text(&mut session, &mut engine, "dee");
+    assert_eq!(
+        engine.last_convert(),
+        (
+            "dee".to_string(),
+            LeftContext {
+                last_word: Some("ไก่".to_string()),
+                at_start: false
+            }
+        )
+    );
+}
+
+#[test]
+fn partial_commit_drops_a_leading_apostrophe_of_the_rest() {
+    let (mut session, mut engine) = composing("kon'kin");
+    // Rows: no full reading; คน ก้น ค้น use "kon".
+    assert_eq!(
+        session.handle_key(Key::Space, &mut engine),
+        consumed(Some("คน"))
+    );
+    assert_eq!(session.view().preedit, "kin");
+}
+
+#[test]
+fn a_reading_that_claims_no_or_too_many_bytes_uses_the_whole_buffer() {
+    for latin_len in [0, 99] {
+        struct Odd(usize);
+        impl Convert for Odd {
+            fn convert(&self, _latin: &str, _left: &LeftContext) -> Conversion {
+                Conversion {
+                    full: vec![Candidate {
+                        text: "x".into(),
+                        latin_len: self.0,
+                        words: vec![],
+                        cost: 0.0,
+                    }],
+                    prefix: vec![],
+                }
+            }
+            fn learn(&mut self, _latin: &str, _picked: &Candidate) {}
+        }
+        let mut engine = Recorder::new(Odd(latin_len));
+        let mut session = Session::new();
+        type_text(&mut session, &mut engine, "ab");
+        assert_eq!(
+            session.handle_key(Key::Space, &mut engine),
+            consumed(Some("x"))
+        );
+        assert!(!session.is_composing());
+        assert_eq!(engine.learned, [("ab".to_string(), "x".to_string())]);
+        assert_eq!(session.left_context().last_word.as_deref(), Some("x"));
+    }
+}
+
+// ---- Clicks and reset ----------------------------------------------------------------------
+
+#[test]
+fn select_commits_a_row_of_the_current_page() {
+    let (mut session, mut engine) = composing("kon");
+    assert_eq!(session.select(3, &mut engine), Some("kon".into()));
+    assert!(!session.is_composing());
+
+    let (mut session, mut engine) = composing("kon");
+    assert_eq!(session.select(4, &mut engine), None);
+    assert_eq!(session.select(PAGE_SIZE, &mut engine), None);
+    assert!(session.is_composing());
+    assert_eq!(session.select(1, &mut engine), Some("ก้น".into()));
+    assert_eq!(engine.learned, [("kon".to_string(), "ก้น".to_string())]);
+
+    let mut idle = Session::new();
+    assert_eq!(idle.select(0, &mut engine), None);
+}
+
+#[test]
+fn reset_mid_composition_discards_everything_and_commits_nothing() {
+    let (mut session, mut engine) = after_commit();
+    type_text(&mut session, &mut engine, "kin");
+    session.reset();
+    assert!(!session.is_composing());
+    assert_eq!(session.view(), View::default());
+    assert_eq!(session.left_context(), &LeftContext::default());
+    assert_eq!(engine.learned.len(), 1, "only the commit before the reset");
+    type_text(&mut session, &mut engine, "kai");
+    assert_eq!(engine.last_convert().1, LeftContext::default());
+}

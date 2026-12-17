@@ -1,2 +1,331 @@
 //! Key in, state out: what each key does while composing, which candidates are shown, and
-//! what gets committed. See docs/spec.md, "Session". Not built yet.
+//! what gets committed. See docs/spec.md, "Session".
+//!
+//! A `Session` belongs to one text field. It holds the Latin buffer, the candidates the engine
+//! offered for it, the highlighted row and the left context. The engine is passed in with each
+//! call, so many sessions can share one engine.
+
+use crate::convert::{Candidate, Convert, LeftContext, MAX_BUFFER};
+
+/// How many rows one page of candidates holds.
+pub const PAGE_SIZE: usize = 6;
+
+/// How many `full` readings are shown when the best one is a single word.
+const FULL_ONE_WORD: usize = 5;
+
+/// How many `full` readings are shown when the best one is several words.
+const FULL_SEVERAL_WORDS: usize = 3;
+
+/// A key press, as the session sees it. The host maps its own key events onto these.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Key {
+    /// A printable character with no Ctrl, Alt or Super held: a letter (in the case typed),
+    /// a digit, an apostrophe or any other printable character.
+    Char(char),
+    Space,
+    Enter,
+    ShiftEnter,
+    Backspace,
+    Escape,
+    Tab,
+    ShiftTab,
+    Up,
+    Down,
+    Left,
+    Right,
+    Home,
+    End,
+    Delete,
+    PageUp,
+    PageDown,
+    /// Any key pressed with Ctrl, Alt or Super held.
+    Chord,
+    /// A key that is none of the above and types no character, such as a function key or the
+    /// compose key. It is never consumed.
+    Other,
+}
+
+/// What a key or a click did.
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
+pub struct KeyResult {
+    /// True when the host must not pass the key on to the application.
+    pub consumed: bool,
+    /// Text to commit. When `consumed` is false the host commits it first, then passes the
+    /// key on.
+    pub commit: Option<String>,
+}
+
+/// One row of the candidate list.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Row {
+    /// The text the row commits.
+    pub text: String,
+    /// True for the row that commits the Latin buffer as typed.
+    pub raw: bool,
+}
+
+/// What the host shows: the preedit and the current page of candidates.
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
+pub struct View {
+    /// The Latin buffer as typed. Empty when not composing.
+    pub preedit: String,
+    /// The rows of the current page, at most [`PAGE_SIZE`]. Empty when not composing.
+    pub rows: Vec<Row>,
+    /// The highlighted row, as an index into `rows`. 0 when there are no rows.
+    pub highlight: usize,
+    /// True when there is a page before this one.
+    pub has_prev_page: bool,
+    /// True when there is a page after this one.
+    pub has_next_page: bool,
+}
+
+/// One text field's composition. See the module note.
+#[derive(Clone, Debug, Default)]
+pub struct Session {
+    /// The Latin typed so far: ASCII letters and apostrophes, at most [`MAX_BUFFER`] bytes.
+    buffer: String,
+    /// Every row, in display order; the raw Latin row has an empty `words` and is marked by
+    /// `raw_at`. Pages are consecutive runs of [`PAGE_SIZE`] rows.
+    rows: Vec<Candidate>,
+    /// The index in `rows` of the raw Latin row.
+    raw_at: usize,
+    /// The highlighted row, as an index into `rows`.
+    cursor: usize,
+    /// What was committed just before the buffer.
+    left: LeftContext,
+}
+
+impl Session {
+    /// A session with an empty buffer and no left context.
+    pub fn new() -> Session {
+        Session::default()
+    }
+
+    /// True while there is a Latin buffer.
+    pub fn is_composing(&self) -> bool {
+        !self.buffer.is_empty()
+    }
+
+    /// The left context the next conversion will be given.
+    pub fn left_context(&self) -> &LeftContext {
+        &self.left
+    }
+
+    /// Discards the buffer and the left context. Commits nothing.
+    pub fn reset(&mut self) {
+        self.buffer.clear();
+        self.rows.clear();
+        self.raw_at = 0;
+        self.cursor = 0;
+        self.left = LeftContext::default();
+    }
+
+    /// The preedit and the current page of candidates.
+    pub fn view(&self) -> View {
+        if !self.is_composing() {
+            return View::default();
+        }
+        let page = self.cursor / PAGE_SIZE;
+        let start = page * PAGE_SIZE;
+        let end = (start + PAGE_SIZE).min(self.rows.len());
+        View {
+            preedit: self.buffer.clone(),
+            rows: (start..end)
+                .map(|at| Row {
+                    text: self.rows[at].text.clone(),
+                    raw: at == self.raw_at,
+                })
+                .collect(),
+            highlight: self.cursor - start,
+            has_prev_page: page > 0,
+            has_next_page: end < self.rows.len(),
+        }
+    }
+
+    /// Applies one key. See docs/spec.md, "Keys while composing" and "Keys while not
+    /// composing".
+    pub fn handle_key(&mut self, key: Key, engine: &mut dyn Convert) -> KeyResult {
+        let key = match key {
+            Key::Char(' ') => Key::Space,
+            Key::Char(c) if c.is_control() => Key::Other,
+            other => other,
+        };
+        if self.is_composing() {
+            self.key_composing(key, engine)
+        } else {
+            self.key_idle(key, engine)
+        }
+    }
+
+    /// Commits a row of the current page, as a mouse click on it does. A row that is not on
+    /// the page commits nothing.
+    pub fn select(&mut self, row_on_page: usize, engine: &mut dyn Convert) -> Option<String> {
+        if row_on_page >= PAGE_SIZE {
+            return None;
+        }
+        let at = self.page_start() + row_on_page;
+        if !self.is_composing() || at >= self.rows.len() {
+            return None;
+        }
+        Some(self.commit_row(at, engine))
+    }
+
+    fn key_idle(&mut self, key: Key, engine: &mut dyn Convert) -> KeyResult {
+        match key {
+            Key::Char(c) if c.is_ascii_alphabetic() => {
+                self.buffer.push(c);
+                self.refresh(engine);
+                consumed(None)
+            }
+            Key::Space => passed(None),
+            _ => {
+                self.left = LeftContext::default();
+                passed(None)
+            }
+        }
+    }
+
+    fn key_composing(&mut self, key: Key, engine: &mut dyn Convert) -> KeyResult {
+        match key {
+            Key::Char(c) if c.is_ascii_alphabetic() || c == '\'' => {
+                if self.buffer.len() < MAX_BUFFER {
+                    self.buffer.push(c);
+                    self.refresh(engine);
+                }
+                consumed(None)
+            }
+            Key::Space | Key::Enter => {
+                let text = self.commit_row(self.cursor, engine);
+                consumed(Some(text))
+            }
+            Key::ShiftEnter => {
+                let text = self.commit_row(self.raw_at, engine);
+                consumed(Some(text))
+            }
+            Key::Char(c @ '1'..='6') => {
+                let row_on_page = c as usize - '1' as usize;
+                consumed(self.select(row_on_page, engine))
+            }
+            Key::Backspace => {
+                self.buffer.pop();
+                self.refresh(engine);
+                consumed(None)
+            }
+            Key::Escape => {
+                self.buffer.clear();
+                self.refresh(engine);
+                consumed(None)
+            }
+            Key::Down | Key::Tab => {
+                self.cursor = (self.cursor + 1) % self.rows.len();
+                consumed(None)
+            }
+            Key::Up | Key::ShiftTab => {
+                self.cursor = (self.cursor + self.rows.len() - 1) % self.rows.len();
+                consumed(None)
+            }
+            Key::PageDown => {
+                let next = self.page_start() + PAGE_SIZE;
+                if next < self.rows.len() {
+                    self.cursor = next;
+                }
+                consumed(None)
+            }
+            Key::PageUp => {
+                if self.page_start() > 0 {
+                    self.cursor = self.page_start() - PAGE_SIZE;
+                }
+                consumed(None)
+            }
+            Key::Left | Key::Right | Key::Home | Key::End | Key::Delete => consumed(None),
+            Key::Char(_) => {
+                let mut text = self.commit_row(self.cursor, engine);
+                while self.is_composing() {
+                    text.push_str(&self.commit_row(self.cursor, engine));
+                }
+                self.left = LeftContext::default();
+                passed(Some(text))
+            }
+            Key::Chord | Key::Other => passed(None),
+        }
+    }
+
+    /// The index in `rows` of the first row of the current page.
+    fn page_start(&self) -> usize {
+        self.cursor / PAGE_SIZE * PAGE_SIZE
+    }
+
+    /// Commits `rows[at]` and returns its text. A row that uses part of the buffer leaves the
+    /// rest composing, converted with the committed word as left context.
+    fn commit_row(&mut self, at: usize, engine: &mut dyn Convert) -> String {
+        let row = self.rows[at].clone();
+        if at == self.raw_at {
+            self.buffer.clear();
+            self.left = LeftContext::default();
+        } else {
+            let used = if row.latin_len == 0 || row.latin_len > self.buffer.len() {
+                self.buffer.len()
+            } else {
+                row.latin_len
+            };
+            engine.learn(&self.buffer[..used], &row);
+            let last_word = row.words.last().map_or(&row.text, |word| &word.text);
+            self.left = LeftContext {
+                last_word: Some(last_word.clone()),
+                at_start: false,
+            };
+            let rest = self.buffer[used..].trim_start_matches('\'').to_string();
+            self.buffer = rest;
+        }
+        self.refresh(engine);
+        row.text
+    }
+
+    /// Converts the buffer again and puts the highlight on the first row. Clears the rows
+    /// when the buffer is empty.
+    fn refresh(&mut self, engine: &mut dyn Convert) {
+        self.cursor = 0;
+        self.rows.clear();
+        self.raw_at = 0;
+        if self.buffer.is_empty() {
+            return;
+        }
+        let conversion = engine.convert(&self.buffer, &self.left);
+        let best_is_one_word = conversion
+            .full
+            .first()
+            .is_some_and(|best| best.words.len() <= 1);
+        let full_shown = if best_is_one_word {
+            FULL_ONE_WORD
+        } else {
+            FULL_SEVERAL_WORDS
+        };
+        self.rows
+            .extend(conversion.full.into_iter().take(full_shown));
+        self.rows.extend(conversion.prefix);
+        self.raw_at = self.rows.len().min(PAGE_SIZE - 1);
+        self.rows.insert(
+            self.raw_at,
+            Candidate {
+                text: self.buffer.clone(),
+                latin_len: self.buffer.len(),
+                words: Vec::new(),
+                cost: f32::INFINITY,
+            },
+        );
+    }
+}
+
+fn consumed(commit: Option<String>) -> KeyResult {
+    KeyResult {
+        consumed: true,
+        commit,
+    }
+}
+
+fn passed(commit: Option<String>) -> KeyResult {
+    KeyResult {
+        consumed: false,
+        commit,
+    }
+}

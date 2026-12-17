@@ -1,0 +1,12 @@
+[Addon]
+Name=Kunchai
+Comment=Thai phonetic input: type Thai as it sounds in Latin letters
+Category=InputMethod
+Version=@KUNCHAI_VERSION@
+Library=@KUNCHAI_LIBRARY@
+Type=SharedLibrary
+OnDemand=True
+Configurable=False
+
+[Addon/Dependencies]
+0=core:5.1.12
