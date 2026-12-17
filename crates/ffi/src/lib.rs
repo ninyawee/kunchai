@@ -311,9 +311,19 @@ pub unsafe extern "C" fn kunchai_engine_save_memory(engine: *mut KunchaiEngine) 
     };
     guarded(false, || match engine.host.save_memory() {
         Ok(_) => {
-            engine.save_error.clear();
             engine.reported.clear();
-            true
+            match engine.host.take_save_notice() {
+                // Saved, but a file another process left had to be moved aside first: report
+                // it the way a failure is reported, once.
+                Some(notice) => {
+                    engine.save_error = notice;
+                    false
+                }
+                None => {
+                    engine.save_error.clear();
+                    true
+                }
+            }
         }
         Err(e) => {
             let why = e.to_string();

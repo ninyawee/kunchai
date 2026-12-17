@@ -533,3 +533,144 @@ fn a_loaded_lexicon_is_described() {
     );
     assert!(info.ends_with(" ms"), "{info}");
 }
+
+// ---- Second pass: damaged files at save time, links, the last sync ---------------------------
+
+fn is_symlink(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink())
+}
+
+/// mem-6: a file another process replaced with one this process cannot fully read is kept
+/// aside at save time too, and what could be read of it is merged, not dropped.
+#[test]
+fn a_damaged_file_found_at_save_is_kept_aside_and_merged() {
+    let data = scratch("damaged-at-save");
+    let path = memory_path(&data);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(&path, "kon\txkon\n").unwrap();
+    let mut host = Host::with_engine(Box::<Remembers>::default(), Some(path.clone()));
+    assert_eq!(host.memory_error(), "");
+
+    // Another writer leaves a line this engine cannot read.
+    fs::write(&path, "kao\txkao\na line from a newer format\n").unwrap();
+    pick(&mut host, "sua");
+    assert!(host.save_memory().expect("save"));
+    let aside = data.join("kunchai/memory.tsv.unreadable-1");
+    assert_eq!(
+        fs::read_to_string(&aside).unwrap(),
+        "kao\txkao\na line from a newer format\n"
+    );
+    assert_eq!(fs::read_to_string(&path).unwrap(), "kao\txkao\nsua\txsua\n");
+    let notice = host.take_save_notice().expect("the move is reported");
+    assert!(notice.contains(aside.to_str().unwrap()), "{notice}");
+    assert_eq!(host.take_save_notice(), None, "reported once");
+
+    // Bytes that are not UTF-8: the text lines are kept, the file is kept aside.
+    let mut bytes = b"\xff\xfe\n".to_vec();
+    bytes.extend_from_slice("kao\txkao\n".as_bytes());
+    fs::write(&path, &bytes).unwrap();
+    pick(&mut host, "dee");
+    assert!(host.save_memory().expect("save"));
+    assert_eq!(
+        fs::read(data.join("kunchai/memory.tsv.unreadable-2")).unwrap(),
+        bytes
+    );
+    assert_eq!(fs::read_to_string(&path).unwrap(), "kao\txkao\ndee\txdee\n");
+    assert!(host.take_save_notice().is_some());
+}
+
+/// mem-6 through the C ABI: the move at save time is logged like a failed save.
+#[test]
+fn a_damaged_file_found_at_save_is_reported_through_the_abi() {
+    let data = scratch("damaged-at-save-abi");
+    let path = memory_path(&data);
+    let mut host = Host::with_engine(Box::<Remembers>::default(), Some(path.clone()));
+    pick(&mut host, "kon");
+    assert!(host.save_memory().expect("save"));
+    fs::write(&path, "garbage\n").unwrap();
+    pick(&mut host, "mai");
+    let engine = engine_from_host(host);
+    // SAFETY: a live engine made here; the string is read at once; freed once.
+    unsafe {
+        assert!(!kunchai_engine_save_memory(engine));
+        let why = kunchai_engine_save_error(engine);
+        let why = std::str::from_utf8(std::slice::from_raw_parts(why.ptr, why.len))
+            .unwrap()
+            .to_string();
+        assert!(why.contains("memory.tsv.unreadable-1"), "{why}");
+        kunchai_engine_free(engine);
+    }
+    assert_eq!(fs::read_to_string(&path).unwrap(), "mai\txmai\n");
+}
+
+/// mem-7: a symlink whose target is damaged stays a link; the target is moved aside beside
+/// itself and the readable part written back through the link.
+#[test]
+fn a_damaged_symlink_target_is_kept_aside_beside_itself() {
+    let data = scratch("damaged-link");
+    let dotfiles = data.join("dotfiles");
+    fs::create_dir_all(&dotfiles).unwrap();
+    let target = dotfiles.join("memory.tsv");
+    fs::write(&target, "kon\txkon\ngarbage\n").unwrap();
+    let path = memory_path(&data);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(&target, &path).unwrap();
+
+    let mut host = Host::with_engine(Box::<Remembers>::default(), Some(path.clone()));
+    let aside = dotfiles.join("memory.tsv.unreadable-1");
+    assert!(
+        host.memory_error().contains(aside.to_str().unwrap()),
+        "{}",
+        host.memory_error()
+    );
+    assert!(is_symlink(&path), "the link stays");
+    pick(&mut host, "mai");
+    assert!(host.save_memory().expect("save"));
+    assert!(is_symlink(&path), "the link stays");
+    assert_eq!(files_in(&data.join("kunchai")), ["memory.tsv"]);
+    assert_eq!(fs::read_to_string(&aside).unwrap(), "kon\txkon\ngarbage\n");
+    assert_eq!(
+        fs::read_to_string(&target).unwrap(),
+        "kon\txkon\nmai\txmai\n"
+    );
+}
+
+/// mem-7: a dangling symlink is followed: its target is created and the link stays.
+#[test]
+fn a_dangling_symlink_gets_its_target_written() {
+    let data = scratch("dangling-link");
+    let dotfiles = data.join("dotfiles");
+    fs::create_dir_all(&dotfiles).unwrap();
+    let path = memory_path(&data);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    // A relative link, as a dotfiles manager often makes.
+    std::os::unix::fs::symlink("../dotfiles/memory.tsv", &path).unwrap();
+
+    let mut host = Host::with_engine(Box::<Remembers>::default(), Some(path.clone()));
+    assert_eq!(host.memory_error(), "");
+    pick(&mut host, "kon");
+    assert!(host.save_memory().expect("save"));
+    assert!(is_symlink(&path), "the link stays");
+    assert_eq!(
+        fs::read_to_string(dotfiles.join("memory.tsv")).unwrap(),
+        "kon\txkon\n"
+    );
+    assert_eq!(files_in(&dotfiles), ["memory.tsv"]);
+}
+
+/// save-2: the last save syncs what earlier saves wrote, even when nothing changed since.
+#[test]
+fn the_last_save_syncs_a_file_written_earlier() {
+    let data = scratch("sync");
+    let path = memory_path(&data);
+    let mut host = Host::with_engine(Box::<Remembers>::default(), Some(path.clone()));
+    assert!(host.is_synced(), "nothing written yet");
+    pick(&mut host, "kon");
+    assert!(host.save_memory().expect("save"));
+    assert!(
+        !host.is_synced(),
+        "a routine save does not wait for the disk"
+    );
+    assert!(!host.save_memory_and_sync().expect("nothing new to write"));
+    assert!(host.is_synced());
+}

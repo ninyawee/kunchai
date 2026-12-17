@@ -224,6 +224,8 @@ pub struct Host {
     lexicon_info: String,
     /// Why the memory file could not be used as it was; empty when it could.
     memory_error: String,
+    /// See [`Host::take_save_notice`].
+    save_notice: Option<String>,
     memory: Option<MemoryFile>,
 }
 
@@ -235,6 +237,8 @@ struct MemoryFile {
     saved: Option<String>,
     /// The file as it was after that read or write, to notice another process writing it.
     seen: Option<Stamp>,
+    /// The file a save wrote without waiting for the disk, until a save syncs it.
+    unsynced: Option<PathBuf>,
 }
 
 /// Enough of a file's metadata to tell that it was replaced or written.
@@ -301,6 +305,7 @@ impl Host {
             lexicon_error: String::new(),
             lexicon_info: String::new(),
             memory_error: String::new(),
+            save_notice: None,
             memory: None,
         };
         if let Some(path) = memory {
@@ -314,37 +319,24 @@ impl Host {
     fn load_memory(&mut self, path: PathBuf) -> Option<MemoryFile> {
         let seen = stamp(&path);
         let bad = match fs::read(&path) {
-            Ok(bytes) => match String::from_utf8(bytes) {
-                Ok(text) => {
-                    self.convert.import_memory(&text);
-                    let saved = self.convert.export_memory();
-                    let lines = |text: &str| text.lines().filter(|l| !l.trim().is_empty()).count();
-                    let (had, kept) = (lines(&text), lines(&saved));
-                    if kept == had {
-                        return Some(MemoryFile {
-                            path,
-                            saved: Some(saved),
-                            seen,
-                        });
-                    }
-                    format!("{} of its {had} lines could not be read", had - kept)
+            Ok(bytes) => match import_file(&mut *self.convert.inner, &bytes) {
+                None => {
+                    return Some(MemoryFile {
+                        path,
+                        saved: Some(self.convert.export_memory()),
+                        seen,
+                        unsynced: None,
+                    });
                 }
-                Err(_) => {
-                    self.convert.import_memory("");
-                    "it is not UTF-8 text".to_string()
-                }
+                Some(bad) => bad,
             },
             // No file, or no directory for it: nothing learned yet.
-            Err(e)
-                if matches!(
-                    e.kind(),
-                    io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
-                ) =>
-            {
+            Err(e) if is_missing(&e) => {
                 return Some(MemoryFile {
                     path,
                     saved: Some(String::new()),
                     seen,
+                    unsynced: None,
                 });
             }
             Err(e) => e.to_string(),
@@ -360,6 +352,7 @@ impl Host {
                     path,
                     saved: None,
                     seen: None,
+                    unsynced: None,
                 })
             }
             Err(e) => {
@@ -386,6 +379,20 @@ impl Host {
     /// Why the memory file could not be used as it was; empty when it could.
     pub fn memory_error(&self) -> &str {
         &self.memory_error
+    }
+
+    /// What the last save had to do besides writing, once: a file another process left
+    /// that this one could not fully read was moved aside first. `None` after it was taken.
+    pub fn take_save_notice(&mut self) -> Option<String> {
+        self.save_notice.take()
+    }
+
+    /// True when every save so far reached the disk: nothing was written since the last
+    /// [`Host::save_memory_and_sync`].
+    pub fn is_synced(&self) -> bool {
+        self.memory
+            .as_ref()
+            .is_none_or(|memory| memory.unsynced.is_none())
     }
 
     /// The engine, for a session to use.
@@ -415,34 +422,120 @@ impl Host {
             return Ok(false);
         };
         if !self.convert.changed && memory.saved.is_some() {
-            return Ok(false);
+            return memory.sync_if(sync).map(|()| false);
         }
         let mut text = self.convert.export_memory();
         if memory.saved.as_ref() == Some(&text) {
             self.convert.changed = false;
             self.convert.since_save.clear();
-            return Ok(false);
+            return memory.sync_if(sync).map(|()| false);
         }
         let now = stamp(&memory.path);
         if now.is_some() && now != memory.seen {
-            // Another process wrote the file. Take its memory, then this process's picks.
-            if let Ok(theirs) = fs::read_to_string(&memory.path) {
-                let learning = &mut self.convert;
-                learning.inner.import_memory(&theirs);
-                for (latin, picked, over) in &learning.since_save {
-                    learning.inner.learn(latin, picked, over.as_ref());
+            // Another process wrote the file. Take its memory, then this process's picks. A
+            // file it cannot fully read is kept aside first, as at load.
+            let learning = &mut self.convert;
+            let bad = match fs::read(&memory.path) {
+                Ok(bytes) => import_file(&mut *learning.inner, &bytes),
+                Err(e) if is_missing(&e) => None,
+                Err(e) => Some(e.to_string()),
+            };
+            for (latin, picked, over) in &learning.since_save {
+                learning.inner.learn(latin, picked, over.as_ref());
+            }
+            text = learning.inner.export_memory();
+            if let Some(bad) = bad {
+                let path = memory.path.display();
+                match keep_aside(&memory.path) {
+                    Ok(aside) => {
+                        self.save_notice = Some(format!(
+                            "{path}: another process left it and {bad}; moved it to {} \
+                             and kept what could be read",
+                            aside.display()
+                        ));
+                    }
+                    Err(e) => {
+                        return Err(io::Error::new(
+                            e.kind(),
+                            format!(
+                                "{path}: another process left it and {bad}, and it could not \
+                                 be moved aside ({e}); not written"
+                            ),
+                        ));
+                    }
                 }
-                text = learning.inner.export_memory();
             }
         }
         let target = write_atomically(&memory.path, text.as_bytes(), sync)
             .map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", memory.path.display())))?;
         memory.saved = Some(text);
         memory.seen = stamp(&target);
+        memory.unsynced = (!sync).then_some(target);
         self.convert.changed = false;
         self.convert.since_save.clear();
         Ok(true)
     }
+}
+
+impl MemoryFile {
+    /// With `sync`, waits until a file an earlier save wrote is on disk.
+    fn sync_if(&mut self, sync: bool) -> io::Result<()> {
+        if !sync {
+            return Ok(());
+        }
+        if let Some(file) = &self.unsynced {
+            sync_file(file)
+                .map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", file.display())))?;
+            self.unsynced = None;
+        }
+        Ok(())
+    }
+}
+
+/// True for an error that means the file is not there: nothing was learned yet.
+fn is_missing(e: &io::Error) -> bool {
+    matches!(
+        e.kind(),
+        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+    )
+}
+
+/// Imports a memory file's bytes into `engine`. Returns why the file cannot be kept as it
+/// is: it is not UTF-8 (its text lines are still imported), or the engine dropped lines.
+fn import_file(engine: &mut dyn Convert, bytes: &[u8]) -> Option<String> {
+    let text = String::from_utf8_lossy(bytes);
+    engine.import_memory(&text);
+    if std::str::from_utf8(bytes).is_err() {
+        return Some("it is not UTF-8 text".to_string());
+    }
+    let lines = |text: &str| text.lines().filter(|l| !l.trim().is_empty()).count();
+    let (had, kept) = (lines(&text), lines(&engine.export_memory()));
+    (kept != had).then(|| format!("{} of its {had} lines could not be read", had - kept))
+}
+
+/// Waits until `path` and its directory entry are on disk.
+fn sync_file(path: &Path) -> io::Result<()> {
+    fs::File::open(path)?.sync_all()?;
+    if let Some(dir) = path.parent() {
+        fs::File::open(dir)?.sync_all()?;
+    }
+    Ok(())
+}
+
+/// Where `path` leads when it is a symlink, followed to the end even if the last target
+/// does not exist; `path` itself when it is not a link.
+fn resolve_link(path: &Path) -> PathBuf {
+    let mut at = path.to_path_buf();
+    for _ in 0..40 {
+        let Ok(next) = fs::read_link(&at) else {
+            return at;
+        };
+        at = match at.parent() {
+            Some(dir) if next.is_relative() => dir.join(next),
+            _ => next,
+        };
+    }
+    at
 }
 
 /// Loads the lexicon, and says which file it was, how many words it holds and how long the
@@ -466,8 +559,10 @@ fn load_lexicon(
 }
 
 /// Moves a memory file that cannot be used to `<name>.unreadable-<n>` beside it, with the
-/// first `n` not taken, and returns where it went. Never replaces a file.
+/// first `n` not taken, and returns where it went. Never replaces a file. A symlink stays:
+/// the file it leads to is moved, beside that file.
 fn keep_aside(path: &Path) -> io::Result<PathBuf> {
+    let path = &resolve_link(path);
     let name = path
         .file_name()
         .ok_or_else(|| io::Error::other("the memory file has no name"))?;
@@ -492,11 +587,12 @@ fn keep_aside(path: &Path) -> io::Result<PathBuf> {
 
 /// Replaces the file at `path` with `bytes` so a reader sees either the old file or the new
 /// one whole, and returns the path of the file written. A symlink is followed, so the file
-/// it points at is replaced and the link stays; where the target's directory cannot be
-/// written, the link itself is replaced. With `sync`, waits until the data is on disk.
+/// it leads to is replaced (or made, when the link dangles) and the link stays; where the
+/// target's directory cannot be written, the link itself is replaced. With `sync`, waits
+/// until the data is on disk.
 fn write_atomically(path: &Path, bytes: &[u8], sync: bool) -> io::Result<PathBuf> {
-    let is_link = fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink());
-    if is_link && let Ok(target) = fs::canonicalize(path) {
+    let target = resolve_link(path);
+    if target != path {
         match replace_file(&target, bytes, sync) {
             Ok(()) => return Ok(target),
             Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {}
@@ -537,7 +633,11 @@ fn replace_file(path: &Path, bytes: &[u8], sync: bool) -> io::Result<()> {
         if sync {
             file.sync_all()?;
         }
-        fs::rename(&temp, path)
+        fs::rename(&temp, path)?;
+        if sync {
+            fs::File::open(dir)?.sync_all()?;
+        }
+        Ok(())
     })();
     if written.is_err() {
         let _ = fs::remove_file(&temp);

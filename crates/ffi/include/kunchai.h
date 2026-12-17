@@ -90,8 +90,9 @@ KunchaiStr kunchai_engine_memory_error(const KunchaiEngine *engine);
  * last saved; otherwise returns at once. Atomic (temporary file beside it,
  * then rename) without waiting for the disk; a symlink is followed and the
  * file keeps its permissions. Picks another process saved meanwhile are kept.
- * Returns false on failure; kunchai_engine_save_error then says why, naming
- * the file. */
+ * Returns false on failure, and also when the save worked but first had to
+ * move aside a file another process left that could not be fully read;
+ * kunchai_engine_save_error then says why, naming the file. */
 bool kunchai_engine_save_memory(KunchaiEngine *engine);
 
 /* Why the last kunchai_engine_save_memory failed, the first time that failure
