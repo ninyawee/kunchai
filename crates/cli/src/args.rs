@@ -7,6 +7,9 @@ usage:
   kunchai decode <latin>...   print the candidates for each word, then the converted line
   kunchai repl                read lines, print the conversion of each
   kunchai eval <gold.tsv>     run the evaluation set and report how often it is right
+  kunchai explain <latin> [<thai>]
+                              take the best reading's cost apart word by word, and the
+                              cost of <thai> beside it; pieces split on spaces as in decode
 
 options:
   --lexicon <path>   the lexicon to load. Without it: $KUNCHAI_LEXICON, then
@@ -14,6 +17,10 @@ options:
                      of $XDG_DATA_DIRS, then data/lexicon.bin under the current directory
   --toy              use the built-in dozen-word test engine, with no lexicon
   --gate             with eval: exit 1 and print a CAUSE: line if the gates are not met
+  --half tune|held   with eval: only the tuning half (even line numbers) or the held-out
+                     half (odd line numbers) of the set. Tune against `tune` only.
+  --weight name=value
+                     run with one field of the decoder's Weights changed; may repeat
   -h, --help         print this";
 
 /// What to do.
@@ -27,8 +34,42 @@ pub enum Command {
     Eval {
         gold: PathBuf,
         gate: bool,
+        half: Option<Half>,
+    },
+    /// Take a reading's cost apart, and an expected text's beside it.
+    Explain {
+        latin: String,
+        thai: Option<String>,
     },
     Help,
+}
+
+/// One of the two fixed halves of the evaluation set, split by line number so that the split
+/// never depends on the decoder. Weights and table costs are tuned against `Tune`; `Held`
+/// only reports.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Half {
+    /// Cases on even line numbers (the header is line 1).
+    Tune,
+    /// Cases on odd line numbers.
+    Held,
+}
+
+impl Half {
+    /// Whether the case on `line` belongs to this half.
+    pub fn holds(self, line: usize) -> bool {
+        match self {
+            Half::Tune => line.is_multiple_of(2),
+            Half::Held => !line.is_multiple_of(2),
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Half::Tune => "tuning half",
+            Half::Held => "held-out half",
+        }
+    }
 }
 
 /// Which engine to do it with.
@@ -43,10 +84,12 @@ pub enum EngineChoice {
 }
 
 /// A parsed command line.
-#[derive(Clone, PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq, Debug)]
 pub struct Invocation {
     pub command: Command,
     pub engine: EngineChoice,
+    /// Fields of the decoder's `Weights` to change, by name, in the order given.
+    pub weights: Vec<(String, f32)>,
 }
 
 /// Reads the arguments after the program name. Options may come before or after the command;
@@ -57,6 +100,8 @@ pub fn parse(args: &[String]) -> Result<Invocation, String> {
     let mut toy = false;
     let mut gate = false;
     let mut help = false;
+    let mut half: Option<Half> = None;
+    let mut weights: Vec<(String, f32)> = Vec::new();
 
     let mut rest = args.iter().map(String::as_str);
     while let Some(arg) = rest.next() {
@@ -68,6 +113,21 @@ pub fn parse(args: &[String]) -> Result<Invocation, String> {
             "--lexicon" => {
                 let path = rest.next().ok_or("`--lexicon` needs a path")?;
                 set_path_once(&mut lexicon, path)?;
+            }
+            "--half" => {
+                let which = rest.next().ok_or("`--half` needs `tune` or `held`")?;
+                let which = match which {
+                    "tune" => Half::Tune,
+                    "held" => Half::Held,
+                    other => return Err(format!("`--half` is `tune` or `held`, not `{other}`")),
+                };
+                if half.replace(which).is_some() {
+                    return Err("`--half` given twice".into());
+                }
+            }
+            "--weight" => {
+                let setting = rest.next().ok_or("`--weight` needs name=value")?;
+                weights.push(weight(setting)?);
             }
             _ => match arg.strip_prefix("--lexicon=") {
                 Some(path) => set_path_once(&mut lexicon, path)?,
@@ -103,7 +163,22 @@ pub fn parse(args: &[String]) -> Result<Invocation, String> {
         Some((&"eval", [gold])) => Command::Eval {
             gold: PathBuf::from(gold),
             gate,
+            half,
         },
+        Some((&"explain", [latin])) => Command::Explain {
+            latin: latin.to_string(),
+            thai: None,
+        },
+        Some((&"explain", [latin, thai])) => Command::Explain {
+            latin: latin.to_string(),
+            thai: Some(thai.to_string()),
+        },
+        Some((&"explain", other)) => {
+            return Err(format!(
+                "`explain` takes the Latin and optionally the expected Thai, found {} arguments",
+                other.len()
+            ));
+        }
         Some((&"eval", files)) => {
             return Err(format!(
                 "`eval` takes one evaluation set file, found {}",
@@ -115,8 +190,29 @@ pub fn parse(args: &[String]) -> Result<Invocation, String> {
     if gate && !matches!(command, Command::Eval { .. } | Command::Help) {
         return Err("`--gate` only goes with `eval`".into());
     }
+    if half.is_some() && !matches!(command, Command::Eval { .. } | Command::Help) {
+        return Err("`--half` only goes with `eval`".into());
+    }
 
-    Ok(Invocation { command, engine })
+    Ok(Invocation {
+        command,
+        engine,
+        weights,
+    })
+}
+
+/// Reads `name=value` for `--weight`.
+fn weight(setting: &str) -> Result<(String, f32), String> {
+    let (name, value) = setting
+        .split_once('=')
+        .ok_or_else(|| format!("`--weight` needs name=value, found `{setting}`"))?;
+    let value: f32 = value
+        .parse()
+        .map_err(|_| format!("`--weight {name}` needs a number, found `{value}`"))?;
+    if !value.is_finite() {
+        return Err(format!("`--weight {name}` needs a finite number"));
+    }
+    Ok((name.to_string(), value))
 }
 
 fn set_once(flag: &mut bool, name: &str) -> Result<(), String> {
@@ -180,9 +276,11 @@ mod tests {
                 Invocation {
                     command: Command::Eval {
                         gold: "gold.tsv".into(),
-                        gate: true
+                        gate: true,
+                        half: None,
                     },
                     engine: EngineChoice::Lexicon("a.bin".into()),
+                    weights: Vec::new(),
                 }
             );
         }
@@ -197,7 +295,39 @@ mod tests {
             command(&["eval", "gold.tsv"]),
             Command::Eval {
                 gold: "gold.tsv".into(),
-                gate: false
+                gate: false,
+                half: None,
+            }
+        );
+    }
+
+    #[test]
+    fn eval_takes_a_half_and_any_command_takes_weights() {
+        let invocation = parsed(&[
+            "eval",
+            "g.tsv",
+            "--half",
+            "held",
+            "--weight",
+            "end_weight=0.5",
+        ])
+        .unwrap();
+        assert_eq!(
+            invocation.command,
+            Command::Eval {
+                gold: "g.tsv".into(),
+                gate: false,
+                half: Some(Half::Held),
+            }
+        );
+        assert_eq!(invocation.weights, [("end_weight".to_string(), 0.5)]);
+        assert!(Half::Tune.holds(2) && !Half::Tune.holds(3));
+        assert!(Half::Held.holds(3) && !Half::Held.holds(2));
+        assert_eq!(
+            command(&["explain", "kon", "คน"]),
+            Command::Explain {
+                latin: "kon".into(),
+                thai: Some("คน".into()),
             }
         );
     }
@@ -244,6 +374,14 @@ mod tests {
                 "given twice",
             ),
             (&["repl", "--toy", "--lexicon", "a"][..], "cannot be used"),
+            (&["eval", "g", "--half", "all"][..], "`tune` or `held`"),
+            (
+                &["decode", "kon", "--half", "tune"][..],
+                "only goes with `eval`",
+            ),
+            (&["repl", "--weight", "x"][..], "name=value"),
+            (&["repl", "--weight", "x=y"][..], "needs a number"),
+            (&["explain"][..], "found 0"),
         ] {
             let error = parsed(args).unwrap_err();
             assert!(error.contains(wanted), "{args:?}: {error}");
