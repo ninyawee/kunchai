@@ -219,8 +219,9 @@ fn run(
                 let taught =
                     (fresh.full.first()).is_none_or(|first| first.words.first() != Some(word));
                 let own = engine.convert(&piece[word.latin.clone()], &left);
-                let alone =
-                    (own.full.iter()).find(|row| row.words.len() == 1 || row.text == word.text);
+                // With no word before, the first row; after one, the first one-word row.
+                let alone = (own.full.iter())
+                    .find(|row| prev.is_none() || row.words.len() == 1 || row.text == word.text);
                 if taught && alone.is_none_or(|first| first.text != word.text) {
                     outcome.start_not_own.push(format!("{piece} {text}"));
                 }
@@ -381,7 +382,9 @@ fn a_first_page_row_picked_twice_is_first_where_it_was_taught_and_moves_little_e
 const INSIDE_AFTER_START: usize = 17;
 const INSIDE_ALL: usize = 391;
 
-/// The same after a word, for the report: `--ignored --nocapture`.
+/// The same after ไป, for the report: `--ignored --nocapture`. Words picked from the start
+/// of the buffer that begin no reading of it have no lift and so are not first for their
+/// letters after a word; nor is a word whose buffer it led with less lift than that.
 #[test]
 #[ignore = "a measurement: run by hand"]
 fn the_same_after_a_word() {
