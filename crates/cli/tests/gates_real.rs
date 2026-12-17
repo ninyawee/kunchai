@@ -260,35 +260,34 @@ fn accepting_the_first_row_never_pushes_the_right_answer_off_the_page() {
     }
 }
 
+/// The rest of `latin` after the prefix row for `word`, which must be offered.
+fn rest_after_prefix<'l>(conversion: &Conversion, latin: &'l str, word: &str) -> &'l str {
+    let row = conversion
+        .prefix
+        .iter()
+        .find(|row| row.text == word)
+        .unwrap_or_else(|| panic!("CAUSE: `{latin}` does not offer {word} alone"));
+    &latin[row.latin_len..]
+}
+
 #[test]
 fn a_first_word_picked_alone_leaves_the_next_word_its_first_letter() {
     let bytes = std::fs::read(lexicon_path()).expect("the lexicon is readable");
     let engine = Engine::new(&bytes).expect("the lexicon loads");
-    // Buffer, first word, the rest after picking it, and what the rest should offer.
+    // Buffer, first word, the rest after picking it, and what the rest should offer. The
+    // first reading of the whole buffer does not begin with the word at the longer length.
     let cases = [
         ("maharaomai", "มา", "haraomai", "หาเราไม่"),
         ("korong", "ขอ", "rong", "ร้อง"),
         ("teehong", "ที่", "hong", "ห้อง"),
         ("haroi", "ห้า", "roi", "ร้อย"),
-        // Before this was fixed, these took the h or r.
-        ("deehok", "ดี", "hok", "หก"),
+        // Before the h/r rule, this took the h.
         ("doohok", "ดู", "hok", "หก"),
-        ("chahok", "ช้า", "hok", "หก"),
-        ("maroi", "มา", "roi", "ร้อย"),
-        ("korao", "ก็", "rao", "เรา"),
-        ("moruay", "หมอ", "ruay", "รวย"),
-        ("plarok", "ปลา", "rok", "โรค"),
-        ("pasarok", "ภาษา", "rok", "โรค"),
     ];
     for (latin, word, rest, meant) in cases {
         let conversion = engine.convert(latin, &LeftContext::default());
-        let row = conversion
-            .prefix
-            .iter()
-            .find(|row| row.text == word)
-            .unwrap_or_else(|| panic!("CAUSE: `{latin}` does not offer {word} alone"));
         assert_eq!(
-            &latin[row.latin_len..],
+            rest_after_prefix(&conversion, latin, word),
             rest,
             "CAUSE: {word} took the wrong letters of `{latin}`"
         );
@@ -302,4 +301,68 @@ fn a_first_word_picked_alone_leaves_the_next_word_its_first_letter() {
             "CAUSE: after {word}, `{rest}` does not offer {meant} in its first three"
         );
     }
+}
+
+#[test]
+fn the_first_word_of_the_first_reading_leads_the_prefix_rows_at_its_own_letters() {
+    let bytes = std::fs::read(lexicon_path()).expect("the lexicon is readable");
+    let engine = Engine::new(&bytes).expect("the lexicon loads");
+    // A word typed with its own final r or h before a word that starts with a vowel: the
+    // h/r rule must not cut it.
+    for (latin, word, rest) in [
+        ("gorarai", "ก็", "arai"),
+        ("korik", "ก็", "ik"),
+        ("laewkorao", "แล้วก็", "ao"),
+        ("prayuthok", "ประยุทธ์", "ok"),
+    ] {
+        let conversion = engine.convert(latin, &LeftContext::default());
+        assert_eq!(conversion.full[0].words[0].text, word, "CAUSE: `{latin}`");
+        assert_eq!(
+            rest_after_prefix(&conversion, latin, word),
+            rest,
+            "CAUSE: {word} took the wrong letters of `{latin}`"
+        );
+    }
+    // Every gold piece, and every two gold words typed together across an h or r: when the
+    // first reading has more than one word, its first word is the first prefix row, at the
+    // same letters.
+    let pieces = gold_pieces();
+    let words: Vec<&String> = pieces.iter().filter(|piece| piece.len() <= 12).collect();
+    let edge = |a: &str, b: &str| {
+        let (last, first) = (a.as_bytes()[a.len() - 1], b.as_bytes()[0]);
+        let vowel = |letter: u8| b"aeiou".contains(&letter);
+        (b"hr".contains(&last) && vowel(first)) || (vowel(last) && b"hr".contains(&first))
+    };
+    let mut buffers: Vec<String> = pieces.clone();
+    for a in &words {
+        for b in &words {
+            if edge(a, b) {
+                buffers.push(format!("{a}{b}"));
+            }
+        }
+    }
+    let mut wrong = Vec::new();
+    for latin in &buffers {
+        let conversion = engine.convert(latin, &LeftContext::default());
+        let Some(best) = conversion.full.first().filter(|best| best.words.len() > 1) else {
+            continue;
+        };
+        let lead = &best.words[0];
+        if conversion.full.iter().any(|row| row.text == lead.text) {
+            continue;
+        }
+        let ok = conversion
+            .prefix
+            .first()
+            .is_some_and(|row| row.text == lead.text && row.words[0] == *lead);
+        if !ok {
+            wrong.push(latin.clone());
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "CAUSE: {} buffers do not lead with the first reading's first word, such as {:?}",
+        wrong.len(),
+        &wrong[..wrong.len().min(10)]
+    );
 }

@@ -27,7 +27,9 @@ pub const FULL_LIMIT: usize = 5;
 /// Letters that a word's spelling can end in but that can also start the next word: a
 /// silent `h` (`mah` for มา) and the `r` of `ar`, `or`, `er`, `ur` (`kor` for ขอ). A word
 /// offered as the first of the buffer at two lengths that differ by one of these, both
-/// leaving a readable rest, is offered at the shorter, so the letter goes to the next word.
+/// leaving a readable rest, is offered at the shorter, so the letter goes to the next word;
+/// unless the first reading of the whole buffer begins with the word at the longer length
+/// (`gorarai`, ก็ อะไร), whose first word must leave what that reading leaves.
 const STARTS_THE_NEXT_WORD: &[u8] = b"hr";
 
 /// The most one-word readings of the buffer's start a conversion offers.
@@ -303,7 +305,8 @@ impl Decoder<'_> {
         // Each word the buffer can start with is ranked by the best reading of the whole
         // buffer that begins with it, at the length it is read at; words that no reading of
         // the whole buffer begins with come after, by their own cost. A word offered at two
-        // lengths is offered once, at its better place.
+        // lengths is offered once, at its better place, except that `STARTS_THE_NEXT_WORD`
+        // may move it to the shorter.
         let rests = self.rest_costs(&lattice, buffer.len());
         let mut firsts: Vec<(bool, f32, usize, &Edge)> = lattice
             .starting_at(0)
@@ -331,8 +334,12 @@ impl Decoder<'_> {
             .filter(|first| first.0)
             .map(|first| *first.3)
             .collect();
+        // The first word of the first full row keeps its length: the row that commits it
+        // alone must leave what that reading leaves.
+        let leads = conversion.full.first().and_then(|best| best.words.first());
         firsts.retain(|first| {
             !first.0
+                || leads.is_some_and(|lead| *lead == self.candidate_word(&buffer, first.3))
                 || !readable
                     .iter()
                     .any(|shorter| longer_by_an_onset(first.3, shorter))
