@@ -54,13 +54,6 @@ fn no_cargo_config_or_second_toolchain_file() {
 }
 
 #[test]
-fn the_ffi_crate_exports_no_macro() {
-    for (file, source) in guard::crate_sources(guard::UNSAFE_CRATE) {
-        pass(guard::check_no_exported_macro(&file, &source));
-    }
-}
-
-#[test]
 fn the_core_depends_on_nothing() {
     pass(guard::check_core_manifest(&read(&format!(
         "{}/Cargo.toml",
@@ -83,18 +76,17 @@ fn the_core_does_no_io() {
         files.iter().any(|(file, _)| file.ends_with("src/lib.rs")),
         "CAUSE: no source found in crates/core/src."
     );
-    for (file, source) in files {
-        pass(guard::check_core_source(&file, &source));
-    }
 }
 
+/// Every crate's source: nothing compiled in, no exported macro, and the core's rules for the
+/// core.
 #[test]
-fn no_crate_compiles_a_file_in() {
+fn no_crate_compiles_a_file_in_or_exports_a_macro() {
     let mut read_any = false;
     for dir in crate_dirs() {
         for (file, source) in guard::crate_sources(&dir) {
             read_any = true;
-            pass(guard::check_no_file_compiled_in(&file, &source));
+            pass(guard::check_crate_source(&dir, &file, &source));
         }
     }
     assert!(read_any, "CAUSE: no crate source was found.");

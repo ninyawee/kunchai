@@ -8,9 +8,10 @@
 //! 1. The compiler. `crates/core` is `#![no_std]` and CI builds it for `x86_64-unknown-none`,
 //!    a target that has no standard library at all, so no trick of spelling brings `std` back
 //!    into the core's library. `unsafe_code = "forbid"` is the compiler's too.
-//! 2. Allow-lists that fail closed: what the core directory holds, which actions, containers
-//!    and commands a workflow may use, which manifest keys may hold a path, which crates the
-//!    workspace has. Anything not on a list is refused, however it is spelled.
+//! 2. Allow-lists that fail closed: what the core directory holds, which actions, containers,
+//!    commands and options a workflow may use, which manifest keys may hold a path, which
+//!    crates the workspace has. Anything not on a list is refused, however it is spelled, and
+//!    the refusal names the list (ops owns them).
 //! 3. Text rules, only where neither of the above reaches, and then on the words that follow
 //!    a tool's name rather than on the whole line.
 //!
@@ -141,14 +142,98 @@ fn toml_entries(
         } else {
             format!("{table}.{key}")
         };
+        if let Err(why) = push_value(&mut entries, number + 1, key, value) {
+            return refuse(number, code, why);
+        }
+    }
+    Ok(entries)
+}
+
+/// Records `key = value`. An inline table is recorded as the table it is: a header for `key`
+/// and one entry per key inside it, so `lib = { proc-macro = true }` is `lib.proc-macro` to
+/// every rule, as it is to cargo.
+fn push_value(
+    entries: &mut Vec<TomlEntry>,
+    line: usize,
+    key: String,
+    value: &str,
+) -> Result<(), &'static str> {
+    if value.starts_with('[') && value.contains('{') {
+        return Err("has a table inside an array");
+    }
+    let Some(inner) = value.strip_prefix('{') else {
         entries.push(TomlEntry {
-            line: number + 1,
+            line,
             key,
             value: value.to_string(),
             header: false,
         });
+        return Ok(());
+    };
+    let inner = inner
+        .strip_suffix('}')
+        .ok_or("has an inline table that does not end the value")?;
+    entries.push(TomlEntry {
+        line,
+        key: key.clone(),
+        value: String::new(),
+        header: true,
+    });
+    for part in split_top_level(inner)? {
+        let part = part.trim();
+        if part.is_empty() {
+            continue;
+        }
+        let (inner_key, inner_value) = part
+            .split_once('=')
+            .ok_or("has an inline table with a part that is not `key = value`")?;
+        let inner_key: String = inner_key.chars().filter(|c| !c.is_whitespace()).collect();
+        let bare = !inner_key.is_empty()
+            && inner_key
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'));
+        if !bare {
+            return Err("quotes a key inside an inline table");
+        }
+        push_value(
+            entries,
+            line,
+            format!("{key}.{inner_key}"),
+            inner_value.trim(),
+        )?;
     }
-    Ok(entries)
+    Ok(())
+}
+
+/// The parts of an inline table's inside, split at the commas that are not inside a string,
+/// an array or a nested table.
+fn split_top_level(inner: &str) -> Result<Vec<&str>, &'static str> {
+    let mut parts = Vec::new();
+    let mut quote = None;
+    let mut depth = 0i32;
+    let mut start = 0;
+    for (at, c) in inner.char_indices() {
+        match (quote, c) {
+            (Some(q), _) if c == q => quote = None,
+            (Some(_), _) => {}
+            (None, '"' | '\'') => quote = Some(c),
+            (None, '[' | '{') => depth += 1,
+            (None, ']' | '}') => depth -= 1,
+            (None, ',') if depth == 0 => {
+                parts.push(&inner[start..at]);
+                start = at + 1;
+            }
+            _ => {}
+        }
+        if depth < 0 {
+            return Err("closes a table or array it did not open");
+        }
+    }
+    if quote.is_some() || depth != 0 {
+        return Err("has an inline table the guard cannot read");
+    }
+    parts.push(&inner[start..]);
+    Ok(parts)
 }
 
 fn unquoted(value: &str) -> &str {
@@ -170,28 +255,6 @@ fn squeezed(value: &str) -> String {
         .chars()
         .filter(|c| !c.is_whitespace() && !matches!(c, '"' | '\''))
         .collect()
-}
-
-/// Every `path = "..."` inside an inline table value.
-fn inline_paths(value: &str) -> Vec<String> {
-    let mut found = Vec::new();
-    for (at, _) in value.match_indices("path") {
-        let before = value[..at].chars().next_back();
-        if !before.is_some_and(|c| c == '{' || c == ',' || c.is_whitespace()) {
-            continue;
-        }
-        let Some(rest) = value[at + 4..].trim_start().strip_prefix('=') else {
-            continue;
-        };
-        let rest = rest.trim_start();
-        let Some(quote) = rest.chars().next().filter(|c| matches!(c, '"' | '\'')) else {
-            continue;
-        };
-        if let Some(end) = rest[1..].find(quote) {
-            found.push(rest[1..1 + end].to_string());
-        }
-    }
-    found
 }
 
 /// `dir` joined with a relative `path`, `.` and `..` resolved; `None` if it leaves the root.
@@ -254,20 +317,14 @@ fn check_paths(
     crates: &[String],
 ) -> Result<(), String> {
     for entry in entries.iter().filter(|entry| !entry.header) {
-        let mut found = Vec::new();
-        if let Some(context) = entry.key.strip_suffix(".path") {
-            found.push((context.to_string(), unquoted(&entry.value).to_string()));
-        }
-        for path in inline_paths(&entry.value) {
-            found.push((entry.key.clone(), path));
-        }
-        for (context, path) in found {
-            if let Some(offence) = path_offence(dir, &context, &path, crates) {
-                return Err(format!(
-                    "CAUSE: {file}:{} {offence} (REPO.md, Rules).",
-                    entry.line
-                ));
-            }
+        let Some(context) = entry.key.strip_suffix(".path") else {
+            continue;
+        };
+        if let Some(offence) = path_offence(dir, context, unquoted(&entry.value), crates) {
+            return Err(format!(
+                "CAUSE: {file}:{} {offence} (REPO.md, Rules).",
+                entry.line
+            ));
         }
     }
     Ok(())
@@ -301,6 +358,8 @@ pub fn check_root_manifest(root_manifest: &str, crates: &[String]) -> Result<(),
                 | "workspace.lints.clippy"
                 | "workspace.dependencies"
         ) || key.starts_with("workspace.dependencies.")
+            || key.starts_with("workspace.lints.rust.")
+            || key.starts_with("workspace.lints.clippy.")
             || key.starts_with("profile.");
         if !known {
             return refuse(
@@ -338,10 +397,10 @@ pub fn check_root_manifest(root_manifest: &str, crates: &[String]) -> Result<(),
                     ),
                 );
             }
-            "workspace.lints.rust.unsafe_code" => {
-                let value = squeezed(&entry.value);
-                forbids =
-                    value == "forbid" || (value.starts_with('{') && value.contains("level=forbid"));
+            // `unsafe_code = "forbid"`, or `{ level = "forbid", ... }`, which the reader
+            // records as `unsafe_code.level`.
+            "workspace.lints.rust.unsafe_code" | "workspace.lints.rust.unsafe_code.level" => {
+                forbids = squeezed(&entry.value) == "forbid";
             }
             _ => {}
         }
@@ -367,9 +426,9 @@ pub fn check_root_manifest(root_manifest: &str, crates: &[String]) -> Result<(),
                 "CAUSE: the workspace member `{member}` is a pattern the guard cannot read; use `dir/*` or a plain path (REPO.md, Rules)."
             ));
         }
-        if !member.ends_with("/*") && !crates.iter().any(|dir| dir == member) {
+        if !crates.iter().any(|dir| matches(member, dir)) {
             return Err(format!(
-                "CAUSE: the workspace member `{member}` is not a crate the guard found in the tree (it skips target/ and fcitx5/build/), so no rule reaches it (REPO.md, Rules)."
+                "CAUSE: the workspace member `{member}` is not, or holds no, crate the guard found in the tree (it skips {SKIPPED:?} and directories named {SKIPPED_NAMES:?} outside a crate), so no rule reaches it (REPO.md, Rules)."
             ));
         }
     }
@@ -389,7 +448,7 @@ pub fn check_root_manifest(root_manifest: &str, crates: &[String]) -> Result<(),
 /// directory relative to the root; `crates` every crate directory in the tree.
 pub fn check_crate_manifest(member: &str, manifest: &str, crates: &[String]) -> Result<(), String> {
     let file = format!("{member}/Cargo.toml");
-    let entries = toml_entries(&file, manifest, &|_| false)?;
+    let entries = toml_entries(&file, manifest, &is_platform_dependency_table)?;
     let refuse =
         |line: usize, why: &str| Err(format!("CAUSE: {file}:{line} {why} (REPO.md, Rules)."));
     let mut inherits = false;
@@ -423,7 +482,6 @@ pub fn check_crate_manifest(member: &str, manifest: &str, crates: &[String]) -> 
         }
         match key {
             "lints.workspace" => inherits = squeezed(&entry.value) == "true",
-            "lints" => inherits = squeezed(&entry.value) == "{workspace=true}",
             _ if key.starts_with("lints.") => own_lints = true,
             _ => {}
         }
@@ -440,6 +498,32 @@ pub fn check_crate_manifest(member: &str, manifest: &str, crates: &[String]) -> 
         ));
     }
     Ok(())
+}
+
+/// True for a platform dependency table, the one place a crate manifest needs a quoted part:
+/// `target.'cfg(unix)'.dependencies` (also `dev-` and `build-`, and with a crate name after).
+fn is_platform_dependency_table(table: &str) -> bool {
+    let Some(rest) = table.strip_prefix("target.") else {
+        return false;
+    };
+    let Some(quote) = rest.chars().next().filter(|c| matches!(c, '"' | '\'')) else {
+        return false;
+    };
+    let Some(end) = rest[1..].find(quote) else {
+        return false;
+    };
+    let after = &rest[1 + end + 1..];
+    let Some(after) = after.strip_prefix('.') else {
+        return false;
+    };
+    let mut parts = after.split('.');
+    let kind = parts.next().unwrap_or("");
+    !after.contains(['"', '\''])
+        && matches!(
+            kind,
+            "dependencies" | "dev-dependencies" | "build-dependencies"
+        )
+        && parts.count() <= 1
 }
 
 /// Rule: no crate has a build script. `files` are the names directly in the crate directory.
@@ -478,8 +562,8 @@ pub fn check_tree(paths: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-/// Rule: `crates/ffi` exports no macro, since a macro from another crate can wrap `unsafe`
-/// for its caller where the lint does not see it.
+/// Rule: no crate exports a macro, since a macro from another crate can wrap `unsafe` for its
+/// caller, and `unsafe_code = "forbid"` is not reported inside another crate's macro.
 pub fn check_no_exported_macro(file: &str, source: &str) -> Result<(), String> {
     let code = readable(file, source)?;
     if let Some((line, _)) = tokens(&code)
@@ -487,8 +571,19 @@ pub fn check_no_exported_macro(file: &str, source: &str) -> Result<(), String> {
         .find(|(_, word)| word == "macro_export")
     {
         return Err(format!(
-            "CAUSE: {file}:{line} exports a macro. A macro from {UNSAFE_CRATE} can wrap `unsafe` for another crate, where `unsafe_code = \"forbid\"` does not see it (REPO.md, Rules)."
+            "CAUSE: {file}:{line} exports a macro. A macro from one crate can wrap `unsafe` for another, where `unsafe_code = \"forbid\"` does not see it, so no crate exports one (REPO.md, Rules)."
         ));
+    }
+    Ok(())
+}
+
+/// Every rule over one `.rs` file a crate compiles: nothing compiled in, no exported macro,
+/// and for the core, nothing that leaves the core. `member` is the crate's directory.
+pub fn check_crate_source(member: &str, file: &str, source: &str) -> Result<(), String> {
+    check_no_file_compiled_in(file, source)?;
+    check_no_exported_macro(file, source)?;
+    if member == CORE_CRATE {
+        check_core_source(file, source)?;
     }
     Ok(())
 }
@@ -1002,20 +1097,30 @@ pub fn check_toolchain_file(toolchain: &str) -> Result<(), String> {
         .ok_or("CAUSE: rust-toolchain.toml has no `channel` under `[toolchain]`.".to_string())
 }
 
-/// The actions a workflow may use, exactly. A job-level `uses:` may also call a workflow in
-/// `.github/workflows/`, which the guard reads the same way.
+/// The actions a workflow may use, exactly, in lower case. A job-level `uses:` may also call
+/// a workflow in `.github/workflows/`, which the guard reads the same way. ops owns the list.
 pub const ALLOWED_ACTIONS: &[&str] = &[
     "actions/checkout@v4",
+    "actions/checkout@v5",
+    "actions/upload-artifact@v4",
     "dtolnay/rust-toolchain@master",
     "swatinem/rust-cache@v2",
+];
+
+/// The actions on that list that build no Rust, so a job of only these needs no toolchain.
+const NO_RUST_ACTIONS: &[&str] = &[
+    "actions/checkout@v4",
+    "actions/checkout@v5",
+    "actions/upload-artifact@v4",
 ];
 
 /// The container images a job may run in, exactly.
 pub const ALLOWED_CONTAINERS: &[&str] = &["archlinux:base-devel"];
 
 /// The commands a `run:` may start with. A script from the repo (`./ci/test.sh`, `bash x`)
-/// is refused, so everything a workflow runs is on a line the guard reads. The exception is
-/// cmake, which runs fcitx5/CMakeLists.txt; the CMake files go through the same line rule.
+/// is refused, and so is a command that writes or moves files (`cp`, `mv`, `tee`), so
+/// everything a workflow runs is on a line the guard reads. The exception is cmake, which runs
+/// fcitx5/CMakeLists.txt; the CMake files go through the same line rule. ops owns the list.
 pub const ALLOWED_COMMANDS: &[&str] = &[
     "cargo",
     "rustup",
@@ -1027,6 +1132,9 @@ pub const ALLOWED_COMMANDS: &[&str] = &[
     "true",
     "false",
     "test",
+    "[",
+    "set",
+    "cd",
     "for",
     "done",
     "fi",
@@ -1049,7 +1157,9 @@ pub const ALLOWED_COMMANDS: &[&str] = &[
 const RUST_COMMANDS: &[&str] = &["cargo", "rustup", "cmake", "ctest"];
 
 /// Words before the command itself.
-const COMMAND_PREFIXES: &[&str] = &["sudo", "do", "then", "else", "elif", "if", "!", "time"];
+const COMMAND_PREFIXES: &[&str] = &[
+    "sudo", "do", "then", "else", "elif", "if", "while", "until", "!", "time", "{", "}",
+];
 
 const TOP_KEYS: &[&str] = &[
     "name",
@@ -1202,26 +1312,40 @@ fn is_compiler_package(package: &str) -> bool {
     name != "rustup" && (name.starts_with("rust") || name.starts_with("cargo"))
 }
 
-/// What is wrong with one line of a workflow or build file, if anything. The line is read
-/// without regard to case, quotes or backslashes, so `"RUSTUP_TOOL""CHAIN"` is one word.
+/// What is wrong with one line of a workflow or build file, if anything, as the middle of a
+/// CAUSE line. The line is read without regard to case, quotes or backslashes, so
+/// `"RUSTUP_TOOL""CHAIN"` is one word. A line that is only a comment is not read.
 fn line_offence(line: &str, channel: &str) -> Option<String> {
+    if line.trim_start().starts_with('#') {
+        return None;
+    }
+    let pinned = format!(
+        ", but rust-toolchain.toml pins {channel} and everything CI runs must use exactly that"
+    );
     let clean: String = line
         .to_lowercase()
         .chars()
         .filter(|c| !matches!(c, '"' | '\'' | '`' | '\\'))
         .collect();
     if let Some(value) = toolchain_values(&clean).into_iter().find(|v| v != channel) {
-        return Some(format!("installs Rust `{value}`"));
+        return Some(format!("installs Rust `{value}`{pinned}"));
     }
     if let Some(found) = LINE_REFUSED.iter().find(|text| clean.contains(**text)) {
-        return Some(format!("has `{found}`"));
+        return Some(format!(
+            "has `{found}`, which can pick a toolchain, set the compiler's flags or cargo's config, or change the environment of later steps (LINE_REFUSED in ci/guard/src/lib.rs)"
+        ));
     }
     for name in assigned_names(&clean) {
         let name = name.to_uppercase();
         let rusty = (name.starts_with("RUST") && name.len() > 4) || name.starts_with("CARGO_");
         if rusty && !ALLOWED_ENV.contains(&name.as_str()) {
             return Some(format!(
-                "sets `{name}`, which can change the compiler or how cargo runs"
+                "sets `{name}`, which can change the compiler or how cargo runs. To allow a variable that does not, add it to ALLOWED_ENV in ci/guard/src/lib.rs (owner: ops)"
+            ));
+        }
+        if name.starts_with("GIT_") {
+            return Some(format!(
+                "sets `{name}`; git reads its config and the programs it runs from `GIT_*` variables"
             ));
         }
     }
@@ -1241,11 +1365,18 @@ fn line_offence(line: &str, channel: &str) -> Option<String> {
         let base = value.rsplit('/').next().unwrap_or(value);
         if RUST_TOOLS.contains(&base) {
             if value.contains('/') {
-                return Some(format!("runs `{value}`, a Rust tool named by its path"));
+                return Some(format!(
+                    "runs `{value}`, a Rust tool named by its path{pinned}"
+                ));
             }
             if let Some(next) = words.get(at + 1).filter(|next| next.starts_with('+')) {
                 return Some(format!(
-                    "has `{base} {next}`, a toolchain picked on the command line"
+                    "has `{base} {next}`, a toolchain picked on the command line{pinned}"
+                ));
+            }
+            if let Some(next) = words.get(at + 1).filter(|next| next.contains('$')) {
+                return Some(format!(
+                    "has `{base} {next}`, a word the shell fills in after a Rust tool, which can pick a toolchain (`+nightly`){pinned}"
                 ));
             }
         }
@@ -1269,12 +1400,26 @@ fn line_offence(line: &str, channel: &str) -> Option<String> {
                     .all(|(k, w)| args.get(k).is_some_and(|a| a.eq_ignore_ascii_case(w)))
             }) else {
                 return Some(format!(
-                    "has `rustup {}`, which can pick or change a toolchain",
+                    "has `rustup {}`, which can pick or change a toolchain{pinned}",
                     args.join(" ")
                 ));
             };
-            if *sub == ["toolchain", "install"] && args[2..].iter().any(|a| !a.starts_with('-')) {
-                return Some("has `rustup toolchain install <name>`".to_string());
+            if *sub == ["toolchain", "install"] {
+                // Options that take a value: the value is not a toolchain name.
+                let mut names = Vec::new();
+                let mut options = args[2..].iter();
+                while let Some(arg) = options.next() {
+                    if matches!(*arg, "--profile" | "-c" | "--component" | "-t" | "--target") {
+                        options.next();
+                    } else if !arg.starts_with('-') {
+                        names.push(*arg);
+                    }
+                }
+                if let Some(name) = names.first() {
+                    return Some(format!(
+                        "has `rustup toolchain install {name}`; a bare `rustup toolchain install` installs what rust-toolchain.toml names{pinned}"
+                    ));
+                }
             }
         }
         if PACKAGE_TOOLS.contains(word)
@@ -1284,7 +1429,7 @@ fn line_offence(line: &str, channel: &str) -> Option<String> {
                 .find(|w| is_compiler_package(w))
         {
             return Some(format!(
-                "installs the package `{package}`, a compiler of its own"
+                "installs the package `{package}`, a compiler of its own{pinned}"
             ));
         }
     }
@@ -1292,7 +1437,8 @@ fn line_offence(line: &str, channel: &str) -> Option<String> {
 }
 
 /// The lines of a file as the shell reads them: a line ending in `\` joined with the next.
-/// Each comes with the number of its first line.
+/// Each comes with the number of its first line. A line that starts as a comment is never
+/// joined with the next, as in the shell, where a backslash in a comment is only text.
 fn logical_lines(text: &str) -> Vec<(usize, String)> {
     let mut found: Vec<(usize, String)> = Vec::new();
     let mut open = false;
@@ -1309,7 +1455,10 @@ fn logical_lines(text: &str) -> Vec<(usize, String)> {
             }
             _ => found.push((number + 1, body.to_string())),
         }
-        open = continues;
+        let comment = found
+            .last()
+            .is_some_and(|(_, last)| last.trim_start().starts_with('#'));
+        open = continues && !comment;
     }
     found
 }
@@ -1321,7 +1470,7 @@ pub fn check_build_file(file: &str, toolchain: &str, text: &str) -> Result<(), S
     for (number, line) in logical_lines(text) {
         if let Some(offence) = line_offence(&line, &channel) {
             return Err(format!(
-                "CAUSE: {file}:{number} {offence}, but rust-toolchain.toml pins {channel} and everything CI runs must use exactly that (REPO.md, Rules)."
+                "CAUSE: {file}:{number} {offence} (REPO.md, Rules)."
             ));
         }
     }
@@ -1389,7 +1538,8 @@ fn yaml_key_value(code: &str) -> Option<(&str, &str)> {
 /// A step, as the guard reads it.
 #[derive(Default)]
 struct Step {
-    uses: Option<String>,
+    /// The action and the number of its `uses:` line.
+    uses: Option<(usize, String)>,
     /// The `run:` value and the number of its first line; a block's lines joined by newlines.
     run: Option<(usize, String)>,
     /// `toolchain:` values given under `with:`.
@@ -1474,6 +1624,12 @@ fn workflow_jobs(file: &str, workflow: &str) -> Result<Vec<Job>, String> {
                 if line.indent != 4 {
                     return refuse(line.number, "is not a job key at four spaces");
                 }
+                if line.code.starts_with('-') {
+                    return refuse(
+                        line.number,
+                        "is a list item at the indent of the job's keys; indent the steps two spaces more than `steps:`",
+                    );
+                }
                 let Some((key, value)) = yaml_key_value(line.code) else {
                     return refuse(line.number, "is not a `key: value` line");
                 };
@@ -1497,7 +1653,7 @@ fn workflow_jobs(file: &str, workflow: &str) -> Result<Vec<Job>, String> {
                         return refuse(
                             line.number,
                             &format!(
-                                "runs the job in a container that is not one of {ALLOWED_CONTAINERS:?}"
+                                "runs the job in a container that is not one of ALLOWED_CONTAINERS {ALLOWED_CONTAINERS:?} in ci/guard/src/lib.rs (owner: ops)"
                             ),
                         );
                     }
@@ -1553,7 +1709,7 @@ fn workflow_jobs(file: &str, workflow: &str) -> Result<Vec<Job>, String> {
                             at += 1;
                         }
                         match key {
-                            "uses" => step.uses = Some(unquoted(value).to_string()),
+                            "uses" => step.uses = Some((number, unquoted(value).to_string())),
                             "run" if matches!(value, "|" | "|-" | "|+") => {
                                 let block = workflow
                                     .lines()
@@ -1602,54 +1758,326 @@ fn workflow_jobs(file: &str, workflow: &str) -> Result<Vec<Job>, String> {
     Ok(jobs)
 }
 
-/// The simple commands of a shell script: the first word of each, after prefixes such as
-/// `sudo` and `VAR=value`, with the number of its line.
-fn commands(first_line: usize, script: &str) -> Result<Vec<(usize, String)>, (usize, String)> {
-    let mut found = Vec::new();
-    for (number, line) in logical_lines(script) {
-        let number = first_line + number - 1;
-        let line = line.as_str();
-        if line.contains("$(") || line.contains('`') || line.contains("<(") || line.contains("${{")
-        {
-            return Err((
-                number,
-                "substitutes a command or an expression into the line".to_string(),
-            ));
-        }
-        // Blank quoted text, so a `;` inside an echo does not split a command.
-        let mut blanked = String::new();
-        let mut quote = None;
-        for c in line.chars() {
-            match (quote, c) {
-                (None, '"' | '\'') => {
-                    quote = Some(c);
-                    blanked.push(' ');
-                }
-                (Some(q), _) if c == q => {
-                    quote = None;
-                    blanked.push(' ');
-                }
-                (Some(_), _) => blanked.push(' '),
-                (None, '#') => break,
-                (None, _) => blanked.push(c),
+/// The words of a shell script as it is being read: each word as written (`raw`, quotes and
+/// backslashes kept) and as the shell passes it on (`text`).
+#[derive(Default)]
+struct ShellReader {
+    commands: Vec<(usize, Vec<(String, String)>)>,
+    words: Vec<(String, String)>,
+    raw: String,
+    text: String,
+    in_word: bool,
+    command_line: usize,
+}
+
+impl ShellReader {
+    fn push(&mut self, raw: char, text: Option<char>, line: usize) {
+        if !self.in_word {
+            self.in_word = true;
+            if self.words.is_empty() {
+                self.command_line = line;
             }
         }
-        let redirects = blanked.replace("2>&1", "").replace(">&2", "");
-        if redirects.contains('>') {
-            return Err((number, "writes to a file".to_string()));
+        self.raw.push(raw);
+        self.text.extend(text);
+    }
+
+    fn end_word(&mut self) {
+        if self.in_word {
+            self.words.push((
+                std::mem::take(&mut self.raw),
+                std::mem::take(&mut self.text),
+            ));
+            self.in_word = false;
         }
-        for part in blanked.split([';', '|', '&', '{', '}', '(', ')']) {
-            let mut words = part.split_whitespace().skip_while(|word| {
-                COMMAND_PREFIXES.contains(word)
-                    || (word.contains('=')
-                        && word.chars().next().is_some_and(|c| c.is_ascii_alphabetic()))
-            });
-            if let Some(command) = words.next() {
-                found.push((number, command.to_string()));
+    }
+
+    fn end_command(&mut self) {
+        self.end_word();
+        if !self.words.is_empty() {
+            self.commands
+                .push((self.command_line, std::mem::take(&mut self.words)));
+        }
+    }
+}
+
+/// Where a `run:` may send output: nowhere, or the step summary GitHub shows.
+const REDIRECT_TARGETS: &[&str] = &[
+    "/dev/null",
+    "$GITHUB_STEP_SUMMARY",
+    "\"$GITHUB_STEP_SUMMARY\"",
+    "${GITHUB_STEP_SUMMARY}",
+    "\"${GITHUB_STEP_SUMMARY}\"",
+];
+
+/// True for a word that sets a variable for the command after it (`NAME=value`).
+fn is_assignment(raw: &str) -> bool {
+    raw.split_once('=').is_some_and(|(name, _)| {
+        name.chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+            && name.chars().all(is_ident_char)
+    })
+}
+
+/// A command's words with the number of its first line.
+type Command = (usize, Vec<String>);
+
+/// The simple commands of a shell script, read as the shell reads them: quotes, backslashes,
+/// comments (a `#` that starts a word), line continuations and redirections. Each command is
+/// its words, quotes removed, after prefixes such as `sudo`, `{` and `VAR=value`, with the
+/// number of its first line. A script the guard cannot read that way is refused.
+fn commands(first_line: usize, script: &str) -> Result<Vec<Command>, (usize, String)> {
+    for (k, line) in script.lines().enumerate() {
+        if ["$(", "`", "<(", ">(", "${{", "$'"]
+            .iter()
+            .any(|text| line.contains(text))
+        {
+            return Err((
+                first_line + k,
+                "substitutes a command or an expression into the line, so the guard cannot see what it runs".to_string(),
+            ));
+        }
+    }
+    let chars: Vec<char> = script.chars().collect();
+    let mut reader = ShellReader::default();
+    let mut line = first_line;
+    let mut i = 0;
+    let open_quote = |line: usize| {
+        Err((
+            line,
+            "leaves a quote open, so the guard cannot see what it runs".to_string(),
+        ))
+    };
+    while i < chars.len() {
+        let c = chars[i];
+        let next = chars.get(i + 1).copied();
+        match c {
+            '\n' => {
+                reader.end_command();
+                line += 1;
+                i += 1;
+            }
+            '\\' => {
+                match next {
+                    Some('\n') => line += 1,
+                    Some(escaped) => {
+                        reader.push('\\', None, line);
+                        reader.push(escaped, Some(escaped), line);
+                    }
+                    None => {}
+                }
+                i += 2;
+            }
+            '\'' => {
+                reader.push('\'', None, line);
+                i += 1;
+                loop {
+                    match chars.get(i) {
+                        None => return open_quote(line),
+                        Some('\'') => break,
+                        Some(&inside) => {
+                            line += usize::from(inside == '\n');
+                            reader.push(inside, Some(inside), line);
+                        }
+                    }
+                    i += 1;
+                }
+                reader.push('\'', None, line);
+                i += 1;
+            }
+            '"' => {
+                reader.push('"', None, line);
+                i += 1;
+                loop {
+                    match (chars.get(i), chars.get(i + 1)) {
+                        (None, _) => return open_quote(line),
+                        (Some('"'), _) => break,
+                        (Some('\\'), Some('\n')) => {
+                            line += 1;
+                            i += 2;
+                        }
+                        (Some('\\'), Some(&escaped)) if matches!(escaped, '"' | '\\' | '$') => {
+                            reader.push('\\', None, line);
+                            reader.push(escaped, Some(escaped), line);
+                            i += 2;
+                        }
+                        (Some(&inside), _) => {
+                            line += usize::from(inside == '\n');
+                            reader.push(inside, Some(inside), line);
+                            i += 1;
+                        }
+                    }
+                }
+                reader.push('"', None, line);
+                i += 1;
+            }
+            '#' if !reader.in_word => {
+                while i < chars.len() && chars[i] != '\n' {
+                    i += 1;
+                }
+            }
+            ' ' | '\t' | '\r' => {
+                reader.end_word();
+                i += 1;
+            }
+            ';' | '&' | '|' | '(' | ')' => {
+                reader.end_command();
+                i += 1;
+            }
+            '>' | '<' => {
+                // A word of digits straight before is the descriptor (`2>`), not an argument.
+                if reader.in_word && reader.raw.chars().all(|d| d.is_ascii_digit()) {
+                    reader.raw.clear();
+                    reader.text.clear();
+                    reader.in_word = false;
+                } else {
+                    reader.end_word();
+                }
+                while matches!(chars.get(i), Some('>' | '<' | '|')) {
+                    i += 1;
+                }
+                if chars.get(i) == Some(&'&') {
+                    // `>&2`, `2>&1`: one descriptor copied to another.
+                    i += 1;
+                    if !matches!(chars.get(i), Some('0'..='9' | '-')) {
+                        return Err((
+                            line,
+                            "redirects to something the guard cannot read".to_string(),
+                        ));
+                    }
+                    while matches!(chars.get(i), Some('0'..='9' | '-')) {
+                        i += 1;
+                    }
+                    continue;
+                }
+                while matches!(chars.get(i), Some(' ' | '\t')) {
+                    i += 1;
+                }
+                let start = i;
+                while i < chars.len() && !" \t\r\n;&|()<>".contains(chars[i]) {
+                    i += 1;
+                }
+                let target: String = chars[start..i].iter().collect();
+                if c == '>' && !REDIRECT_TARGETS.contains(&target.as_str()) {
+                    return Err((
+                        line,
+                        format!(
+                            "writes to `{target}`; a `run:` may write only to {REDIRECT_TARGETS:?}, since a file written in CI is one the guard never read"
+                        ),
+                    ));
+                }
+            }
+            _ => {
+                reader.push(c, Some(c), line);
+                i += 1;
             }
         }
     }
-    Ok(found)
+    reader.end_command();
+    Ok(reader
+        .commands
+        .into_iter()
+        .filter_map(|(line, words)| {
+            let words: Vec<String> = words
+                .into_iter()
+                .skip_while(|(raw, _)| {
+                    COMMAND_PREFIXES.contains(&raw.as_str()) || is_assignment(raw)
+                })
+                .map(|(_, text)| text)
+                .collect();
+            (!words.is_empty()).then_some((line, words))
+        })
+        .collect())
+}
+
+/// What git may be asked to do in a workflow. Anything else, and any option before the
+/// subcommand (`git -c alias.x='!script' x`), can make git run a program.
+pub const GIT_SUBCOMMANDS: &[&str] = &[
+    "fetch",
+    "log",
+    "diff",
+    "status",
+    "show",
+    "rev-parse",
+    "describe",
+    "ls-files",
+    "--version",
+];
+
+/// The options cmake and ctest may be given in a workflow; their values are not options.
+/// Anything else (`cmake -E`, `cmake -P`, `cmake -C`, `--toolchain`, `ctest -S`,
+/// `ctest --build-and-test`) can run a script or a program the guard does not read.
+pub const CMAKE_OPTIONS: &[&str] = &[
+    "-S",
+    "-B",
+    "--build",
+    "--install",
+    "--version",
+    "-j",
+    "--parallel",
+    "--target",
+    "-G",
+    "--prefix",
+    "-DCMAKE_BUILD_TYPE",
+    "-DCMAKE_INSTALL_PREFIX",
+];
+pub const CTEST_OPTIONS: &[&str] = &[
+    "--test-dir",
+    "--output-on-failure",
+    "-j",
+    "--parallel",
+    "-R",
+    "-E",
+    "-L",
+    "-LE",
+    "-V",
+    "-VV",
+    "--verbose",
+    "--timeout",
+    "--stop-on-failure",
+    "--no-tests",
+];
+
+/// What is wrong with the arguments of one command of a `run:`, if anything.
+fn arguments_offence(words: &[String]) -> Option<String> {
+    let (command, args) = words.split_first()?;
+    let listed = |options: &[&str], arg: &str| {
+        let name = arg.split('=').next().unwrap_or(arg);
+        options.iter().any(|option| {
+            name == *option || (matches!(*option, "-S" | "-B" | "-j") && name.starts_with(option))
+        })
+    };
+    match command.as_str() {
+        "git" => {
+            let sub = args.first().map_or("", String::as_str);
+            (!GIT_SUBCOMMANDS.contains(&sub)).then(|| {
+                format!(
+                    "runs `git {sub}`, which is not one of GIT_SUBCOMMANDS in ci/guard/src/lib.rs; git's options and its other subcommands can run a program (owner: ops)"
+                )
+            })
+        }
+        "cmake" | "ctest" => {
+            let options = if command == "cmake" {
+                CMAKE_OPTIONS
+            } else {
+                CTEST_OPTIONS
+            };
+            let constant = if command == "cmake" {
+                "CMAKE_OPTIONS"
+            } else {
+                "CTEST_OPTIONS"
+            };
+            args.iter()
+                .find(|arg| arg.starts_with('-') && !listed(options, arg))
+                .map(|arg| {
+                    format!(
+                        "runs `{command} {arg}`, an option not on {constant} in ci/guard/src/lib.rs; some options run a script the guard does not read (owner: ops)"
+                    )
+                })
+        }
+        _ => None,
+    }
 }
 
 /// True when a `run:` value is exactly `command`, alone or with the usual
@@ -1680,15 +2108,16 @@ pub const REQUIRED_RUNS: &[&str] = &[
 ///
 /// A job counts as pinned only by a `dtolnay/rust-toolchain@master` step with
 /// `toolchain: "<channel>"` under its `with:`, or a step whose `run:` is a bare
-/// `rustup toolchain install`. Actions, containers and the first word of every command come
-/// from fixed lists; every line, comments included, goes through the toolchain line rule.
+/// `rustup toolchain install`. Actions, containers, the first word of every command and the
+/// options of git, cmake and ctest come from fixed lists; every line but a whole-line comment
+/// goes through the toolchain line rule.
 pub fn check_workflow(file: &str, toolchain: &str, workflow: &str) -> Result<(), String> {
     let channel = toolchain_channel(toolchain)
         .ok_or("CAUSE: rust-toolchain.toml has no `channel` under `[toolchain]`.".to_string())?;
     for (number, line) in logical_lines(workflow) {
         if let Some(offence) = line_offence(&line, &channel) {
             return Err(format!(
-                "CAUSE: {file}:{number} {offence}, but rust-toolchain.toml pins {channel} and every job must use exactly that (REPO.md, Rules)."
+                "CAUSE: {file}:{number} {offence} (REPO.md, Rules)."
             ));
         }
     }
@@ -1715,17 +2144,18 @@ pub fn check_workflow(file: &str, toolchain: &str, workflow: &str) -> Result<(),
         let mut pinned = false;
         let mut builds_rust = false;
         for step in &job.steps {
-            if let Some(action) = &step.uses {
-                if !ALLOWED_ACTIONS.contains(&action.to_lowercase().as_str()) {
+            if let Some((uses_line, action)) = &step.uses {
+                let lower = action.to_lowercase();
+                if !ALLOWED_ACTIONS.contains(&lower.as_str()) {
                     return refuse(
-                        job.line,
+                        *uses_line,
                         format!(
-                            "has the job `{}` use `{action}`, which is not one of {ALLOWED_ACTIONS:?}",
+                            "has the job `{}` use `{action}`, which is not on ALLOWED_ACTIONS {ALLOWED_ACTIONS:?} in ci/guard/src/lib.rs. An action runs code the guard does not read; to allow one, add it there (owner: ops)",
                             job.name
                         ),
                     );
                 }
-                if action.to_lowercase() != "actions/checkout@v4" {
+                if !NO_RUST_ACTIONS.contains(&lower.as_str()) {
                     builds_rust = true;
                 }
                 if action.eq_ignore_ascii_case("dtolnay/rust-toolchain@master")
@@ -1738,19 +2168,23 @@ pub fn check_workflow(file: &str, toolchain: &str, workflow: &str) -> Result<(),
                 let found = match commands(*number, run) {
                     Ok(found) => found,
                     Err((line, why)) => {
-                        return refuse(line, format!("{why}; the guard cannot see what it runs"));
+                        return refuse(line, why);
                     }
                 };
-                for (line, command) in found {
-                    if !ALLOWED_COMMANDS.contains(&command.as_str()) {
+                for (line, words) in found {
+                    let command = words[0].as_str();
+                    if !ALLOWED_COMMANDS.contains(&command) {
                         return refuse(
                             line,
                             format!(
-                                "runs `{command}`, which is not on the guard's list of commands; a script from the repo is not run from CI, so everything CI runs is on a line the guard reads"
+                                "runs `{command}`, which is not on ALLOWED_COMMANDS in ci/guard/src/lib.rs. A script from the repo, or a command that writes or moves files (cp, mv, tee), is not run from CI, so everything CI runs is on a line the guard reads; to allow a command that is neither, add it there (owner: ops)"
                             ),
                         );
                     }
-                    builds_rust |= RUST_COMMANDS.contains(&command.as_str());
+                    if let Some(offence) = arguments_offence(&words) {
+                        return refuse(line, offence);
+                    }
+                    builds_rust |= RUST_COMMANDS.contains(&command);
                 }
                 let words: Vec<&str> = run.split_whitespace().collect();
                 if words.len() >= 3 && words[..3] == ["rustup", "toolchain", "install"] {
@@ -1865,8 +2299,28 @@ fn has_https_link(cell: &str) -> bool {
 /// The licences a snapshot may carry, as SOURCES.md writes them.
 pub const LICENCES: &[&str] = &["CC0-1.0", "CC BY-SA 4.0", "CC BY-SA 3.0", "MIT"];
 
-/// Words that mark a cell as not filled in.
-const PLACEHOLDERS: &[&str] = &["todo", "tbd", "unknown", "n/a", "fixme", "xxx"];
+/// Words that, as a whole cell, mark it as not filled in.
+const PLACEHOLDERS: &[&str] = &["todo", "tbd", "unknown", "n/a", "fixme", "xxx", "-"];
+
+/// True for a cell that is not filled in: a placeholder word as the whole cell, or a `?`
+/// outside a link (`<https://host/file?raw=true>` is a link, not a question).
+fn is_placeholder(cell: &str) -> bool {
+    let mut outside = String::new();
+    let mut in_link = false;
+    for c in cell.chars() {
+        match c {
+            '<' => in_link = true,
+            '>' => in_link = false,
+            _ if !in_link => outside.push(c),
+            _ => {}
+        }
+    }
+    let whole = cell
+        .trim()
+        .trim_matches(|c: char| matches!(c, '`' | '*' | '_' | '.' | ' '))
+        .to_lowercase();
+    outside.contains('?') || PLACEHOLDERS.contains(&whole.as_str())
+}
 
 /// Rule: every data snapshot has a row in the table of data/SOURCES.md that says where it
 /// came from. A row for a downloaded file links the upstream file (`<https://...>`), gives the
@@ -1942,13 +2396,7 @@ pub fn check_sources_recorded(files: &[String], sources_md: &str) -> Result<(), 
             _ => return refuse("it has more than one row"),
         };
         let cell = |at: usize| row.get(at).map(String::as_str).unwrap_or("");
-        let filler = row.iter().take(command).any(|cell| {
-            let lower = cell.to_lowercase();
-            cell.contains('?')
-                || lower
-                    .split(|c: char| !c.is_ascii_alphanumeric() && c != '/')
-                    .any(|word| PLACEHOLDERS.contains(&word))
-        });
+        let filler = row.iter().take(command).any(|cell| is_placeholder(cell));
         let by_hand = cell(origin).starts_with("Written by hand");
         let names_a_licence = LICENCES.iter().any(|name| cell(licence).contains(name));
         let problem = if filler {
@@ -2016,52 +2464,85 @@ pub fn check_data_layout(data: &[String], sources: &[(String, bool)]) -> Result<
 // ---- Reading the tree --------------------------------------------------------------------
 
 /// Directories, relative to the root, that hold build output and no source of ours.
-const SKIPPED: &[&str] = &["target", "fcitx5/build", ".git"];
+pub const SKIPPED: &[&str] = &["target", "fcitx5/build", ".git"];
 
-fn walk(dir: &Path, found: &mut Vec<PathBuf>, links: &mut Vec<PathBuf>) {
+/// Directories, by name, that a tool outside Rust makes and git ignores (a Python venv, npm's
+/// packages). They are skipped outside a crate only: no crate, workspace member or path
+/// dependency can sit in one, since the guard would not have found it.
+pub const SKIPPED_NAMES: &[&str] = &[".venv", "node_modules", "__pycache__"];
+
+fn walk(
+    root: &Path,
+    dir: &Path,
+    in_crate: bool,
+    found: &mut Vec<PathBuf>,
+    links: &mut Vec<PathBuf>,
+) {
     let Ok(entries) = fs::read_dir(dir) else {
         return;
     };
+    let in_crate = in_crate || (dir != root && dir.join("Cargo.toml").is_file());
     for entry in entries.flatten() {
         let path = entry.path();
-        if entry.file_type().is_ok_and(|kind| kind.is_symlink()) {
+        let name = entry.file_name().to_string_lossy().to_string();
+        let is_link = entry.file_type().is_ok_and(|kind| kind.is_symlink());
+        // An editor's lock file (Emacs writes `.#name` as a link while a file is edited).
+        if is_link && name.starts_with(".#") {
+            continue;
+        }
+        if is_link {
             links.push(path.clone());
         }
         let is_dir = entry.file_type().is_ok_and(|kind| kind.is_dir());
-        if is_dir && SKIPPED.contains(&shown(&path).as_str()) {
+        if is_dir
+            && (SKIPPED.contains(&shown(root, &path).as_str())
+                || (!in_crate && SKIPPED_NAMES.contains(&name.as_str())))
+        {
             continue;
         }
         found.push(path.clone());
         if is_dir {
-            walk(&path, found, links);
+            walk(root, &path, in_crate, found, links);
         }
     }
 }
 
-fn shown(path: &Path) -> String {
-    path.strip_prefix(root())
+fn shown(root: &Path, path: &Path) -> String {
+    path.strip_prefix(root)
         .unwrap_or(path)
         .display()
         .to_string()
 }
 
-/// Every file and directory in the tree, relative to the root, sorted; `target/`,
-/// `fcitx5/build/` and `.git/` left out.
-pub fn tree() -> Vec<String> {
-    let mut found = Vec::new();
-    walk(&root(), &mut found, &mut Vec::new());
-    let mut paths: Vec<String> = found.iter().map(|path| shown(path)).collect();
+fn sorted(root: &Path, paths: &[PathBuf]) -> Vec<String> {
+    let mut paths: Vec<String> = paths.iter().map(|path| shown(root, path)).collect();
     paths.sort();
     paths
 }
 
-/// Every symbolic link in the tree, relative to the root, sorted.
+/// Every file and directory in the tree, relative to the root, sorted; `SKIPPED` and
+/// `SKIPPED_NAMES` left out.
+pub fn tree() -> Vec<String> {
+    tree_at(&root())
+}
+
+/// `tree` for the directory `root`.
+pub fn tree_at(root: &Path) -> Vec<String> {
+    let mut found = Vec::new();
+    walk(root, root, false, &mut found, &mut Vec::new());
+    sorted(root, &found)
+}
+
+/// Every symbolic link in the tree, relative to the root, sorted, but an editor's lock file.
 pub fn symlinks() -> Vec<String> {
+    symlinks_at(&root())
+}
+
+/// `symlinks` for the directory `root`.
+pub fn symlinks_at(root: &Path) -> Vec<String> {
     let mut links = Vec::new();
-    walk(&root(), &mut Vec::new(), &mut links);
-    let mut paths: Vec<String> = links.iter().map(|path| shown(path)).collect();
-    paths.sort();
-    paths
+    walk(root, root, false, &mut Vec::new(), &mut links);
+    sorted(root, &links)
 }
 
 /// Rule: the tree has no symbolic link. The guard does not follow one, and cargo, rustc and

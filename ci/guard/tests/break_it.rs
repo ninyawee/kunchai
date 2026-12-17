@@ -60,6 +60,13 @@ fn a_workspace_that_stops_forbidding_unsafe_or_drops_a_crate_is_refused() {
         ROOT.replace("path = \"crates/core\"", "path = \"fcitx5/build/fast\""),
         format!("{ROOT}\n[patch.crates-io]\nserde = {{ path = \"tools/serde\" }}\n"),
         format!("{ROOT}\n[package]\nname = \"root\"\n"),
+        // N-TOML-1: `level=forbid` as text inside the table, not as its level.
+        ROOT.replace(
+            "\"forbid\" # all crates",
+            "{ level = \"allow\", was = \"level=forbid\" }",
+        ),
+        // FP-6: a member pattern over a directory the walk skips finds no crate the guard read.
+        ROOT.replace("\"ci/guard\"]", "\"ci/guard\", \"MVPs/.venv/*\"]"),
     ] {
         refused(guard::check_root_manifest(&manifest, &crates), &manifest);
     }
@@ -85,9 +92,16 @@ fn a_crate_that_drops_the_workspace_lints_is_refused() {
         "lints.workspace = true\n[package]\nname = \"x\"\n",
         "lints = { workspace = true }\n[package]\nname = \"x\"\n",
         "[package]\nname = \"x\"\n\n[lints]\nworkspace = true\n\n[dependencies]\nkunchai-ffi = { path = \"../ffi\" }\n\n[[bin]]\nname = \"kunchai\"\npath = \"src/main.rs\"\n",
+        // N-TOML-1: an inline table read key by key, commas inside strings and arrays kept.
+        "[package]\nname = \"x\"\n\n[lints]\nworkspace = true\n\n[dependencies]\nserde = { version = \"1\", features = [\"derive\", \"std\"], default-features = false }\n",
+        // FP-7: a platform dependency, which TOML can only write with a quoted part.
+        "[package]\nname = \"x\"\n\n[lints]\nworkspace = true\n\n[target.\"cfg(windows)\".dependencies]\nwinapi = \"0.3\"\n",
+        "[package]\nname = \"x\"\n\n[lints]\nworkspace = true\n\n[target.'cfg(target_os = \"linux\")'.dev-dependencies.libc]\nversion = \"0.2\"\n",
     ] {
         passes(check("crates/cli", honest), honest);
     }
+    let ffi = format!("{OPTS_OUT}\n[target.'cfg(unix)'.dependencies]\nlibc = \"0.2\"\n");
+    passes(check("crates/ffi", &ffi), &ffi);
     for member in ["crates/core", "crates/build", "tools/anything", "ci/guard"] {
         let cause = check(member, OPTS_OUT).unwrap_err();
         assert!(
@@ -121,6 +135,16 @@ fn a_crate_that_drops_the_workspace_lints_is_refused() {
         // An escaped key, and an array spread over lines.
         "[package]\nname = \"x\"\n\n[lints]\n\"workspac\\u0065\" = true\n",
         "[package]\nname = \"x\"\nkeywords = [\n  \"a\",\n]\n\n[lints]\nworkspace = true\n",
+        // N-TOML-1: a key hidden inside an inline table: a proc-macro, a build script, a path
+        // dependency with its key quoted or not first, and a target in an array of tables.
+        "lib = { proc-macro = true }\nlints.workspace = true\n[package]\nname = \"gen\"\n",
+        "package = { name = \"kunchai-cli\", version = \"0.1.0\", edition = \"2024\", publish = false, build = \"src/gen.rs\" }\n\n[lints]\nworkspace = true\n",
+        "[package]\nname = \"x\"\n\n[lints]\nworkspace = true\n\n[dependencies]\nfast = { \"path\" = \"../../fcitx5/build/fast\" }\n",
+        "[package]\nname = \"x\"\n\n[lints]\nworkspace = true\n\n[dependencies]\nfast = { version = \"1\", path = \"../../tools/fast\" }\n",
+        "[package]\nname = \"x\"\nbin = [{ name = \"x\", path = \"../x.rs\" }]\n\n[lints]\nworkspace = true\n",
+        // FP-7 kept narrow: a quoted part outside a platform dependency table, or a path there.
+        "[package]\nname = \"x\"\n\n[lints]\nworkspace = true\n\n[target.'cfg(unix)'.lints.rust]\nunsafe_code = \"allow\"\n",
+        "[package]\nname = \"x\"\n\n[lints]\nworkspace = true\n\n[target.'cfg(unix)'.dependencies]\nfast = { path = \"../../tools/fast\" }\n",
     ] {
         refused(check("crates/cli", manifest), manifest);
     }
@@ -189,18 +213,68 @@ fn a_symbolic_link_is_refused() {
     );
 }
 
+#[cfg(unix)]
 #[test]
-fn the_ffi_crate_may_not_export_a_macro() {
+fn a_local_venv_or_editor_lock_is_not_a_link_in_the_tree() {
+    use std::os::unix::fs::symlink;
+    let root = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("guard-walk");
+    let _ = std::fs::remove_dir_all(&root);
+    for dir in [
+        "MVPs/.venv/bin",
+        "crates/core/src",
+        "crates/web/node_modules",
+    ] {
+        std::fs::create_dir_all(root.join(dir)).unwrap();
+    }
+    std::fs::write(root.join("Cargo.toml"), "[workspace]\n").unwrap();
+    std::fs::write(root.join("crates/core/Cargo.toml"), "").unwrap();
+    std::fs::write(root.join("crates/web/Cargo.toml"), "").unwrap();
+    // FP-6: what a Python venv and an Emacs lock file hold, both git-ignored or short-lived.
+    symlink("/usr/bin/python3", root.join("MVPs/.venv/bin/python")).unwrap();
+    symlink("lib", root.join("MVPs/.venv/lib64")).unwrap();
+    symlink("ben@host.12345", root.join("crates/core/src/.#lib.rs")).unwrap();
+    passes(
+        guard::check_no_symlinks(&guard::symlinks_at(&root)),
+        "a venv and an editor lock",
+    );
+    let tree = guard::tree_at(&root);
+    assert!(
+        !tree
+            .iter()
+            .any(|path| path.contains(".venv") || path.contains(".#")),
+        "{tree:?}"
+    );
+    // A directory of that name inside a crate is still read, and a link there still refused.
+    symlink("../../core", root.join("crates/web/node_modules/core")).unwrap();
+    assert_eq!(
+        guard::symlinks_at(&root),
+        ["crates/web/node_modules/core"],
+        "a link inside a crate"
+    );
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn no_crate_may_export_a_macro() {
     // R1-1: a macro that wraps `unsafe` for its caller.
     let source =
         "#[macro_export]\nmacro_rules! trust_me { ($($body:tt)*) => { unsafe { $($body)* } }; }\n";
     let cause = guard::check_no_exported_macro("crates/ffi/src/lib.rs", source).unwrap_err();
     assert!(cause.contains("crates/ffi/src/lib.rs:1"), "{cause}");
     let local = "macro_rules! local { () => {}; }\n// #[macro_export] in a comment\n";
-    passes(
-        guard::check_no_exported_macro("crates/ffi/src/lib.rs", local),
-        local,
-    );
+    // N-R1-1: the same macro from any crate, used by another (cli's binary is another crate).
+    for member in [
+        "crates/ffi",
+        "crates/cli",
+        "crates/core",
+        "crates/lexgen",
+        "ci/guard",
+    ] {
+        let file = format!("{member}/src/lib.rs");
+        let cause = guard::check_crate_source(member, &file, source).unwrap_err();
+        assert!(cause.contains(&format!("{file}:1")), "{cause}");
+        passes(guard::check_crate_source(member, &file, local), local);
+    }
 }
 
 // ---- Rule 2: the core depends on nothing and does no I/O ---------------------------------
@@ -544,8 +618,69 @@ fn an_honest_workflow_passes() {
         format!(
             "{JOB}      - run: cargo test --workspace\n        env:\n          RUST_BACKTRACE: 1\n"
         ),
+        // FP-8: ordinary shell, output thrown away or sent to the step summary, a flag with a
+        // value after `rustup toolchain install`, comments that mention a toolchain or a flag,
+        // and the actions added to the list.
+        format!("{JOB}      - run: set -euo pipefail\n"),
+        format!("{JOB}      - run: cd fcitx5 && ls\n"),
+        format!("{JOB}      - run: if [ -f x ]; then echo yes; fi\n"),
+        format!("{JOB}      - run: cargo --version > /dev/null 2>&1\n"),
+        format!("{JOB}      - run: echo \"built\" >> \"$GITHUB_STEP_SUMMARY\"\n"),
+        format!("{JOB}      - run: echo \"say \\\"hi\\\"; it is fine\" # a comment\n"),
+        ADDON.replace(
+            "rustup toolchain install ||",
+            "rustup toolchain install --profile minimal ||",
+        ),
+        JOB.replace(
+            "      - uses: dtolnay",
+            "      # toolchain: see rust-toolchain.toml\n      # We do not set RUSTFLAGS here.\n      - uses: dtolnay",
+        ),
+        format!(
+            "{JOB}      - run: |\n          # Each crate alone; RUSTFLAGS is not set here.\n          cargo check -p kunchai-core\n"
+        ),
+        JOB.replace("actions/checkout@v4", "actions/checkout@v5"),
+        format!("{JOB}      - uses: actions/upload-artifact@v4\n        with:\n          name: lexicon\n          path: data/lexicon.bin\n"),
+        format!("{JOB}      - run: git fetch origin main && git diff --stat origin/main\n"),
+        format!("{JOB}      - run: cmake -S fcitx5 -B fcitx5/build -DCMAKE_BUILD_TYPE=RelWithDebInfo && cmake --build fcitx5/build -j\n      - run: ctest --test-dir fcitx5/build --output-on-failure\n"),
     ] {
         passes(check(&workflow), &workflow);
+    }
+}
+
+/// FP-8: a refusal from a fixed list names the list, and the line it is about.
+#[test]
+fn a_list_refusal_says_which_list_to_change() {
+    for (workflow, wanted) in [
+        (
+            format!("{JOB}      - uses: actions/cache@v4\n"),
+            ["ci.yml:10", "ALLOWED_ACTIONS"],
+        ),
+        (
+            format!("{JOB}      - run: cp a b\n"),
+            ["ci.yml:10", "ALLOWED_COMMANDS"],
+        ),
+        (
+            format!(
+                "{JOB}      - run: cargo doc\n        env:\n          RUSTDOCFLAGS: -D warnings\n"
+            ),
+            ["ci.yml:12", "ALLOWED_ENV"],
+        ),
+        (
+            format!("{JOB}  docs:\n    container: rust:1.99.0\n"),
+            ["ci.yml:11", "ALLOWED_CONTAINERS"],
+        ),
+        (
+            "jobs:\n  rust:\n    steps:\n    - run: cargo test\n".to_string(),
+            ["ci.yml:4", "indent the steps"],
+        ),
+    ] {
+        let cause = check(&workflow).unwrap_err();
+        for word in wanted {
+            assert!(cause.contains(word), "{word} missing from {cause}");
+        }
+        if !wanted.contains(&"ALLOWED_CONTAINERS") {
+            assert!(!cause.contains("pins 1.99.0"), "{cause}");
+        }
     }
 }
 
@@ -620,6 +755,28 @@ fn a_ci_toolchain_that_drifts_is_refused() {
         format!("{JOB}        if: false\n"),
         JOB.replace("    runs-on: ubuntu-24.04\n", "    runs-on: ubuntu-24.04\n    if: false\n"),
         format!("{JOB}        shell: bash ./evil.sh {{0}}\n"),
+        // N-R4-1: a toolchain filled in by the shell, a program run through git or cmake, and
+        // a command the old reader took for a comment or a quoted string.
+        step("T=+nightly; cargo $T test --workspace"),
+        step("cargo \"${T}\" test --workspace"),
+        step("git -c alias.t='!rustup default nightly' t"),
+        step("git -c alias.t='!cargo +nightly test --workspace' t"),
+        step("git config alias.t '!ci/test.sh' && git t"),
+        step("GIT_SSH_COMMAND=./ci/test.sh git fetch"),
+        step("echo ok#; ./ci/test.sh"),
+        step("echo \\\"; ./ci/test.sh; echo \\\""),
+        step("echo \"\\\"\" ; ./ci/test.sh ; echo \"\\\"\""),
+        step("cmake -E env ./ci/test.sh"),
+        step("cmake -P ci/x.cmake"),
+        step("ctest -S ci/x.cmake"),
+        step("echo \\'; ./ci/test.sh; echo \\'"),
+        step("echo; \"./ci/test.sh\""),
+        step("echo; './ci/test.sh'"),
+        step("ci/x=1 echo hi"),
+        step("echo nightly > rust-toolchain.txt"),
+        step("echo $'\\x27'; ./ci/test.sh"),
+        format!("{JOB}      - run: |\n          echo hi # a note \\\n          ./ci/test.sh\n"),
+        format!("{JOB}      - run: |\n          # a note \\\n          cargo +nightly test\n"),
         // No job at all that the guard can read.
         "steps:\n  - run: cargo test\n".to_string(),
         "with:\n  toolchain: \"1.99.0\"\n".to_string(),
@@ -803,6 +960,46 @@ fn an_unrecorded_snapshot_is_refused() {
         "| `new.tsv` | <https://example.org/x>, then `cut -f1 \\| sort` | 2026-12-17 | `{HASH}` | MIT | {command} |\n"
     );
     passes(guard::check_sources_recorded(&new, &table(&piped)), &piped);
+
+    // FP-5: a `?` inside a link is part of it, and a placeholder word inside prose is prose.
+    for honest in [
+        format!(
+            "| `new.tsv` | Names list: <https://github.com/example/names/blob/main/names.txt?raw=true> saved as `data/raw/names.txt`; upstream date unknown (the site gives none) | 2026-12-17 | `{HASH}` | MIT | {command} |\n"
+        ),
+        format!(
+            "| `new.tsv` | <https://example.org/x?download=1> | 2026-12-17 | `{HASH}` | MIT (n/a for the code) | {command} |\n"
+        ),
+    ] {
+        passes(
+            guard::check_sources_recorded(&new, &table(&honest)),
+            &honest,
+        );
+    }
+    // CHK-1: rows that only the placeholder check refuses: every other cell is well formed.
+    for row in [
+        format!(
+            "| `new.tsv` | <https://example.org/x> | 2026-12-17 | `{HASH}` | MIT? | {command} |"
+        ),
+        format!(
+            "| `new.tsv` | <https://example.org/x> ? | 2026-12-17 | `{HASH}` | MIT | {command} |"
+        ),
+    ] {
+        let cause = guard::check_sources_recorded(&new, &table(&format!("{row}\n"))).unwrap_err();
+        assert!(cause.contains("placeholder"), "{row}\n{cause}");
+    }
+    // A column no other check reads, as SOURCES.md has (`Upstream generated`): a whole-cell
+    // placeholder there is refused, and prose with the word in it is not.
+    let generated = |cell: &str| {
+        format!(
+            "| File | Origin | Upstream generated | Downloaded | SHA-256 of upstream file | Licence | Command |\n|---|---|---|---|---|---|---|\n| `new.tsv` | <https://example.org/x> | {cell} | 2026-12-17 | `{HASH}` | MIT | {command} |\n"
+        )
+    };
+    for cell in ["Unknown", "TBD", "?"] {
+        let cause = guard::check_sources_recorded(&new, &generated(cell)).unwrap_err();
+        assert!(cause.contains("placeholder"), "{cell}\n{cause}");
+    }
+    let prose = generated("unknown (the site gives no date)");
+    passes(guard::check_sources_recorded(&new, &prose), &prose);
 
     let no_table = "`words.tsv` came from PyThaiNLP.";
     refused(
