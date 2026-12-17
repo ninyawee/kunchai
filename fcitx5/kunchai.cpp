@@ -55,11 +55,12 @@ const fcitx::KeyList &selectionKeys() {
 }
 
 // Held modifiers that make a key a shortcut rather than typing: anything but
-// Shift and the locks (Caps Lock, Num Lock).
+// Shift, the locks (Caps Lock, Num Lock) and AltGr (Mod5), which only picks
+// another character on the same key, as Shift does.
 constexpr fcitx::KeyStates kChordStates{
-    fcitx::KeyState::Ctrl,  fcitx::KeyState::Alt,    fcitx::KeyState::Hyper,
-    fcitx::KeyState::Super, fcitx::KeyState::Mod5,   fcitx::KeyState::Super2,
-    fcitx::KeyState::Hyper2, fcitx::KeyState::Meta};
+    fcitx::KeyState::Ctrl,   fcitx::KeyState::Alt,    fcitx::KeyState::Hyper,
+    fcitx::KeyState::Super,  fcitx::KeyState::Super2, fcitx::KeyState::Hyper2,
+    fcitx::KeyState::Meta};
 
 // The session key code for an fcitx key that is not a chord. `key` is the
 // normalized key; `shift` is read from the raw key, because normalizing drops
@@ -265,7 +266,7 @@ private:
         if (!kunchai_engine_save_memory(core_.get())) {
             if (auto why = toString(kunchai_engine_save_error(core_.get()));
                 !why.empty()) {
-                KUNCHAI_WARN() << "could not save memory: " << why;
+                KUNCHAI_WARN() << "memory save: " << why;
             }
         }
     }

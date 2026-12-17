@@ -219,6 +219,12 @@ void testKeys(Harness &h) {
                                                   KeyState::NumLock})));
     FCITX_ASSERT(h.preedit() == "konK") << h.preedit();
     FCITX_ASSERT(h.key("BackSpace"));
+    // AltGr (Mod5) only picks another character on the same key: it types,
+    // as the key would without it (key-3).
+    h.expect("คน@");
+    FCITX_ASSERT(h.key(Key(FcitxKey_at, KeyStates{KeyState::Mod5})));
+    h.assertIdle();
+    h.type("kon");
 
     // A mouse click on a row commits it.
     auto list = ic->inputPanel().candidateList();
