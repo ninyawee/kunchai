@@ -45,20 +45,22 @@ If your change does not fit a row, stop and ask. Do not make a second place for 
 
 | Domain | Owns | Its check |
 |---|---|---|
-| core | `crates/core/` | `cargo test -p kunchai-core`, and `cargo build -p kunchai-core --target wasm32-unknown-unknown` |
+| core | `crates/core/` | `cargo test -p kunchai-core`, `cargo build -p kunchai-core --lib --target x86_64-unknown-none` (a target with no standard library), and `cargo build -p kunchai-core --target wasm32-unknown-unknown` |
 | data | `crates/lexgen/`, `data/` | `cargo test -p kunchai-lexgen`, which builds the lexicon twice and compares the bytes (`tests/build.rs`) |
 | shell | `crates/cli/`, `crates/ffi/`, `fcitx5/`, `ops/` | `cargo test -p kunchai-cli -p kunchai-ffi`, `ctest --test-dir fcitx5/build`, and, run by hand before a change to `ops/` lands, `ops/test-install.sh <empty dir>` (CI does not run it: it needs an ordinary user, and the addon job runs as root) |
 | ops | the workspace root, `ci/`, `.github/` | `cargo test -p guard` |
 
 ## Rules
 
-Each of these is a test in `ci/guard`, proved by a case that breaks it.
+Each of these is a test in `ci/guard`, proved by a case that breaks it. Where the compiler can hold a rule, it does; where it cannot, the guard keeps a list of what is allowed and refuses everything else, however it is spelled.
 
-- **Only `crates/ffi` may write `unsafe`.** The workspace forbids it; `crates/ffi` keeps its own lint table because a C ABI cannot be written without it. Every `Cargo.toml` in the tree is checked, wherever it sits, and no cargo config file may change compiler flags.
-- **The core depends on nothing and does no I/O.** It is `#![no_std]`, so the compiler gives it no filesystem, clock, thread, environment, socket or terminal. The guard keeps that attribute in place, keeps the manifest bare (no dependency of any kind, no build script), and refuses `extern`, `#[path]` and the macros that read a file at build time. A host reads the lexicon and hands it over as bytes. This is what keeps the core building for the browser.
-- **No crate compiles a file in.** The include macros are refused in every crate's source, so the lexicon stays a separate work. (A table pasted into source by hand is not something a test can catch; do not do it.)
-- **Every CI job installs the toolchain `rust-toolchain.toml` pins**, and nothing in the workflow picks another.
-- **Every file in `data/sources/` has a row in the table of `data/SOURCES.md`** with its origin, the date it was fetched, the upstream file's hash and its licence.
+- **Only `crates/ffi` may write `unsafe`.** The workspace forbids it; `crates/ffi` keeps its own lint table because a C ABI cannot be written without it, and exports no macro (`macro_export`), which could wrap `unsafe` for another crate. Every `Cargo.toml` in the tree is checked: each other crate takes the workspace lints, starts no workspace of its own, is no proc-macro and has no build script. The root's `members` must be exactly the crates in the tree, with no `exclude`, `[patch]` or `[package]`, and every `path` dependency points at one of them. There is no `.cargo/` config anywhere in the tree and no symbolic link.
+- **The core depends on nothing and does no I/O.** It is `#![no_std]`, and CI builds its library for `x86_64-unknown-none`, a target with no standard library at all, so nothing in it can reach a filesystem, clock, thread, environment, socket or terminal whatever the text looks like. `crates/core` holds only `Cargo.toml`, `src/` and `tests/` (no `src/main.rs`, `src/bin/`, `examples/`, `benches/` or `build.rs`); its manifest is a short list of allowed keys with no dependency of any kind; its source has no `extern` but `extern crate alloc;` and `#[cfg(test)] extern crate std;` at the top of `lib.rs`, and no `env!` or `option_env!`. A host reads the lexicon and hands it over as bytes. The core also builds for `wasm32-unknown-unknown`, for the browser.
+- **No crate compiles a file in.** Every `.rs` a crate compiles outside its `tests/` is read: the include macros, the assembler macros and `#[path]` are refused by name, so the lexicon stays a separate work. A source file the guard cannot read the way rustc does (a shebang line, an unclosed literal) is refused.
+- **Every CI job that builds Rust installs the toolchain `rust-toolchain.toml` pins**, by a `dtolnay/rust-toolchain@master` step with that `toolchain:` or a bare `rustup toolchain install`, and nothing picks another. Every file in `.github/workflows/` is read: actions, container images and the first word of every command come from fixed lists, so no script from the repo is run (cmake is, and the CMake files go through the same line rule); `+toolchain` after a Rust tool, other `rustup` subcommands, compiler packages and `RUST*`/`CARGO_*` variables are refused; a workflow shape the guard does not know is refused. There is no `.github/actions/`, no `rust-toolchain` file and no second `rust-toolchain.toml`. `ci.yml` must still run `cargo test --workspace` with nothing excluded or skipped, the no-std build and the wasm build.
+- **Every file in `data/sources/` has a row in the table of `data/SOURCES.md`** with its origin, the date it was fetched, the upstream file's hash and its licence, or says it was written by hand. A downloaded file's row links the upstream file, gives a real date and hash, a licence from a short list, and a command that writes that file; a hand-written file's row names only that file. `data/sources/` holds no directories, and `data/` nothing outside its known entries.
+
+What the guard cannot catch: a deliberate, obfuscated attempt to get round it is for review, not for a text check, and a table pasted into source by hand is not something a test can tell from code; do not do it.
 
 ## Licences
 
