@@ -231,7 +231,9 @@ impl Convert for Engine {
     /// buffer's conversion, its first word leading for a row that covers part of the buffer.
     /// A word picked from the start of the buffer is lifted at most until it leads the
     /// one-word readings of its own letters by `Weights::memory_margin`, and may then not
-    /// lead the buffer it was picked from; if no reading of the whole buffer begins with it,
+    /// lead the buffer it was picked from. After a word that bound holds for its first pick
+    /// there only: picked there again, it is lifted until it leads, as its entry holds only
+    /// after that word. If no reading of the whole buffer begins with it,
     /// it is remembered with no lift. The first word of a several-word row picked with no
     /// word before has the same bound, because its entry holds after any word: the row puts
     /// the rest of what it needs on its later words, which hold only after the word before
@@ -318,8 +320,16 @@ impl Convert for Engine {
         // those letters elsewhere. So is the first word of a several-word row when no word
         // came before, as its entry then holds after any word; what it cannot take goes to
         // the later words, which hold only after the word before them in the pick.
+        // After a word, a start word picked there before is not limited: its entry holds only
+        // after that word, and a phrase corrected one word at a time must come first.
         let first_key = picked_keys.first().cloned().flatten();
-        let limited = !whole || (picked.words.len() > 1 && first_before.is_empty());
+        let again = (first_key.as_ref())
+            .is_some_and(|(letters, before, text)| self.memory.count(letters, before, text) > 0);
+        let limited = if first_before.is_empty() {
+            !whole || picked.words.len() > 1
+        } else {
+            !whole && !again
+        };
         let margin = self.weights.memory_margin.max(0.0);
         let mut limits: Vec<Option<f32>> = Vec::with_capacity(new.len());
         for key in &new {

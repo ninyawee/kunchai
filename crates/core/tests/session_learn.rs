@@ -243,3 +243,57 @@ fn committing_word_by_word_teaches_each_word_after_the_one_before() {
     session.handle_key(Key::Space, &mut engine);
     assert_eq!(engine.export_memory(), memory);
 }
+
+/// A phrase corrected one word at a time comes first within two rounds, also where a word
+/// picked after the one before already leads its own letters but not the rest of the buffer:
+/// here ไป after พ่อ, which ภายใน, one word over `painai`, beats as ไป ไหน.
+#[test]
+fn a_phrase_corrected_one_word_at_a_time_is_first_within_two_rounds() {
+    let mut engine = Lex::new()
+        .word("พ่อ", "pho:", 300)
+        .word("พอ", "pho:", 2000)
+        .word("ไป", "pay", 3000)
+        .word("ภายใน", "pha:y.nay", 3000)
+        .word("ไหน", "nay", 300)
+        .word("ใน", "nay", 3000)
+        .engine();
+    let mut session = Session::new();
+    let pick = |session: &mut Session, engine: &mut dyn Convert, text: &str| {
+        let rows = session.view().rows;
+        let at = (rows.iter().position(|row| row.text == text))
+            .unwrap_or_else(|| panic!("{text} is not in {rows:?}"));
+        let result = session.handle_key(Key::Char(char::from(b'1' + at as u8)), engine);
+        assert_eq!(result.commit.as_deref(), Some(text));
+    };
+    let before = first_row(&mut session, &mut engine, "popainai");
+    assert_ne!(before, "พ่อไปไหน");
+    let mut firsts = Vec::new();
+    for _ in 0..2 {
+        session.reset();
+        for c in "popainai".chars() {
+            session.handle_key(Key::Char(c), &mut engine);
+        }
+        pick(&mut session, &mut engine, "พ่อ");
+        assert_eq!(session.left_context(), &after("พ่อ"));
+        if session.view().rows[0].text != "ไป" {
+            pick(&mut session, &mut engine, "ไป");
+        } else {
+            session.handle_key(Key::Char('1'), &mut engine);
+        }
+        let rows = session.view().rows;
+        if rows[0].text == "ไหน" {
+            session.handle_key(Key::Space, &mut engine);
+        } else {
+            pick(&mut session, &mut engine, "ไหน");
+        }
+        assert!(!session.is_composing());
+        session.reset();
+        firsts.push(first_row(&mut session, &mut engine, "popainai"));
+    }
+    assert_eq!(
+        firsts.last().map(String::as_str),
+        Some("พ่อไปไหน"),
+        "first rows after each round: {firsts:?}; memory:\n{}",
+        engine.export_memory()
+    );
+}
