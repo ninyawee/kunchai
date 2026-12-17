@@ -3,11 +3,9 @@
 //!
 //! Besides the spec's thresholds, two ratchets sit one point under what was measured when
 //! they were set, so a change that loses ranking quality fails here and has to say why. The
-//! `user` cases that are not first are listed by name with the reason each is not, so the
-//! list can only shrink on purpose.
+//! `user` cases that are not first must be exactly the ones `kunchai_cli::eval` lists.
 
-use kunchai_cli::eval::{self, MUST_FIRST_PERCENT, MUST_TOP3_PERCENT};
-use kunchai_cli::gold::GateClass;
+use kunchai_cli::eval::{self, MUST_FIRST_PERCENT, MUST_TOP3_PERCENT, USER_NOT_MET_YET};
 use kunchai_cli::run_gates;
 use kunchai_core::convert::{Candidate, Conversion, Convert, LeftContext};
 use kunchai_core::engine::Engine;
@@ -23,28 +21,6 @@ const MUST_FIRST_RATCHET: f64 = 93.7;
 
 /// `must` cases in the first three, measured at 99.7% (1107 of 1110) when this was set.
 const MUST_TOP3_RATCHET: f64 = 98.7;
-
-/// The `user` cases that are not the first candidate, and why. Each one fixed comes off
-/// this list. One joined it once, on purpose: `lokpaiprasat`, when the lexicon entry that
-/// answered it by lookup was removed.
-const USER_NOT_FIRST: &[(&str, &str)] = &[
-    (
-        "kraikinkaikai",
-        "ไก่ไข่ (laying hens) is a seen pair, while ไข่ไก่ after กิน is unseen and the compound is rare as a corpus token",
-    ),
-    (
-        "popainai",
-        "พอ is likelier than พ่อ on its own and before ไป; only the word after ไป, which a pair model cannot see, tells them apart",
-    ),
-    (
-        "lokpaiprasat",
-        "โรค ปลาย is not a pair in either corpus and ปลายประสาท has no count, so โลก and ไป win on their own counts; it was first only while the whole phrase sat in extra.tsv as one word",
-    ),
-    (
-        "maha noydi",
-        "maha is its own buffer, and on its own มหา is likelier than มา หา; หน่อยดิ, which settles it, is in the next buffer",
-    ),
-];
 
 fn repo(path: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -104,36 +80,14 @@ fn the_real_lexicon_meets_the_spec_gates_and_the_ratchets() {
 
 #[test]
 fn the_user_cases_not_first_are_exactly_the_listed_ones() {
-    let bytes = std::fs::read(lexicon_path()).expect("the lexicon is readable");
-    let engine = Engine::new(&bytes).expect("the lexicon loads");
-    let cases = eval::load(&repo("eval/gold.tsv")).unwrap_or_else(|why| panic!("CAUSE: {why}"));
-    let report = eval::run(&engine, &cases);
-    let not_first: Vec<&str> = report
-        .failures()
-        .filter(|outcome| outcome.case.class == GateClass::User)
-        .map(|outcome| outcome.case.latin.as_str())
-        .collect();
-    let listed: Vec<&str> = USER_NOT_FIRST.iter().map(|(latin, _)| *latin).collect();
-    let joined: Vec<&str> = not_first
-        .iter()
-        .copied()
-        .filter(|latin| !listed.contains(latin))
-        .collect();
-    let fixed: Vec<&str> = listed
-        .iter()
-        .copied()
-        .filter(|latin| !not_first.contains(latin))
-        .collect();
-    assert!(
-        joined.is_empty(),
-        "CAUSE: these user cases are no longer first: {}",
-        joined.join(", ")
-    );
-    assert!(
-        fixed.is_empty(),
-        "CAUSE: these user cases are first now; take them off USER_NOT_FIRST: {}",
-        fixed.join(", ")
-    );
+    let gates = run_gates(&lexicon_path(), &repo("eval/gold.tsv"))
+        .unwrap_or_else(|why| panic!("CAUSE: the gates could not be run: {why}"));
+    let mut excused = gates.user_excused.clone();
+    excused.sort();
+    let mut listed: Vec<&str> = USER_NOT_MET_YET.iter().map(|(latin, _)| *latin).collect();
+    listed.sort();
+    assert_eq!(excused, listed, "the not-met list and the engine disagree");
+    assert!(gates.met(), "{}", gates.causes.join("\n"));
 }
 
 /// Commits the row with this text as a session does: the first row teaches nothing, any

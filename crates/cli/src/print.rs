@@ -92,9 +92,13 @@ pub fn report(
 
     writeln!(out)?;
     writeln!(out, "gates")?;
+    let apart = match gates.user_excused.len() {
+        0 => String::new(),
+        excused => format!(" but the {excused} listed as not met yet"),
+    };
     writeln!(
         out,
-        "  user first   {} of {}, needs every one: {}",
+        "  user first   {} of {}, needs every one{apart}: {}",
         gates.user.first,
         gates.user.cases,
         verdict(gates.user_met())

@@ -356,7 +356,8 @@ fn with_no_lexicon_the_gate_fails_and_names_the_missing_lexicon_first() {
         ),
         "{err}"
     );
-    assert!(causes[1].contains("17 of 17 `user` cases"), "{err}");
+    // The four listed as not met yet are excused; the other thirteen are not first either.
+    assert!(causes[1].contains("13 of 17 `user` cases"), "{err}");
     assert!(causes[2].contains("missed by 85.0 points"), "{err}");
     assert!(causes[3].contains("missed by 95.0 points"), "{err}");
 }
