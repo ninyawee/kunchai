@@ -1,0 +1,48 @@
+//! Rankings on the real lexicon that a small one cannot show, because they turn on the
+//! counts. It reads the lexicon from `$KUNCHAI_LEXICON`, or else from `data/lexicon.bin`,
+//! which `cargo run --release -p kunchai-lexgen -- build` makes (CI builds it first).
+
+use kunchai_core::convert::{Convert, LeftContext};
+use kunchai_core::engine::Engine;
+use std::path::PathBuf;
+
+fn engine() -> Engine {
+    let path = std::env::var_os("KUNCHAI_LEXICON").map_or_else(
+        || PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../data/lexicon.bin"),
+        PathBuf::from,
+    );
+    let bytes = std::fs::read(&path).unwrap_or_else(|why| {
+        panic!(
+            "CAUSE: cannot read {} ({why}); build it with \
+             `cargo run --release -p kunchai-lexgen -- build`",
+            path.display()
+        )
+    });
+    Engine::new(&bytes).expect("the lexicon loads")
+}
+
+fn rows(engine: &Engine, latin: &str) -> Vec<String> {
+    let conversion = engine.convert(latin, &LeftContext::default());
+    conversion.full.into_iter().map(|row| row.text).collect()
+}
+
+#[test]
+fn u_is_read_as_u_before_it_is_read_as_ue() {
+    let engine = engine();
+    // eval/gold.tsv lines 26 and 27: ขึ้น was first by 0.02 nats.
+    for latin in ["kun", "khun"] {
+        assert_eq!(rows(&engine, latin)[0], "คุณ", "CAUSE: `{latin}`");
+    }
+}
+
+#[test]
+fn or_is_the_vowel_oo_before_it_is_o_and_a_final_n() {
+    let engine = engine();
+    // ขอ was fourth, behind คน read with its final n typed as r.
+    let kor = rows(&engine, "kor");
+    let at = |text: &str| kor.iter().position(|row| row == text);
+    assert!(
+        at("ขอ").is_some_and(|want| at("คน").is_none_or(|other| want < other)),
+        "CAUSE: {kor:?}"
+    );
+}
