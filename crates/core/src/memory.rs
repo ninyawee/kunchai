@@ -62,10 +62,11 @@ impl UserMemory {
     /// The highest count kept. Only whether a word was picked once or more matters.
     pub const MAX_COUNT: u32 = 16;
 
-    /// The most an entry can lift its word, in hundredths of a nat: 8 nats, a word about
-    /// three thousand times less likely. A buffer's ranking moves by at most this much for
-    /// each remembered word it can be read with, and not at all if it has none.
-    pub const MAX_LIFT: u32 = 800;
+    /// The most an entry can lift its word, in hundredths of a nat: 16 nats, enough for a
+    /// rare name in a phrase to pass the common word it sounds like. A buffer's ranking
+    /// moves by at most this much for each remembered word it can be read with, and not at
+    /// all if it has none.
+    pub const MAX_LIFT: u32 = 1600;
 
     /// The longest Thai text remembered, in bytes.
     pub const MAX_TEXT: usize = 256;
@@ -144,6 +145,38 @@ impl UserMemory {
         pick.lift = pick.lift.saturating_add(added).min(UserMemory::MAX_LIFT);
         pick.last = now;
         self.shrink_to(UserMemory::MAX_ENTRIES);
+    }
+
+    /// Makes the lift of an entry already recorded larger by `nats`, up to
+    /// [`UserMemory::MAX_LIFT`], without counting a pick. Returns whether it grew.
+    pub fn raise(&mut self, latin: &str, before: &str, text: &str, nats: f32) -> bool {
+        let Some(spelling) = UserMemory::spelling(latin) else {
+            return false;
+        };
+        let Some(pick) = self.picks.get_mut(&spelling).and_then(|picks| {
+            picks
+                .iter_mut()
+                .find(|pick| pick.before == before && pick.text == text)
+        }) else {
+            return false;
+        };
+        let added = (nats.max(0.0) * 100.0).ceil();
+        let added = if added.is_nan() { 0 } else { added as u32 };
+        let lift = pick.lift.saturating_add(added).min(UserMemory::MAX_LIFT);
+        let grew = lift > pick.lift;
+        pick.lift = lift;
+        grew
+    }
+
+    /// How many times `text` was picked for `latin` after `before`: 0 when never.
+    pub fn count(&self, latin: &str, before: &str, text: &str) -> u32 {
+        let Some(spelling) = UserMemory::spelling(latin) else {
+            return 0;
+        };
+        self.picks(&spelling)
+            .iter()
+            .find(|pick| pick.before == before && pick.text == text)
+            .map_or(0, |pick| pick.count)
     }
 
     /// Forgets that `text` was picked for `latin` after `before`, and returns the lift it
@@ -418,7 +451,7 @@ mod tests {
             entry(&memory, "kao", "ข้าว").map(|p| p.count),
             Some(UserMemory::MAX_COUNT)
         );
-        assert_eq!(memory.forget("kao", "", "ข้าว"), 8.0);
+        assert_eq!(memory.forget("kao", "", "ข้าว"), 16.0);
         assert_eq!(memory.forget("kao", "", "ข้าว"), 0.0);
         assert!(memory.is_empty());
     }
@@ -485,7 +518,7 @@ mod tests {
         ));
         assert_eq!(
             memory.export(),
-            "pa\t\tป่ะ\t3\t40\t7\npa\tไป\tป่า\t16\t800\t2\n"
+            "pa\t\tป่ะ\t3\t40\t7\npa\tไป\tป่า\t16\t1600\t2\n"
         );
         memory.import("not a memory at all");
         assert!(memory.is_empty());

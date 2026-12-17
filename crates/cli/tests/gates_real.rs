@@ -237,6 +237,61 @@ fn deliberate_picks_move_only_the_buffers_that_hold_what_they_taught() {
 }
 
 #[test]
+fn typing_the_gold_pieces_and_accepting_the_first_rows_teaches_nothing() {
+    // Through a session, as a user who never picks another row: Space until each piece is
+    // committed, one piece after another so each has the one before as its context.
+    let bytes = std::fs::read(lexicon_path()).expect("the lexicon is readable");
+    let mut engine = Engine::new(&bytes).expect("the lexicon loads");
+    let mut session = Session::new();
+    for _ in 0..2 {
+        for piece in gold_pieces() {
+            for letter in piece.chars() {
+                session.handle_key(Key::Char(letter), &mut engine);
+            }
+            for _ in 0..piece.len() + 1 {
+                if session.view().rows.is_empty() {
+                    break;
+                }
+                session.handle_key(Key::Space, &mut engine);
+            }
+        }
+    }
+    assert_eq!(
+        engine.export_memory(),
+        "",
+        "CAUSE: accepting first rows taught the engine"
+    );
+}
+
+#[test]
+fn every_reading_on_the_first_page_picked_twice_is_first() {
+    let bytes = std::fs::read(lexicon_path()).expect("the lexicon is readable");
+    let mut engine = Engine::new(&bytes).expect("the lexicon loads");
+    let mut checked = 0;
+    let mut late = Vec::new();
+    for piece in gold_pieces() {
+        engine.import_memory("");
+        let fresh = engine.convert(&piece, &LeftContext::default());
+        for row in fresh.full.iter().skip(1) {
+            engine.import_memory("");
+            pick(&mut engine, &piece, &row.text);
+            pick(&mut engine, &piece, &row.text);
+            checked += 1;
+            if engine.convert(&piece, &LeftContext::default()).full[0].text != row.text {
+                late.push(format!("{piece} {}", row.text));
+            }
+        }
+    }
+    assert!(checked > 4000, "{checked}");
+    assert!(
+        late.is_empty(),
+        "CAUSE: {} of {checked} readings are not first after two picks, such as {:?}",
+        late.len(),
+        &late[..late.len().min(10)]
+    );
+}
+
+#[test]
 fn accepting_the_first_row_never_pushes_the_right_answer_off_the_page() {
     // The live test's case: kraikinkaikai accepted with Space five times, through a session.
     let bytes = std::fs::read(lexicon_path()).expect("the lexicon is readable");

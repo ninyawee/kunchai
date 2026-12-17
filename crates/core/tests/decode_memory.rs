@@ -385,3 +385,85 @@ fn a_pick_made_after_a_word_is_learned_for_the_letters_it_was_made_on() {
     pick_after(&mut engine, "pa", &after("ใน"), "ป่ะ");
     assert_eq!(engine.convert("pa", &after("ใน")).full[0].text, "ป่ะ");
 }
+
+#[test]
+fn committing_the_first_word_alone_keeps_what_was_taught_for_the_rest() {
+    let mut engine = forest_aunt_or_particle().engine();
+    pick(&mut engine, "paipa", "ไปป่ะ");
+    pick(&mut engine, "paipa", "ไปป่ะ");
+    assert_eq!(first(&engine, "paipa"), "ไปป่ะ");
+    let taught = engine.export_memory();
+    // Commit word by word: the row of ไป alone, over the first row, which agrees with it.
+    let conversion = convert(&engine, "paipa");
+    let alone = (conversion.prefix.iter())
+        .find(|row| row.text == "ไป")
+        .expect("ไป is offered alone")
+        .clone();
+    engine.learn("paipa", &alone, conversion.full.first());
+    assert_eq!(engine.export_memory(), taught);
+    assert_eq!(first(&engine, "paipa"), "ไปป่ะ");
+}
+
+fn he_enter_or_rice() -> Lex {
+    Lex::new()
+        .word("เขา", "khaw", 3000)
+        .word("เข้า", "khaw", 1500)
+        .word("ข้าว", "kha:w", 800)
+        .word("ไป", "pay", 3000)
+}
+
+#[test]
+fn a_pick_after_another_word_leaves_the_word_taught_for_any_word_before() {
+    let mut engine = he_enter_or_rice().engine();
+    assert_eq!(first(&engine, "kao"), "เขา");
+    pick(&mut engine, "kao", "ข้าว");
+    pick(&mut engine, "kao", "ข้าว");
+    assert_eq!(first(&engine, "kao"), "ข้าว");
+    // After ไป the user wants เข้า, once.
+    pick_after(&mut engine, "kao", &after("ไป"), "เข้า");
+    let memory = engine.export_memory();
+    assert!(memory.contains("kao\t\tข้าว\t2\t"), "{memory}");
+    assert!(memory.contains("kao\tไป\tเข้า\t1\t"), "{memory}");
+    assert_eq!(first(&engine, "kao"), "ข้าว");
+    pick_after(&mut engine, "kao", &after("ไป"), "เข้า");
+    assert_eq!(engine.convert("kao", &after("ไป")).full[0].text, "เข้า");
+    assert_eq!(first(&engine, "kao"), "ข้าว");
+}
+
+#[test]
+fn reporting_the_row_that_already_leads_teaches_nothing_even_without_the_first_choice() {
+    let mut engine = forest_aunt_or_particle().engine();
+    for latin in ["pa", "paipa", "naipa", "paipapa"] {
+        let conversion = convert(&engine, latin);
+        // The whole first row, and its first word alone, given only the part it uses.
+        let best = conversion.full[0].clone();
+        engine.learn(latin, &best, None);
+        let mut lead = best.clone();
+        lead.words.truncate(1);
+        lead.text = lead.words[0].text.clone();
+        lead.latin_len = lead.words[0].latin.end;
+        let used = &latin[..lead.latin_len];
+        let _ = convert(&engine, latin);
+        engine.learn(used, &lead, None);
+    }
+    assert_eq!(engine.export_memory(), "");
+}
+
+#[test]
+fn a_row_picked_twice_is_first_even_when_a_rival_shares_its_new_word() {
+    // อ่านไหน over อันไหน: lifting อ่าน alone also lifts อ่านใน, which then leads; the
+    // second pick must still make อ่านไหน first.
+    let engine = Lex::new()
+        .word("อัน", "an", 3000)
+        .word("อ่าน", "a:n", 300)
+        .word("ไหน", "nay", 1000)
+        .word("ใน", "nay", 3000)
+        .pair("อัน", "ไหน", 2000)
+        .pair("อ่าน", "ใน", 30)
+        .engine();
+    let mut engine = engine;
+    assert_eq!(first(&engine, "annai"), "อันไหน");
+    pick(&mut engine, "annai", "อ่านไหน");
+    pick(&mut engine, "annai", "อ่านไหน");
+    assert_eq!(first(&engine, "annai"), "อ่านไหน");
+}

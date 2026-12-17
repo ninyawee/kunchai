@@ -239,7 +239,9 @@ fn learning_anything_keeps_conversions_well_formed_and_spellable() {
         engine.learn(&latin, &stray, None);
         latins.push(latin);
     }
-    assert!(engine.memory().len() > 300);
+    // Rows that already lead, and the words a row shares with the one that leads, teach
+    // nothing.
+    assert!(engine.memory().len() > 100, "{}", engine.memory().len());
     for latin in &latins {
         let conversion = engine.convert(latin, &left);
         check(&engine, latin, &left, &conversion);

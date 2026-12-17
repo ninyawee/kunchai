@@ -82,11 +82,12 @@ pub struct Weights {
     /// Multiplies the cost of a sentence ending after the buffer's last word. Below 1 because
     /// a buffer often ends in the middle of a sentence; 0 turns the score off.
     pub end_weight: f32,
-    /// How far ahead of the engine's first choice a reading the user picked over it is put:
-    /// the words that differ are lifted, between them, by what the pick cost more plus this.
+    /// How far ahead of the reading in its way a reading the user picked is put: the words
+    /// that tell them apart are lifted, between them, by what the pick cost more plus this.
     pub memory_margin: f32,
-    /// The part of that lift a word gets on its first pick, from 0 to 1. The second pick
-    /// tops it up to all of it.
+    /// The part of that lift words never picked before get on a first pick while the
+    /// engine's own first choice still leads, from 0 to 1. A second pick lifts them until
+    /// the pick leads.
     pub memory_once: f32,
 }
 
@@ -489,6 +490,16 @@ impl Decoder<'_> {
             .map_or(NO_CONTEXT, |word| word.0)
     }
 
+    /// The lexicon word the buffer follows, as text: empty when there is none or the
+    /// buffer starts a sentence.
+    pub(crate) fn word_before_text(&self, left: &LeftContext) -> String {
+        match self.word_before(left) {
+            NO_CONTEXT => String::new(),
+            word if word == self.lexicon.boundary() => String::new(),
+            word => self.lexicon.text(WordId(word)).to_string(),
+        }
+    }
+
     fn candidate_word(&self, buffer: &Buffer, edge: &Edge) -> CandidateWord {
         CandidateWord {
             text: self.lexicon.text(WordId(edge.word)).to_string(),
@@ -511,10 +522,18 @@ impl Decoder<'_> {
     }
 
     /// Lists first the word the user settled on for exactly these letters, if the buffer can
-    /// spell it: see `UserMemory::favourite`.
+    /// spell it: see `UserMemory::favourite`. A pick made after the very word the buffer
+    /// follows overrides it: the user chose that word in this context.
     fn put_favourite_first(&self, buffer: &Buffer, prev: u32, full: &mut Vec<Candidate>) {
-        if self.memory.picks(buffer.letters()).is_empty() {
+        let picks = self.memory.picks(buffer.letters());
+        if picks.is_empty() {
             return;
+        }
+        if prev != NO_CONTEXT && prev != self.lexicon.boundary() {
+            let before = self.lexicon.text(WordId(prev));
+            if picks.iter().any(|pick| pick.before == before) {
+                return;
+            }
         }
         let mut uncapped = None;
         let mut spelled = |text: &str| -> Option<Candidate> {
