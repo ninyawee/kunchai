@@ -1,13 +1,14 @@
 //! Picks on the real lexicon: every row on the first page of every piece of `eval/gold.tsv`,
 //! picked twice through a session by its digit, with no word before.
 //!
-//! It reads the lexicon from `$KUNCHAI_LEXICON`, or else from `data/lexicon.bin`, which
-//! `cargo run --release -p kunchai-lexgen -- build` makes (CI builds it before the tests).
-//! Run with `--nocapture` to see the counts.
+//! It builds the lexicon from `data/sources` for itself, as `gates_real.rs` does, so it needs
+//! no file made beforehand. Run with `--nocapture` to see the counts.
 
+use kunchai_cli::eval;
 use kunchai_core::convert::{Candidate, Conversion, Convert};
 use kunchai_core::engine::Engine;
 use kunchai_core::session::{Key, Session};
+use kunchai_lexgen::{Settings, write_lexicon};
 use std::path::PathBuf;
 use std::sync::OnceLock;
 use std::thread;
@@ -18,19 +19,21 @@ fn repo(path: &str) -> PathBuf {
         .join(path)
 }
 
+/// The real lexicon, built once for this test run from the committed snapshots.
 fn lexicon_bytes() -> &'static [u8] {
     static BYTES: OnceLock<Vec<u8>> = OnceLock::new();
     BYTES.get_or_init(|| {
-        let path = std::env::var_os("KUNCHAI_LEXICON")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| repo("data/lexicon.bin"));
-        std::fs::read(&path).unwrap_or_else(|why| {
-            panic!(
-                "CAUSE: cannot read {} ({why}); build it with \
-                 `cargo run --release -p kunchai-lexgen -- build`",
-                path.display()
-            )
-        })
+        let out = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("learn-lexicon.bin");
+        let sources = repo("data/sources");
+        write_lexicon(
+            &sources.to_string_lossy(),
+            &out.to_string_lossy(),
+            &Settings::default(),
+        )
+        .unwrap_or_else(|why| {
+            panic!("CAUSE: the lexicon could not be built from data/sources: {why}")
+        });
+        std::fs::read(&out).expect("the lexicon just built is readable")
     })
 }
 
@@ -40,12 +43,14 @@ fn engine() -> Engine {
 
 /// Every space-separated piece of the typed column of `eval/gold.tsv`, once each.
 fn gold_pieces() -> Vec<String> {
-    let text = std::fs::read_to_string(repo("eval/gold.tsv")).expect("eval/gold.tsv is readable");
-    let mut pieces: Vec<String> = text
-        .lines()
-        .filter(|line| !line.starts_with('#') && !line.trim().is_empty())
-        .filter_map(|line| line.split('\t').next())
-        .flat_map(|latin| latin.split(' ').map(str::to_string).collect::<Vec<_>>())
+    let cases = eval::load(&repo("eval/gold.tsv")).expect("eval/gold.tsv loads");
+    let mut pieces: Vec<String> = (cases.iter())
+        .flat_map(|case| {
+            case.latin
+                .split(' ')
+                .map(str::to_string)
+                .collect::<Vec<_>>()
+        })
         .filter(|piece| {
             !piece.is_empty()
                 && (piece.bytes()).all(|byte| byte.is_ascii_alphabetic() || byte == b'\'')
@@ -340,10 +345,10 @@ fn report(prev: Option<&str>, outcome: &Outcome) {
 
 /// Docs/spec.md, "Decoder": a row of the whole buffer is first after at most two picks; a
 /// word picked from the start of the buffer is first for its own letters; and a pick moves
-/// little else. Measured with no word before on 2026-12-18 (see the pull request): 4,088
-/// whole rows all first, 877 start rows all first for their letters, and 391 other pieces
-/// moved whose first reading held the taught letters inside a word, against 2,174 before
-/// start rows were limited to their own letters. A first pick put a third text first after
+/// little else. Measured with no word before on 2026-12-18 (see the pull request): 4,084
+/// whole rows all first, 877 start rows all first for their letters, and 390 other pieces
+/// moved whose first reading held the taught letters inside a word, against about 2,170
+/// before start rows were limited to their own letters. A first pick put a third text first after
 /// 20 picks before, and after none now.
 #[test]
 fn a_first_page_row_picked_twice_is_first_where_it_was_taught_and_moves_little_else() {
@@ -380,7 +385,7 @@ fn a_first_page_row_picked_twice_is_first_where_it_was_taught_and_moves_little_e
 
 /// Ratchets on the counts above, as measured.
 const INSIDE_AFTER_START: usize = 17;
-const INSIDE_ALL: usize = 391;
+const INSIDE_ALL: usize = 390;
 
 /// The same after ไป, for the report: `--ignored --nocapture`. Words picked from the start
 /// of the buffer that begin no reading of it have no lift and so are not first for their

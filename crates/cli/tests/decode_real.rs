@@ -1,24 +1,29 @@
 //! Rankings on the real lexicon that a small one cannot show, because they turn on the
-//! counts. It reads the lexicon from `$KUNCHAI_LEXICON`, or else from `data/lexicon.bin`,
-//! which `cargo run --release -p kunchai-lexgen -- build` makes (CI builds it first).
+//! counts. It builds the lexicon from `data/sources` for itself, as `gates_real.rs` does.
 
 use kunchai_core::convert::{Convert, LeftContext};
 use kunchai_core::engine::Engine;
+use kunchai_lexgen::{Settings, write_lexicon};
 use std::path::PathBuf;
+use std::sync::OnceLock;
 
 fn engine() -> Engine {
-    let path = std::env::var_os("KUNCHAI_LEXICON").map_or_else(
-        || PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../data/lexicon.bin"),
-        PathBuf::from,
-    );
-    let bytes = std::fs::read(&path).unwrap_or_else(|why| {
-        panic!(
-            "CAUSE: cannot read {} ({why}); build it with \
-             `cargo run --release -p kunchai-lexgen -- build`",
-            path.display()
+    static BYTES: OnceLock<Vec<u8>> = OnceLock::new();
+    let bytes = BYTES.get_or_init(|| {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let out = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("decode-lexicon.bin");
+        let sources = root.join("data/sources");
+        write_lexicon(
+            &sources.to_string_lossy(),
+            &out.to_string_lossy(),
+            &Settings::default(),
         )
+        .unwrap_or_else(|why| {
+            panic!("CAUSE: the lexicon could not be built from data/sources: {why}")
+        });
+        std::fs::read(&out).expect("the lexicon just built is readable")
     });
-    Engine::new(&bytes).expect("the lexicon loads")
+    Engine::new(bytes).expect("the lexicon loads")
 }
 
 fn rows(engine: &Engine, latin: &str) -> Vec<String> {
