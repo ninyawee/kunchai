@@ -1,0 +1,169 @@
+//! What the commands print.
+
+use crate::chunks::{Chunk, joined};
+use crate::eval::{Gates, MUST_FIRST_PERCENT, MUST_TOP3_PERCENT, Report, Tally};
+use crate::gold::{GateClass, Kind};
+use kunchai_core::convert::{Candidate, MAX_BUFFER};
+use std::io::{self, Write};
+
+/// Prints, for each piece of a converted line, its full readings with their costs and its
+/// prefix readings, then the converted line on a line of its own.
+pub fn decode(chunks: &[Chunk], out: &mut dyn Write) -> io::Result<()> {
+    for chunk in chunks.iter().filter(|chunk| !chunk.latin.is_empty()) {
+        let Some(left) = &chunk.left else {
+            writeln!(
+                out,
+                "{}  (not given to the engine: more than {MAX_BUFFER} letters, or something other than letters and apostrophes)",
+                chunk.latin
+            )?;
+            writeln!(out, "  kept as typed")?;
+            continue;
+        };
+        let context = match (&left.last_word, left.at_start) {
+            (Some(word), _) => format!("after {word}"),
+            (None, true) => "at the start of a sentence".to_string(),
+            (None, false) => "left context unknown".to_string(),
+        };
+        writeln!(out, "{}  ({context})", chunk.latin)?;
+
+        if chunk.conversion.full.is_empty() {
+            writeln!(out, "  no full reading: kept as typed")?;
+        }
+        for (rank, candidate) in chunk.conversion.full.iter().enumerate() {
+            writeln!(
+                out,
+                "  full   {:>2}  {}  cost {:.2}  {}",
+                rank + 1,
+                candidate.text,
+                candidate.cost,
+                spans(candidate, &chunk.latin)
+            )?;
+        }
+        for candidate in &chunk.conversion.prefix {
+            writeln!(
+                out,
+                "  prefix     {}  cost {:.2}  {}",
+                candidate.text,
+                candidate.cost,
+                spans(candidate, &chunk.latin)
+            )?;
+        }
+    }
+    writeln!(out, "{}", joined(chunks))
+}
+
+/// Each word of a candidate with the letters it was read from: `krai=ใคร kin=กิน`.
+fn spans(candidate: &Candidate, latin: &str) -> String {
+    candidate
+        .words
+        .iter()
+        .map(|word| {
+            let letters = latin.get(word.latin.clone()).unwrap_or("?");
+            format!("{letters}={}", word.text)
+        })
+        .collect::<Vec<String>>()
+        .join(" ")
+}
+
+/// Prints an evaluation run: the counts per gate class, per kind and overall, where the
+/// gates stand, and every case whose expected text was not first with what came first.
+pub fn report(
+    heading: &str,
+    report: &Report,
+    gates: &Gates,
+    out: &mut dyn Write,
+) -> io::Result<()> {
+    writeln!(out, "{heading}")?;
+    writeln!(out)?;
+    writeln!(
+        out,
+        "{:<16}{:>6}  {:>14}  {:>14}",
+        "", "cases", "first", "top 3"
+    )?;
+    for class in GateClass::ALL {
+        row(&format!("class {}", class.tag()), report.class(class), out)?;
+    }
+    for kind in Kind::ALL {
+        row(&format!("kind {}", kind.tag()), report.kind(kind), out)?;
+    }
+    row("all", report.all(), out)?;
+
+    writeln!(out)?;
+    writeln!(out, "gates")?;
+    writeln!(
+        out,
+        "  user first   {} of {}, needs every one: {}",
+        gates.user.first,
+        gates.user.cases,
+        verdict(gates.user_met())
+    )?;
+    writeln!(
+        out,
+        "  must first   {} of {} ({}), needs {MUST_FIRST_PERCENT}%: {}",
+        gates.must.first,
+        gates.must.cases,
+        shown(gates.must.first_percent()),
+        verdict(gates.must_first_met())
+    )?;
+    writeln!(
+        out,
+        "  must top 3   {} of {} ({}), needs {MUST_TOP3_PERCENT}%: {}",
+        gates.must.top3,
+        gates.must.cases,
+        shown(gates.must.top3_percent()),
+        verdict(gates.must_top3_met())
+    )?;
+
+    let failures: Vec<_> = report.failures().collect();
+    writeln!(out)?;
+    if failures.is_empty() {
+        return writeln!(out, "every case was first");
+    }
+    writeln!(
+        out,
+        "not first: {} of {} cases (line, tags, typed, expected, got)",
+        failures.len(),
+        report.outcomes.len()
+    )?;
+    for outcome in failures {
+        writeln!(
+            out,
+            "  {}\t{},{}\t{}\t{}\t{}{}",
+            outcome.case.line,
+            outcome.case.class.tag(),
+            outcome.case.kind.tag(),
+            outcome.case.latin,
+            outcome.case.thai,
+            outcome.got,
+            if outcome.top3 {
+                "\t(in the first 3)"
+            } else {
+                ""
+            }
+        )?;
+    }
+    Ok(())
+}
+
+fn row(name: &str, tally: Tally, out: &mut dyn Write) -> io::Result<()> {
+    writeln!(
+        out,
+        "{name:<16}{:>6}  {:>6} {:>7}  {:>6} {:>7}",
+        tally.cases,
+        tally.first,
+        shown(tally.first_percent()),
+        tally.top3,
+        shown(tally.top3_percent())
+    )
+}
+
+fn shown(percent: Option<f64>) -> String {
+    match percent {
+        Some(percent) => format!("{percent:.1}%"),
+        None => "-".to_string(),
+    }
+}
+
+fn verdict(met: bool) -> &'static str {
+    if met { "met" } else { "NOT MET" }
+}
