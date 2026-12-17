@@ -17,7 +17,9 @@
 //!    - composition: the fewest dictionary words, each at least two characters long, that
 //!      spell it exactly, their readings joined; never for a word whose first rule reading has
 //!      one syllable (one written syllable). When every piece has at least
-//!      `Settings::long_piece_chars` characters, composition wins however many pieces there are;
+//!      `Settings::long_piece_chars` characters, composition wins however many pieces there are,
+//!      and the rule readings that only add open short-a syllables to a composed one are kept
+//!      after it (the linking cha of เสด็จพระราชดำเนิน, which ราช alone lacks);
 //!    - rules: `g2p`'s first reading, plus those alternatives that only add or only drop open
 //!      short-a syllables, each with its cost difference to the first as penalty.
 //!
@@ -636,11 +638,26 @@ pub fn run(
                     settings.join_cost * (pieces.len() - 1) as f32
                 };
                 let readings = composed_readings(word, &pieces, &dictionary, settings.max_composed);
-                (cost, readings)
+                (cost, readings, pieces.iter().all(long))
             })
         };
         let chosen = match composed {
-            Some((cost, readings)) if rules.is_empty() || cost <= settings.rules_cost => {
+            Some((cost, mut readings, all_long))
+                if rules.is_empty() || cost <= settings.rules_cost =>
+            {
+                // The pieces' free forms lack the linking syllables a compound may have (ราช
+                // in เสด็จพระราชดำเนิน is raːt alone, raːt.t͡ɕʰa inside): a rule reading that
+                // only adds open short-a syllables to a composed one is kept too.
+                if all_long {
+                    for rule in &rules {
+                        let links = |c: &Reading| {
+                            rule.syls.len() > c.syls.len() && adds_short_a(&c.syls, &rule.syls)
+                        };
+                        if readings.iter().any(links) {
+                            push_reading(&mut readings, rule.syls.clone(), rule.penalty);
+                        }
+                    }
+                }
                 Some((Source::Composed, readings))
             }
             _ if !rules.is_empty() => Some((Source::Rules, rules)),

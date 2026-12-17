@@ -70,3 +70,30 @@ fn chat_and_profane_words_are_words_with_their_counts() {
     assert!(lexicon.find("อุป").is_none());
     assert!(lexicon.find("รอ").is_some());
 }
+
+/// The word's readings, as `syllables@penalty`.
+fn readings_of(lexicon: &kunchai_core::lexicon::Lexicon, word: &str) -> Vec<String> {
+    let id = lexicon
+        .find(word)
+        .unwrap_or_else(|| panic!("{word} is not a word"));
+    lexicon
+        .readings(id)
+        .map(|(syls, penalty)| format!("{}@{penalty}", kunchai_core::phon::show(syls)))
+        .collect()
+}
+
+#[test]
+fn composed_compounds_keep_their_linking_syllables() {
+    use kunchai_core::lexicon::Lexicon;
+    let (_, bytes) = build_lexicon(&sources(), &Settings::default()).expect("the build");
+    let lexicon = Lexicon::from_bytes(&bytes).expect("the lexicon loads");
+    // ราช alone is raːt; inside these compounds it is said raːt.t͡ɕʰa, as `sadetpraratchadamnoen`
+    // types it. Composing from the pieces alone loses the cha.
+    for (word, said) in [
+        ("เสด็จพระราชดำเนิน", "sa.det.pʰra.raːt.t͡ɕʰa.dam.nɤːn@0"),
+        ("แปรพระราชฐาน", "prɛː.pʰra.raːt.t͡ɕʰa.tʰaːn@0"),
+    ] {
+        let readings = readings_of(&lexicon, word);
+        assert!(readings.iter().any(|r| r == said), "{word}: {readings:?}");
+    }
+}

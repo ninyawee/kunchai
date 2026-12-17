@@ -112,6 +112,12 @@ fn toy_g2p(word: &str, k: usize) -> Vec<Reading> {
         "มีตา" => vec![reading("mii.taa", 0.0)],
         "คนดีมีตา" => vec![reading("kon.dii.mii.taa", 0.0)],
         "ไข่ไก่" => vec![reading("kay.kay", 0.0)],
+        // A compound with a linking syllable its pieces lack (as เสด็จพระราชดำเนิน's cha).
+        "คนมีตาดี" => vec![
+            reading("kon.na.mii.taa.dii", 0.0),
+            reading("kon.mii.taa.dii", 0.05),
+            reading("kan.mii.taa.dii", 1.0),
+        ],
         "มั้ย" => vec![reading("may", 0.0)],
         // Single letters read as their names, as the real g2p does.
         "ก" => vec![reading("koo", 0.0)],
@@ -454,6 +460,33 @@ fn many_long_pieces_still_compose() {
     let report = run(&sources, &TOY, &long_pieces, &mut sink).unwrap();
     assert_eq!(sink.readings_of("คนดีมีตา"), ["ka.ka.ka.ka@0"]);
     assert_eq!(report.by_source.get(&Source::Rules), None);
+}
+
+#[test]
+fn composed_compounds_keep_the_rules_linking_syllables() {
+    // The pieces read kon, mii, taa, dii; the compound is said kon.na.mii.taa.dii. The
+    // composed reading comes first, the rule reading that only adds the linking na is kept,
+    // and the rule reading that changes a vowel is not.
+    let sources = Sources {
+        words: words(&["คน", "มี", "ตา", "ดี", "คนมีตาดี"]),
+        wiktionary: vec![
+            wikt("คน", "", "/kon/", &[]),
+            wikt("มี", "", "/mii/", &[]),
+            wikt("ตา", "", "/taa/", &[]),
+            wikt("ดี", "", "/dii/", &[]),
+        ],
+        ..Sources::default()
+    };
+    let long_pieces = Settings {
+        long_piece_chars: 2,
+        ..Settings::default()
+    };
+    let mut sink = Recorder::default();
+    run(&sources, &TOY, &long_pieces, &mut sink).unwrap();
+    assert_eq!(
+        sink.readings_of("คนมีตาดี"),
+        ["kon.mii.taa.dii@0", "kon.na.mii.taa.dii@0"]
+    );
 }
 
 #[test]
