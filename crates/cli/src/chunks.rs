@@ -150,7 +150,14 @@ mod tests {
             conversion
         }
 
-        fn learn(&mut self, _latin: &str, _picked: &Candidate, _over: Option<&Candidate>) {}
+        fn learn(
+            &mut self,
+            _latin: &str,
+            _left: &LeftContext,
+            _picked: &Candidate,
+            _over: Option<&Candidate>,
+        ) {
+        }
     }
 
     /// What a session converts its first buffer with.

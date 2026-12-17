@@ -172,12 +172,19 @@ impl Convert for NoEngine {
         Conversion::default()
     }
 
-    fn learn(&mut self, _latin: &str, _picked: &Candidate, _over: Option<&Candidate>) {}
+    fn learn(
+        &mut self,
+        _latin: &str,
+        _left: &LeftContext,
+        _picked: &Candidate,
+        _over: Option<&Candidate>,
+    ) {
+    }
 }
 
 /// One call to `learn`, kept until the next save so it can be applied again on top of what
 /// another process wrote to the memory file meanwhile.
-type Pick = (String, Candidate, Option<Candidate>);
+type Pick = (String, LeftContext, Candidate, Option<Candidate>);
 
 /// The most picks kept between two saves. Past it the oldest are dropped: a merge with
 /// another process's file then misses them, nothing worse.
@@ -196,13 +203,23 @@ impl Convert for Learning {
         self.inner.convert(latin, left)
     }
 
-    fn learn(&mut self, latin: &str, picked: &Candidate, over: Option<&Candidate>) {
-        self.inner.learn(latin, picked, over);
+    fn learn(
+        &mut self,
+        latin: &str,
+        left: &LeftContext,
+        picked: &Candidate,
+        over: Option<&Candidate>,
+    ) {
+        self.inner.learn(latin, left, picked, over);
         if self.since_save.len() == PICKS_KEPT {
             self.since_save.remove(0);
         }
-        self.since_save
-            .push((latin.to_string(), picked.clone(), over.cloned()));
+        self.since_save.push((
+            latin.to_string(),
+            left.clone(),
+            picked.clone(),
+            over.cloned(),
+        ));
         self.changed = true;
     }
 
@@ -440,8 +457,8 @@ impl Host {
                 Err(e) if is_missing(&e) => None,
                 Err(e) => Some(e.to_string()),
             };
-            for (latin, picked, over) in &learning.since_save {
-                learning.inner.learn(latin, picked, over.as_ref());
+            for (latin, left, picked, over) in &learning.since_save {
+                learning.inner.learn(latin, left, picked, over.as_ref());
             }
             text = learning.inner.export_memory();
             if let Some(bad) = bad {

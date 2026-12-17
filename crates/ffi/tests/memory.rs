@@ -47,7 +47,13 @@ impl Convert for Remembers {
         }
     }
 
-    fn learn(&mut self, latin: &str, picked: &Candidate, _over: Option<&Candidate>) {
+    fn learn(
+        &mut self,
+        latin: &str,
+        _left: &LeftContext,
+        picked: &Candidate,
+        _over: Option<&Candidate>,
+    ) {
         self.lines.push(format!("{latin}\t{}", picked.text));
     }
 
@@ -446,8 +452,14 @@ impl Convert for CountsExports {
     fn convert(&self, latin: &str, left: &LeftContext) -> Conversion {
         self.inner.convert(latin, left)
     }
-    fn learn(&mut self, latin: &str, picked: &Candidate, over: Option<&Candidate>) {
-        self.inner.learn(latin, picked, over);
+    fn learn(
+        &mut self,
+        latin: &str,
+        left: &LeftContext,
+        picked: &Candidate,
+        over: Option<&Candidate>,
+    ) {
+        self.inner.learn(latin, left, picked, over);
     }
     fn export_memory(&self) -> String {
         self.exports.set(self.exports.get() + 1);

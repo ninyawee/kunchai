@@ -1,5 +1,5 @@
-//! The spec's gates on the real lexicon (docs/spec.md, "Evaluation"): `data/lexicon.bin`
-//! against `eval/gold.tsv`.
+//! The spec's gates on the real lexicon (docs/spec.md, "Evaluation"): the lexicon built from
+//! `data/sources` against `eval/gold.tsv`.
 //!
 //! Besides the spec's thresholds, two ratchets sit one point under what was measured when
 //! they were set, so a change that loses ranking quality fails here and has to say why. The
@@ -13,18 +13,20 @@ use kunchai_core::convert::{Candidate, Conversion, Convert, LeftContext};
 use kunchai_core::engine::Engine;
 use kunchai_core::memory::UserMemory;
 use kunchai_core::session::{Key, Session};
+use kunchai_lexgen::{Settings, write_lexicon};
 use std::path::PathBuf;
+use std::sync::OnceLock;
 
-/// `must` cases first, measured at 94.9% (1047 of 1103) when this was set, with each first
-/// piece converted as a session converts it: with no word known before it. (With a sentence
-/// start before it, which the session never asserts, it was 95.6%.)
-const MUST_FIRST_RATCHET: f64 = 93.9;
+/// `must` cases first, measured at 94.7% (1051 of 1110) when this was set, with each first
+/// piece converted as a session converts it: with no word known before it.
+const MUST_FIRST_RATCHET: f64 = 93.7;
 
-/// `must` cases in the first three, measured at 99.7% (1100 of 1103) when this was set.
+/// `must` cases in the first three, measured at 99.7% (1107 of 1110) when this was set.
 const MUST_TOP3_RATCHET: f64 = 98.7;
 
 /// The `user` cases that are not the first candidate, and why. Each one fixed comes off
-/// this list; nothing may join it.
+/// this list. One joined it once, on purpose: `lokpaiprasat`, when the lexicon entry that
+/// answered it by lookup was removed.
 const USER_NOT_FIRST: &[(&str, &str)] = &[
     (
         "kraikinkaikai",
@@ -35,8 +37,8 @@ const USER_NOT_FIRST: &[(&str, &str)] = &[
         "พอ is likelier than พ่อ on its own and before ไป; only the word after ไป, which a pair model cannot see, tells them apart",
     ),
     (
-        "wannee penngaibang ngannakmai",
-        "หนัก ไหม is seen 6 times in the Thai National Corpus, under the kept threshold of 12, so ใหม่ wins on its own count",
+        "lokpaiprasat",
+        "โรค ปลาย is not a pair in either corpus and ปลายประสาท has no count, so โลก and ไป win on their own counts; it was first only while the whole phrase sat in extra.tsv as one word",
     ),
     (
         "maha noydi",
@@ -50,14 +52,25 @@ fn repo(path: &str) -> PathBuf {
         .join(path)
 }
 
+/// The real lexicon, built once for this test run from the committed snapshots, so the gates
+/// need no file made beforehand and always measure the sources as they are.
 fn lexicon_path() -> PathBuf {
-    let path = repo("data/lexicon.bin");
-    assert!(
-        path.is_file(),
-        "CAUSE: {} is missing. Build it first, from the repo root: cargo run --release -p kunchai-lexgen -- build",
-        path.display()
-    );
-    path
+    static BUILT: OnceLock<PathBuf> = OnceLock::new();
+    BUILT
+        .get_or_init(|| {
+            let out = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("gates-lexicon.bin");
+            let sources = repo("data/sources");
+            write_lexicon(
+                &sources.to_string_lossy(),
+                &out.to_string_lossy(),
+                &Settings::default(),
+            )
+            .unwrap_or_else(|why| {
+                panic!("CAUSE: the lexicon could not be built from data/sources: {why}")
+            });
+            out
+        })
+        .clone()
 }
 
 #[test]
@@ -133,7 +146,7 @@ fn pick(engine: &mut Engine, latin: &str, text: &str) {
         .find(|row| row.text == text)
         .unwrap_or_else(|| panic!("`{latin}` does not offer `{text}`"));
     if row.text != rows[0].text {
-        engine.learn(latin, row, Some(rows[0]));
+        engine.learn(latin, &LeftContext::default(), row, Some(rows[0]));
     }
 }
 

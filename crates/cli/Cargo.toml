@@ -17,3 +17,6 @@ workspace = true
 [dependencies]
 kunchai-core.workspace = true
 kunchai-ffi = { path = "../ffi" }
+
+[dev-dependencies]
+kunchai-lexgen = { path = "../lexgen" }

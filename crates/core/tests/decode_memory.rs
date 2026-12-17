@@ -29,7 +29,7 @@ fn pick_after(engine: &mut Engine, latin: &str, left: &LeftContext, text: &str) 
     if over.as_ref() == Some(&candidate) {
         return;
     }
-    engine.learn(latin, &candidate, over.as_ref());
+    engine.learn(latin, left, &candidate, over.as_ref());
 }
 
 fn pick(engine: &mut Engine, latin: &str, text: &str) {
@@ -67,7 +67,7 @@ fn picking_the_first_row_teaches_nothing() {
     for latin in ["pa", "paipa", "naipa"] {
         let conversion = convert(&engine, latin);
         let best = &conversion.full[0];
-        engine.learn(latin, best, Some(best));
+        engine.learn(latin, &LeftContext::default(), best, Some(best));
     }
     assert_eq!(engine.export_memory(), "");
 }
@@ -193,8 +193,8 @@ fn a_remembered_word_keeps_the_cost_of_sharing_its_last_consonant() {
         .engine();
     let gap = sharing_gap(&engine);
     let wan = convert(&engine, "wan").full[0].clone();
-    engine.learn("wan", &wan, None);
-    engine.learn("wan", &wan, None);
+    engine.learn("wan", &LeftContext::default(), &wan, None);
+    engine.learn("wan", &LeftContext::default(), &wan, None);
     assert!((sharing_gap(&engine) - gap).abs() < 1e-3);
 }
 
@@ -278,12 +278,12 @@ fn without_the_engines_first_choice_two_picks_still_make_a_word_first() {
         .find(|c| c.text == "ป่ะ")
         .expect("offered")
         .clone();
-    engine.learn("pa", &particle, None);
-    engine.learn("pa", &particle, None);
+    engine.learn("pa", &LeftContext::default(), &particle, None);
+    engine.learn("pa", &LeftContext::default(), &particle, None);
     assert_eq!(first(&engine, "pa"), "ป่ะ");
     // More of the same lifts it no further.
     let lift = engine.memory().picks("pa")[0].lift;
-    engine.learn("pa", &particle, None);
+    engine.learn("pa", &LeftContext::default(), &particle, None);
     assert_eq!(engine.memory().picks("pa")[0].lift, lift);
 }
 
@@ -301,8 +301,8 @@ fn memory_never_adds_a_word_the_buffer_cannot_spell() {
     };
     for _ in 0..3 {
         // ไป is a word, but `pa` does not spell it; the last is no word at all.
-        engine.learn("pa", &wrong("ไป"), None);
-        engine.learn("pa", &wrong("แมว"), None);
+        engine.learn("pa", &LeftContext::default(), &wrong("ไป"), None);
+        engine.learn("pa", &LeftContext::default(), &wrong("แมว"), None);
     }
     let conversion = convert(&engine, "pa");
     assert_eq!(kit::texts(&conversion.full), ["ป่า", "ป้า", "ป่ะ"]);
@@ -323,14 +323,14 @@ fn a_pick_that_does_not_fit_the_buffer_is_ignored() {
         }],
         cost: 0.0,
     };
-    engine.learn("pa", &misfit, None);
+    engine.learn("pa", &LeftContext::default(), &misfit, None);
     let raw_latin = Candidate {
         text: "pa".into(),
         latin_len: 2,
         words: Vec::new(),
         cost: 0.0,
     };
-    engine.learn("pa", &raw_latin, None);
+    engine.learn("pa", &LeftContext::default(), &raw_latin, None);
     assert_eq!(engine.export_memory(), "");
 }
 
@@ -399,7 +399,12 @@ fn committing_the_first_word_alone_keeps_what_was_taught_for_the_rest() {
         .find(|row| row.text == "ไป")
         .expect("ไป is offered alone")
         .clone();
-    engine.learn("paipa", &alone, conversion.full.first());
+    engine.learn(
+        "paipa",
+        &LeftContext::default(),
+        &alone,
+        conversion.full.first(),
+    );
     assert_eq!(engine.export_memory(), taught);
     assert_eq!(first(&engine, "paipa"), "ไปป่ะ");
 }
@@ -435,16 +440,14 @@ fn reporting_the_row_that_already_leads_teaches_nothing_even_without_the_first_c
     let mut engine = forest_aunt_or_particle().engine();
     for latin in ["pa", "paipa", "naipa", "paipapa"] {
         let conversion = convert(&engine, latin);
-        // The whole first row, and its first word alone, given only the part it uses.
+        // The whole first row, and its first word alone.
         let best = conversion.full[0].clone();
-        engine.learn(latin, &best, None);
+        engine.learn(latin, &LeftContext::default(), &best, None);
         let mut lead = best.clone();
         lead.words.truncate(1);
         lead.text = lead.words[0].text.clone();
         lead.latin_len = lead.words[0].latin.end;
-        let used = &latin[..lead.latin_len];
-        let _ = convert(&engine, latin);
-        engine.learn(used, &lead, None);
+        engine.learn(latin, &LeftContext::default(), &lead, None);
     }
     assert_eq!(engine.export_memory(), "");
 }

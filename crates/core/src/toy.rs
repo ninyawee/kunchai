@@ -93,7 +93,13 @@ impl Convert for ToyEngine {
         conversion
     }
 
-    fn learn(&mut self, latin: &str, picked: &Candidate, _over: Option<&Candidate>) {
+    fn learn(
+        &mut self,
+        latin: &str,
+        _left: &LeftContext,
+        picked: &Candidate,
+        _over: Option<&Candidate>,
+    ) {
         self.learned.push((latin.to_string(), picked.text.clone()));
     }
 }

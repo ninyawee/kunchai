@@ -6,7 +6,6 @@ use crate::decode::{Costs, Decoder, Explanation, Weights};
 use crate::latin::SpellingTable;
 use crate::lexicon::{Lexicon, LexiconError};
 use crate::memory::UserMemory;
-use core::cell::RefCell;
 
 /// Turns typed Latin into ranked Thai with a lexicon, and learns from what the user picks.
 pub struct Engine {
@@ -15,9 +14,6 @@ pub struct Engine {
     weights: Weights,
     costs: Costs,
     memory: UserMemory,
-    /// The buffer last converted and its context, so that `learn`, which is not given the
-    /// context, can remember the first word of a pick after the word it followed.
-    last: RefCell<Option<(String, LeftContext)>>,
 }
 
 /// Where a row stands in a conversion: see `Engine::behind`.
@@ -57,7 +53,6 @@ impl Engine {
             table: SpellingTable::new(),
             weights,
             memory: UserMemory::new(),
-            last: RefCell::new(None),
         }
     }
 
@@ -146,17 +141,6 @@ impl Engine {
         self.behind_with_rival(latin, left, picked).0
     }
 
-    /// The buffer `latin` belongs to and the context it was last converted with: the
-    /// buffer last converted, when `latin` is it or the start of it (a caller may pass only
-    /// the part a row uses); otherwise `latin` itself with no context.
-    fn context_of(&self, latin: &str) -> (String, LeftContext) {
-        let last = self.last.borrow();
-        match &*last {
-            Some((buffer, left)) if buffer.starts_with(latin) => (buffer.clone(), left.clone()),
-            _ => (latin.to_string(), LeftContext::default()),
-        }
-    }
-
     fn decoder(&self) -> Decoder<'_> {
         Decoder {
             lexicon: &self.lexicon,
@@ -170,13 +154,12 @@ impl Engine {
 
 impl Convert for Engine {
     fn convert(&self, latin: &str, left: &LeftContext) -> Conversion {
-        *self.last.borrow_mut() = Some((latin.to_string(), left.clone()));
         self.decoder().convert(latin, left)
     }
 
     /// Remembers the words of `picked` that `over` does not have on the same letters, each
     /// under its letters and after the word before it: in `picked`, or for the first word the
-    /// word the buffer followed when it was last converted (any word, when none is known).
+    /// word in `left` (any word, when none is known).
     /// Forgets, in that same context, the words of `over` that `picked` replaced on the
     /// letters it covers; words of `over` after what `picked` covers are left alone.
     ///
@@ -190,21 +173,25 @@ impl Convert for Engine {
     /// a row that already leads teaches nothing, and with no reading at all every word of
     /// `picked` is remembered. A word the lexicon does not have, or whose range does not
     /// lie in `latin`, is not remembered.
-    fn learn(&mut self, latin: &str, picked: &Candidate, over: Option<&Candidate>) {
-        let (buffer, left) = self.context_of(latin);
-        let latin = buffer.as_str();
-        if self.behind(latin, &left, picked) == Standing::Leads {
+    fn learn(
+        &mut self,
+        latin: &str,
+        left: &LeftContext,
+        picked: &Candidate,
+        over: Option<&Candidate>,
+    ) {
+        if self.behind(latin, left, picked) == Standing::Leads {
             return;
         }
         let own;
         let over = match over {
             Some(over) => Some(over),
             None => {
-                own = self.convert(latin, &left).full.into_iter().next();
+                own = self.convert(latin, left).full.into_iter().next();
                 own.as_ref()
             }
         };
-        let first_before = self.decoder().word_before_text(&left);
+        let first_before = self.decoder().word_before_text(left);
         // A word as the memory keeps it: its letters, the word before it, its text.
         let keys = |candidate: &Candidate| -> Vec<Option<Key>> {
             let words = &candidate.words;
@@ -251,7 +238,7 @@ impl Convert for Engine {
         let margin = self.weights.memory_margin.max(0.0);
         let once = self.weights.memory_once.clamp(0.0, 1.0);
         for round in 0..LEARN_ROUNDS {
-            let (behind, rival) = match self.behind_with_rival(latin, &left, picked) {
+            let (behind, rival) = match self.behind_with_rival(latin, left, picked) {
                 (Standing::Leads, _) => break,
                 (Standing::Behind(behind), rival) => (behind, rival),
                 // Nothing to compare with: the margin, once.

@@ -43,7 +43,13 @@ impl<E: Convert> Convert for Recorder<E> {
         self.inner.convert(latin, left)
     }
 
-    fn learn(&mut self, latin: &str, picked: &Candidate, over: Option<&Candidate>) {
+    fn learn(
+        &mut self,
+        latin: &str,
+        left: &LeftContext,
+        picked: &Candidate,
+        over: Option<&Candidate>,
+    ) {
         for word in &picked.words {
             assert!(
                 latin.get(word.latin.clone()).is_some(),
@@ -57,7 +63,7 @@ impl<E: Convert> Convert for Recorder<E> {
             picked.text.clone(),
             over.map(|over| over.text.clone()),
         ));
-        self.inner.learn(latin, picked, over);
+        self.inner.learn(latin, left, picked, over);
     }
 }
 
@@ -120,7 +126,14 @@ impl Convert for Fixed {
         Conversion { full, prefix }
     }
 
-    fn learn(&mut self, _latin: &str, _picked: &Candidate, _over: Option<&Candidate>) {}
+    fn learn(
+        &mut self,
+        _latin: &str,
+        _left: &LeftContext,
+        _picked: &Candidate,
+        _over: Option<&Candidate>,
+    ) {
+    }
 }
 
 fn type_text(session: &mut Session, engine: &mut dyn Convert, text: &str) {
@@ -468,7 +481,14 @@ fn a_prefix_row_that_shares_a_consonant_is_taught_with_the_whole_buffer() {
                 prefix: vec![row("วา", 2, 2), row("วัน", 2, 3)],
             }
         }
-        fn learn(&mut self, _latin: &str, _picked: &Candidate, _over: Option<&Candidate>) {}
+        fn learn(
+            &mut self,
+            _latin: &str,
+            _left: &LeftContext,
+            _picked: &Candidate,
+            _over: Option<&Candidate>,
+        ) {
+        }
     }
     let mut engine = Recorder::new(Shared);
     let mut session = Session::new();
@@ -855,7 +875,14 @@ fn a_reading_that_claims_no_or_too_many_bytes_uses_the_whole_buffer() {
                     prefix: vec![],
                 }
             }
-            fn learn(&mut self, _latin: &str, _picked: &Candidate, _over: Option<&Candidate>) {}
+            fn learn(
+                &mut self,
+                _latin: &str,
+                _left: &LeftContext,
+                _picked: &Candidate,
+                _over: Option<&Candidate>,
+            ) {
+            }
         }
         let mut engine = Recorder::new(Odd(latin_len));
         let mut session = Session::new();

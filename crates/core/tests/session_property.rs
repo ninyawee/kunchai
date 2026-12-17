@@ -56,7 +56,13 @@ impl Convert for Many {
         Conversion { full, prefix }
     }
 
-    fn learn(&mut self, latin: &str, picked: &Candidate, over: Option<&Candidate>) {
+    fn learn(
+        &mut self,
+        latin: &str,
+        _left: &LeftContext,
+        picked: &Candidate,
+        over: Option<&Candidate>,
+    ) {
         assert!(!latin.is_empty(), "learn with an empty buffer");
         assert!(latin.len() <= 64);
         assert!(!picked.text.is_empty());

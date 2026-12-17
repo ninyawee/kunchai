@@ -244,7 +244,14 @@ impl Convert for PanicsLater {
         Conversion::default()
     }
 
-    fn learn(&mut self, _latin: &str, _picked: &Candidate, _over: Option<&Candidate>) {}
+    fn learn(
+        &mut self,
+        _latin: &str,
+        _left: &LeftContext,
+        _picked: &Candidate,
+        _over: Option<&Candidate>,
+    ) {
+    }
 }
 
 #[test]

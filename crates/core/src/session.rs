@@ -280,7 +280,7 @@ impl Session {
             };
             if at != 0 {
                 let over = (self.raw_at != 0).then(|| &self.rows[0]);
-                engine.learn(&self.buffer, &row, over);
+                engine.learn(&self.buffer, &self.left, &row, over);
             }
             let last_word = row.words.last().map_or(&row.text, |word| &word.text);
             self.left = LeftContext {
