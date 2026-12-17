@@ -499,7 +499,13 @@ fn counts_only_for_lexicon_words() {
 
 #[test]
 fn pairs_are_thresholded_and_keep_boundaries() {
-    let (sink, report) = build(&counted_sources());
+    let high = Settings {
+        min_formal_pair: 12,
+        min_casual_pair: 2,
+        ..Settings::default()
+    };
+    let mut sink = Recorder::default();
+    let report = run(&counted_sources(), &TOY, &high, &mut sink).unwrap();
     // Ids follow byte order: คน 0, ดี 1, มา 2.
     assert_eq!(
         sink.pairs(),

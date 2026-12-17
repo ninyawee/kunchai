@@ -28,3 +28,19 @@ fn a_second_build_gives_the_same_bytes() {
         "lexicon.bin is {size} bytes; docs/spec.md caps it at 12 MB"
     );
 }
+
+#[test]
+fn formal_pairs_seen_five_times_are_kept() {
+    use kunchai_core::lexicon::Lexicon;
+    let (_, bytes) = build_lexicon(&sources(), &Settings::default()).expect("the build");
+    let lexicon = Lexicon::from_bytes(&bytes).expect("the lexicon loads");
+    let id = |word: &str| {
+        lexicon
+            .find(word)
+            .unwrap_or_else(|| panic!("{word} is a word"))
+    };
+    // หนัก ไหม is seen 6 times in the Thai National Corpus; the user's example
+    // `ngannakmai` (งานหนักไหม) needs it.
+    let pair = lexicon.pair(Some(id("หนัก")), Some(id("ไหม")));
+    assert_eq!(pair.formal, 6, "หนัก ไหม is not kept");
+}

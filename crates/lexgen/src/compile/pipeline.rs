@@ -114,7 +114,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Settings {
         Settings {
-            min_formal_pair: 12,
+            min_formal_pair: 5,
             min_casual_pair: 2,
             g2p_k: 8,
             join_cost: 1.0,

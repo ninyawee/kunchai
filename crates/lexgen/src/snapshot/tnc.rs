@@ -30,7 +30,7 @@ pub const BIGRAM_HEADER: &str = "prev\tnext\tcount";
 const BOUNDARY: &str = "<s/>";
 
 /// The pair-count threshold used for the committed snapshot; see data/SOURCES.md.
-pub const MIN_PAIR_COUNT: u64 = 12;
+pub const MIN_PAIR_COUNT: u64 = 5;
 
 /// What a count list gave: the rows written, the upstream lines dropped as not pure Thai
 /// script, and the Thai-script words left out because they are not candidates.

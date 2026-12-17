@@ -119,7 +119,7 @@ fn words_are_thai_script_only() {
 
 #[test]
 fn pair_counts_meet_their_thresholds() {
-    for (name, min) in [("tnc-bigram.tsv", 12), ("vistec-bigram.tsv", 2)] {
+    for (name, min) in [("tnc-bigram.tsv", 5), ("vistec-bigram.tsv", 2)] {
         let rows = rows(name);
         // The first row, boundary next to boundary, holds the number of sentences.
         assert!(
@@ -265,15 +265,32 @@ fn the_users_example_words_are_candidates() {
     );
 }
 
+/// What the size limit protects: every clone downloads every committed version of these files,
+/// so each re-snapshot adds roughly a fifth of their size (sorted TSV compresses about five to
+/// one) to the history forever; and no single file may come near GitHub's 50 MB warning or its
+/// 100 MB refusal. 40 MB is 29.6 MB today (TNC pairs down to 5) with room for a second casual
+/// corpus or a lower casual threshold, and about 8 MB of history per full re-snapshot. A change
+/// that needs more should cut rows the build never reads first (see data/SOURCES.md).
+const SNAPSHOTS_MAX_BYTES: u64 = 40_000_000;
+
+/// No single snapshot may pass this: under half of GitHub's 50 MB warning.
+const SNAPSHOT_FILE_MAX_BYTES: u64 = 20_000_000;
+
 #[test]
-fn snapshots_stay_under_25_mb() {
-    let total: u64 = FILES
-        .iter()
-        .map(|(name, _)| {
-            std::fs::metadata(sources().join(name))
-                .unwrap_or_else(|e| panic!("{name}: {e}"))
-                .len()
-        })
-        .sum();
-    assert!(total < 25_000_000, "data/sources holds {total} bytes");
+fn snapshots_stay_under_their_size_limits() {
+    let mut total = 0;
+    for (name, _) in FILES {
+        let size = std::fs::metadata(sources().join(name))
+            .unwrap_or_else(|e| panic!("{name}: {e}"))
+            .len();
+        assert!(
+            size < SNAPSHOT_FILE_MAX_BYTES,
+            "{name} holds {size} bytes, over {SNAPSHOT_FILE_MAX_BYTES}"
+        );
+        total += size;
+    }
+    assert!(
+        total < SNAPSHOTS_MAX_BYTES,
+        "data/sources holds {total} bytes, over {SNAPSHOTS_MAX_BYTES}"
+    );
 }

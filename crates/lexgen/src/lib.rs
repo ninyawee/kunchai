@@ -22,7 +22,7 @@ snapshot sources:
   wiktionary --en <kaikki English-edition Thai jsonl> --th <kaikki Thai-edition jsonl> --out <tsv>
   words --words <words_th.txt> --countries <countries_th.txt> --provinces <provinces.json> --out <tsv>
   tnc --unigram <tnc_freq.txt> --bigram <201705_2gram.txt> --words <words.tsv> --extra <extra.tsv>
-      [--min-count 12] --out-unigram <tsv> --out-bigram <tsv>
+      [--min-count 5] --out-unigram <tsv> --out-bigram <tsv>
   vistec --train <VISTEC-TP-TH-2021 train file> --words <words.tsv> --extra <extra.tsv>
       [--min-count 2] --out-unigram <tsv> --out-bigram <tsv>
   (tnc and vistec keep counts only for the words of words.tsv and extra.tsv)
@@ -31,7 +31,7 @@ snapshot sources:
 build flags:
   --sources <dir>             default data/sources
   --out <file>                default data/lexicon.bin
-  --min-formal-pair <count>   drop formal pairs below this count (default 12)
+  --min-formal-pair <count>   drop formal pairs below this count (default 5)
   --min-casual-pair <count>   drop casual pairs below this count (default 2)";
 
 /// Runs one command line (without the program name), as the binary does.
