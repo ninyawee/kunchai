@@ -1,0 +1,23 @@
+# The evaluation set
+
+`gold.tsv` says what a right answer is. It is UTF-8, one case per line, three fields separated by tabs, under the header line `latin`, `thai`, `tags`. No comments and no blank lines.
+
+- **latin**: what is typed, in this user's spelling (`docs/spec.md`, "The user's spelling"). ASCII letters and apostrophes. Several buffers may be separated by single spaces.
+- **thai**: what should come out, with as many space-separated pieces as the Latin side. Each buffer is converted with the piece before it as left context, and its first reading is compared with the matching piece.
+- **tags**: two, separated by a comma. One gate class and one kind.
+  - `user`: one of the user's own examples from the spec.
+  - `must`: a competent reader agrees the expected text is clearly the most natural reading. Has to pass.
+  - `stretch`: a slip, a toneless spelling that is ambiguous between common words, or another hard case. Tracked, not gated.
+  - Kind: `word`, `phrase`, `particle` or `name`.
+
+The same Latin may be on two lines with different expected text only if both lines are `stretch`.
+
+## Who may add or change a case
+
+Ben, or an agent that has not seen the decoder's output for that case. An expected text is never changed to match what the engine gives. A case that is wrong is fixed for a reason that does not mention the engine.
+
+## Gates
+
+From `docs/spec.md`, "Evaluation": every `user` case is the first candidate; `must` cases are first at least 85% of the time and in the first three at least 95%.
+
+`kunchai eval eval/gold.tsv` prints the numbers and every case that was not first. With `--gate` it exits 1 and prints a `CAUSE:` line when a gate is not met. `cargo test -p kunchai-cli` checks the file's format.
