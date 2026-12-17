@@ -11,7 +11,8 @@
 //!    reading written in `extra.tsv` is added to either. A dictionary reading that only says
 //!    the word's letters by name (พบ as พอ-บอ) gets `Settings::letter_name_penalty`.
 //!    A candidate no dictionary reads is dropped when `words.tsv` marks it an abbreviation that
-//!    lost its dots (`กค`), or when its every Wiktionary row is a bound form (`อุป`).
+//!    lost its dots (`กค`), or when its every Wiktionary row is a bound form (`อุป`), unless
+//!    `extra.tsv` lists it.
 //! 3. A word without a dictionary reading is read by composition or by rule, whichever is
 //!    cheaper (`Settings::join_cost`, `Settings::rules_cost`):
 //!    - composition: the fewest dictionary words, each at least two characters long and not
@@ -622,12 +623,13 @@ pub fn run(
         }
         // No dictionary reads it. An abbreviation that lost its dots, or a form that only
         // occurs bound inside longer words, is not a word to type: a rule reading would be
-        // made up.
-        if sources.abbreviations.contains(word) {
+        // made up. A word written in extra.tsv by hand is a word whatever the dictionaries say.
+        let by_hand = extra.contains_key(word);
+        if sources.abbreviations.contains(word) && !by_hand {
             report.dropped_abbreviations.push(word.to_string());
             continue;
         }
-        if bound_only.contains(word) {
+        if bound_only.contains(word) && !by_hand {
             report.dropped_bound.push(word.to_string());
             continue;
         }
@@ -714,8 +716,6 @@ pub fn run(
         let (extra_formal, extra_casual) = extra.get(word).map_or((0, 0), |e| (e.0, e.1));
         let formal = formal_words.get(word).copied().unwrap_or(0);
         let casual = casual_words.get(word).copied().unwrap_or(0);
-        report.formal_covered += formal;
-        report.casual_covered += casual;
         let id = sink.add_word(
             word,
             saturate(formal + extra_formal),
@@ -725,10 +725,10 @@ pub fn run(
         if let Some(id) = id {
             ids.insert(word, id);
             *report.by_source.entry(source[word]).or_default() += 1;
+            report.formal_covered += formal + extra_formal;
+            report.casual_covered += casual + extra_casual;
         }
     }
-    report.formal_covered += extra_formal;
-    report.casual_covered += extra_casual;
 
     let token = |t: &Option<String>| -> Option<Option<WordId>> {
         match t {

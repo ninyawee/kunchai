@@ -772,3 +772,44 @@ fn a_word_read_only_by_letter_names_is_no_piece() {
     assert_eq!(sink.readings_of("คนกม"), ["kon.kom@0"]);
     assert_eq!(report.by_source[&Source::Rules], 1);
 }
+
+#[test]
+fn a_word_in_extra_is_never_dropped_as_an_abbreviation_or_bound_form() {
+    // มั้ย is marked an abbreviation, ตามี has only a bound row; extra.tsv lists both without
+    // a reading, so both are words, read by rule, and their added counts are covered.
+    let sources = Sources {
+        words: words(&["มั้ย", "ตามี"]),
+        abbreviations: ["มั้ย".to_string()].into(),
+        wiktionary: vec![wikt("ตามี", "ตา-มี-", "/taa.mii./", &["bound"])],
+        extra: ["มั้ย", "ตามี"]
+            .iter()
+            .map(|w| ExtraRow {
+                word: w.to_string(),
+                casual: 100,
+                ..ExtraRow::default()
+            })
+            .collect(),
+        ..Sources::default()
+    };
+    let (sink, report) = build(&sources);
+    assert_eq!(sink.readings_of("มั้ย"), ["may@0"]);
+    assert_eq!(sink.readings_of("ตามี"), ["taam@0"]);
+    assert!(report.dropped_abbreviations.is_empty());
+    assert!(report.dropped_bound.is_empty());
+    assert_eq!((report.casual_covered, report.casual_total), (200, 200));
+}
+
+#[test]
+fn added_counts_of_a_dropped_word_are_not_covered() {
+    // ฮึ่ม has no reading at all: its extra count is in the total but not covered.
+    let sources = Sources {
+        extra: vec![ExtraRow {
+            word: "ฮึ่ม".into(),
+            casual: 100,
+            ..ExtraRow::default()
+        }],
+        ..Sources::default()
+    };
+    let (_, report) = build(&sources);
+    assert_eq!((report.casual_covered, report.casual_total), (0, 100));
+}
