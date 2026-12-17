@@ -179,6 +179,12 @@ mod tests {
         assert!(!respelled("ดั้งจมูก", "จะ-หฺมูก"));
         assert!(!respelled("ฆ่าเชื้อ", "น้ำ-ยา-ค่า-เชื้อ"));
         assert!(!respelled("วันมาฆบูชา", "มา-คะ"));
+        // The last syllable's final consonant cut off, or cut short once an added ปะ is set
+        // aside.
+        assert!(!respelled("เพชรตาแมว", "เพ็ด-ตา-แม"));
+        assert!(!respelled("ปลาตะเพียน", "ปฺลา-ตะ-เพีย"));
+        assert!(!respelled("รถโรงเรียน", "รด-โรง-เรีย"));
+        assert!(!respelled("อัปยศอดสู", "อับ-ปะ-ยด"));
         // Irregular but right: kept.
         assert!(respelled("ปรสิตวิทยา", "ปะ-ระ-สิด-ตะ-วิด-ทะ-ยา"));
         assert!(respelled("ทรมาทรกรรม", "ทอ-ระ-มา-ทอ-ระ-กำ"));
@@ -187,6 +193,10 @@ mod tests {
         assert!(respelled("ทราย", "ซาย"));
         assert!(respelled("ปรนัย", "ปอ-ระ-ไน"));
         assert!(respelled("อนาคต", "อะ-นา-คด"));
+        assert!(respelled("ปลาตะเพียน", "ปฺลา-ตะ-เพียน"));
+        assert!(respelled("กะโหลกศีรษะ", "กะ-โหฺลก-สี-สะ"));
+        assert!(respelled("ธรรมจรณะ", "ทำ-มะ-จะ-ระ-นะ"));
+        assert!(respelled("สรุสระ", "สะ-หฺรุ-สะ-หฺระ"));
     }
 
     #[test]

@@ -445,12 +445,11 @@ impl Letters {
     /// Whether a respelling (read as `syls`) can be the word's, judged against the word's
     /// letters and its rule readings `rules`, vowel length ignored. It fits when a rule
     /// reading is the same. Otherwise it cannot be the word's when its onsets do not fit
-    /// the word's consonant letters in order; when it is a rule reading cut short at
-    /// the end (unless all that is cut is open short syllables, as a final silent consonant
-    /// gives: ถัทธ ถัด, บุริมสิทธิ บุ-ริม-มะ-สิด) or at the start; or when it has two or more syllables fewer than every
-    /// rule reading. Longer respellings are not refused for their length: linking syllables
-    /// (ปะ-ระ-สิด-ตะ-วิด-ทะ-ยา) are what the dictionary is for. With no rule reading there is
-    /// nothing to judge by, and it fits.
+    /// the word's consonant letters in order; when it is a rule reading cut short at the
+    /// start, or at the end (see `cut_at_end`); or when it has two or more syllables fewer
+    /// than every rule reading. Longer respellings are not refused for their length: linking
+    /// syllables (ปะ-ระ-สิด-ตะ-วิด-ทะ-ยา) are what the dictionary is for. With no rule reading
+    /// there is nothing to judge by, and it fits.
     pub fn fits_word(&self, word: &str, syls: &[Syl], rules: &[Reading]) -> bool {
         if rules.is_empty() {
             return true;
@@ -464,20 +463,66 @@ impl Letters {
             return false;
         }
         let n = mine.len();
+        // The same without open short-a syllables, which a respelling may add or drop.
+        let no_a = |s: &[Syl]| {
+            s.iter()
+                .copied()
+                .filter(|syl| !is_open_short_a(*syl))
+                .collect::<Vec<_>>()
+        };
         for reading in rules {
             let rule = short(&reading.syls);
-            if n >= rule.len() {
-                continue;
+            // อับ-ปะ-ยด for อัปยศอดสู: cut short once its added ปะ is set aside. Only for a
+            // respelling shorter than the rule reading, whose syllables are not all short a.
+            let cut_without_a =
+                n < rule.len() && whole_syllables_cut(&no_a(&reading.syls), &no_a(syls));
+            if cut_at_end(&reading.syls, syls) || cut_without_a {
+                return false;
             }
-            let cut_at_end =
-                rule[..n] == mine[..] && !reading.syls[n..].iter().all(|syl| is_open_short(*syl));
-            let cut_at_start = rule[rule.len() - n..] == mine[..];
-            if cut_at_end || cut_at_start {
+            if n < rule.len() && rule[rule.len() - n..] == mine[..] {
                 return false;
             }
         }
         rules.iter().any(|r| r.syls.len() < n + 2)
     }
+}
+
+/// True when `mine` is the start of `rule`, vowel length ignored, and what `rule` has after
+/// it is not all open short syllables.
+fn whole_syllables_cut(rule: &[Syl], mine: &[Syl]) -> bool {
+    let n = mine.len();
+    n > 0
+        && n < rule.len()
+        && rule[..n]
+            .iter()
+            .zip(mine)
+            .all(|(x, y)| x.with_long(false) == y.with_long(false))
+        && !rule[n..].iter().all(|syl| is_open_short(*syl))
+}
+
+/// True when `mine` is `rule` cut short at the end: whole syllables missing (unless all that
+/// is missing is open short syllables, as a final silent consonant gives: ถัทธ ถัด, บุริมสิทธิ
+/// บุ-ริม-มะ-สิด), or the last syllable missing its final consonant (เพชรตาแมว เพ็ด-ตา-แม,
+/// ปลาตะเพียน ปฺลา-ตะ-เพีย). Vowel length is ignored.
+fn cut_at_end(rule: &[Syl], mine: &[Syl]) -> bool {
+    let n = mine.len();
+    if n == 0 || n > rule.len() {
+        return false;
+    }
+    let same = |a: &[Syl], b: &[Syl]| {
+        a.len() == b.len()
+            && a.iter()
+                .zip(b)
+                .all(|(x, y)| x.with_long(false) == y.with_long(false))
+    };
+    if n < rule.len() {
+        return whole_syllables_cut(rule, mine);
+    }
+    let (last, cut) = (rule[n - 1], mine[n - 1]);
+    same(&rule[..n - 1], &mine[..n - 1])
+        && last.coda() != Coda::None
+        && cut.with_long(false)
+            == Syl::new(last.onset(), last.glide(), last.vowel(), false, Coda::None)
 }
 
 fn saturate(count: u64) -> u32 {
