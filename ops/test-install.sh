@@ -14,6 +14,10 @@ if [[ $# -ne 1 ]]; then
     echo "usage: ops/test-install.sh <scratch dir>" >&2
     exit 2
 fi
+if [[ $EUID -eq 0 ]]; then
+    echo "test-install.sh: run it as an ordinary user; a read-only checkout does not stop root" >&2
+    exit 2
+fi
 repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 mkdir -p "$1"
 scratch=$(cd "$1" && pwd)

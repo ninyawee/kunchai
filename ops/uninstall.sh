@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
 # Removes what ops/install.sh put in place. Keeps the user's memory
 # (~/.local/share/kunchai/memory.tsv and any memory.tsv.unreadable-* beside it), and does not
-# change the fcitx5 input method group:
-# remove kunchai from it first in fcitx5's configuration tool if it is listed there.
+# change the fcitx5 input method group: run ops/disable.sh first to take kunchai out of it.
 #
 #   ops/uninstall.sh
 #

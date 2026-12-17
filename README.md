@@ -12,18 +12,18 @@ A phonetic input method for Thai. Type Thai the way it sounds, in Latin letters 
 
 ## Install on Omarchy
 
-You need `rustup`, `cmake`, a C++ compiler (`base-devel`) and `fcitx5`, which Omarchy already runs. `ops/enable.sh` also needs `busctl` (part of systemd) and `jq`.
+You need `git`, `rustup`, `cmake`, a C++ compiler (`base-devel`) and `fcitx5`, which Omarchy already runs. `ops/enable.sh` and `ops/disable.sh` also need `busctl` (part of systemd) and `jq`. `mise.toml` pins a `cmake` version; if you use mise, run `mise trust` and `mise install` in the checkout first.
 
 ```sh
 ops/install.sh    # builds, then installs for your user only; no root, no config change
-ops/enable.sh     # adds kunchai to your fcitx5 input methods; asks before it changes anything
+ops/enable.sh     # adds kunchai to your fcitx5 input methods; asks before it changes the list
 ```
 
-Then switch to kunchai with Super+I. After that, a tap on Left Shift goes to plain Latin and back.
+Then switch to kunchai with Super+I. After that, a tap on Left Shift goes to plain Latin and back. Both keys are Omarchy's defaults, read from its configuration; they have not yet been tried with kunchai on Hyprland (see "How good it is").
 
-To remove it, take kunchai out of the input method list first (`fcitx5-configtool`, or the fcitx5 tray menu, Configure), then run `ops/uninstall.sh`. It removes what `install.sh` put in place and keeps what kunchai learned from your picks: `~/.local/share/kunchai/memory.tsv`, and any `memory.tsv.unreadable-*` file set aside because it could not be read.
+To remove it, run `ops/disable.sh`, which takes kunchai out of the input method list and asks first, then `ops/uninstall.sh`. That removes what `install.sh` put in place and keeps what kunchai learned from your picks: `~/.local/share/kunchai/memory.tsv`, and any `memory.tsv.unreadable-*` file set aside because it could not be read.
 
-`install.sh` puts the addon in `~/.local/lib/fcitx5/`, two `.conf` files in `~/.local/share/fcitx5/`, and the lexicon in `~/.local/share/kunchai/`. `enable.sh` goes through fcitx5's own D-Bus controller, so fcitx5 writes its profile itself. After installing a newer build over one fcitx5 has loaded, restart fcitx5 with `omarchy-restart-xcompose`.
+`install.sh` puts the addon in `~/.local/lib/fcitx5/`, two `.conf` files in `~/.local/share/fcitx5/`, and the lexicon in `~/.local/share/kunchai/`. `enable.sh` and `disable.sh` go through fcitx5's own D-Bus controller, so fcitx5 writes its profile itself. After installing a newer build over one fcitx5 has loaded, restart fcitx5 with `omarchy-restart-xcompose`.
 
 ## Typing
 
@@ -52,7 +52,7 @@ Measured on 2026-12-18 against 1,270 test cases (`eval/gold.tsv`). All but three
 
 - Clear cases (`must`): the right text is the first candidate 94.7% of the time, and among the first three 99.7%.
 - The examples this project started from: 13 of 17 are first, 15 are in the first three. The four that are not, and why, are in `docs/spec.md` under "Not met yet".
-- A 40-letter buffer converts in about 1 ms (2 ms at worst in the measurements); the lexicon loads in about 25 ms.
+- A 40-letter buffer converts in about 1 ms (2 ms at worst in the measurements); the lexicon loads in about 25 ms. These were timed by hand on the real lexicon; the speed test in CI uses a made-up lexicon of the same size.
 
 Run it yourself, after building the lexicon as shown below: `cargo run --release -p kunchai-cli -- eval --lexicon data/lexicon.bin eval/gold.tsv`.
 
@@ -74,7 +74,7 @@ cargo run --release -p kunchai-cli -- repl --lexicon data/lexicon.bin
 - `crates/cli`: the `kunchai` command, for trying the decoder and running the evaluation.
 - `docs/spec.md` says what the system has to be. `REPO.md` says where each idea lives.
 
-`MVPs/`, `PIME/` (a git submodule), `Research/`, `Assets/` and `test.csv` are the earlier Python and Windows experiments, kept as they were. Nothing in the Rust build reads them.
+`MVPs/`, `PIME/` (a git submodule), `Research/` and `test.csv` are the earlier Python and Windows experiments, kept as they were. Nothing in the Rust build reads them. `Assets/` holds the picture above.
 
 ## Licences
 
@@ -90,12 +90,12 @@ This project follows `META_SOFTWARE.md`, with these departures:
 |---|---|---|
 | Desktop shell in GPUI | A C++ fcitx5 addon (`fcitx5/kunchai.cpp`) | An input method has no window of its own. On Linux it has to be a plugin of the input method framework, and fcitx5 loads C++ shared libraries. The file only maps keys and draws what the core's session returns. |
 | `unsafe_code = "forbid"` everywhere | `crates/ffi` allows `unsafe` | A C interface cannot be written without it. It is the only crate that may, and a guard test checks that. |
-| `crates/store` with PostgreSQL | No store crate | There is no database. The lexicon is one read-only file and the memory is one small text file, both read and written by `crates/ffi`. |
+| `crates/store` with PostgreSQL | No store crate | There is no database. The lexicon is one read-only file built by `crates/lexgen`; the memory is one small text file that `crates/ffi` reads and writes. |
 | `crates/desktop`, `crates/wasm`, `web/` | None yet | No desktop window or web page is in scope. The core does build for `wasm32-unknown-unknown`, and CI checks it, so a web front end can be added. |
 | GitLab merge requests (`glab`) | GitHub pull requests (`gh`) and GitHub Actions | The repository lives on GitHub. |
-| Anneal on the core | Not used | Not set up for this project yet. |
-| `mise.toml` pins every tool the repo calls | It pins `worktrunk` and `cmake`. `rustup`, `gh`, `jq`, `busctl` and a C++ compiler come from the system | The Rust toolchain is pinned in `rust-toolchain.toml`. The addon has to be built with the system's compiler against the system's fcitx5, and `busctl` and `jq` are only used by `ops/enable.sh` to talk to the fcitx5 that is running. |
+| Anneal on the core, and on any `unsafe` granted as an exception | Not used on either | Not set up for this project yet. The `unsafe` in `crates/ffi` is covered by tests only. |
+| `mise.toml` pins every tool the repo calls | It pins `worktrunk` and `cmake`. `git`, `rustup`, `gh`, `jq`, `busctl` and a C++ compiler come from the system | The Rust toolchain is pinned in `rust-toolchain.toml`. The addon has to be built with the system's compiler against the system's fcitx5, and `busctl` and `jq` are only used by `ops/enable.sh` to talk to the fcitx5 that is running. |
 | The CI image tag equals the toolchain channel | One job installs the pinned channel with an action, the other with `rustup` inside `archlinux:base-devel` | The addon job needs Arch's fcitx5 headers, and there is no image with both. A guard test checks that every job uses the channel in `rust-toolchain.toml` and nothing else. |
-| Every domain's check runs in CI | `ops/test-install.sh` is run by hand | It installs into a scratch home and refuses to run as root, which the CI container is. |
-| Only the standard's folders at the root | `MVPs/`, `PIME/`, `Research/`, `Assets/` and `test.csv` remain | The earlier experiments were left untouched. |
-| A licence question goes to someone who knows the law | The data licence was chosen from the sources' own licence pages | See the caveat under Licences. It is Ben's to confirm. |
+| (This repo's own rule: each domain's check runs in CI) | `ops/test-install.sh` is run by hand | It checks that the build leaves a read-only checkout alone, which means nothing for root, and the CI container runs as root. The script refuses to run as root. |
+| The standard's layout | Also `crates/lexgen`, `crates/ffi`, `fcitx5/`, `data/` and `eval/`; and `MVPs/`, `PIME/`, `Research/`, `Assets/` and `test.csv` remain | The lexicon has to be built from source data, and the evaluation set is how ranking is judged; each has a row in `REPO.md`. The earlier experiments were left untouched. |
+| A licence question is looked up in FourCorners and cited | No lookup was made. The data licence was chosen from the sources' own licence pages | FourCorners covers Thai law; these are Creative Commons terms. See the caveat under Licences. It is Ben's to confirm. |

@@ -40,7 +40,7 @@ A slip is a typing error, not a spelling habit. The engine does not have to repa
 
 | Typed | First candidate now | Why |
 |---|---|---|
-| `kraikinkaikai` | ใครกินไก่ไข่ (the right text is second) | ไก่ ไข่ is a pair the corpora have; ไข่ไก่ after กิน is not. |
+| `kraikinkaikai` | ใครกินไก่ไข่ (the right text is second) | ไก่ ไข่ is a pair the formal corpus has; ไข่ไก่ after กิน is not. |
 | `lokpaiprasat` | โลกไปประสาท | โรค ปลาย is in neither corpus, and โลก and ไป are far more frequent words. The right text is reached by picking โรค, then ปลาย, then ประสาท. |
 | `popainai` | พอไปไหน | พอ and พ่อ sound the same, and พอ is the likelier word before ไป. Only the word after ไป tells them apart, which a word-pair model does not see. |
 | `maha` in `maha noydi` | มหา (มาหา is second) | `maha` is its own buffer here. Typed as one buffer, `mahanoydi` gives มาหาหน่อยดิ. |
@@ -71,7 +71,7 @@ Three pure functions, all returning `Syl` sequences.
 
 - `parse_ipa(ipa)` reads the IPA Wiktionary gives for a Thai word (`/ʔa˨˩.naː˧.kʰot̚˦˥/`), ignoring tone. It must read every IPA string in `data/sources/wiktionary.tsv`, apart from a listed handful with stated reasons.
 - `read_respelling(text)` reads Wiktionary's hyphenated phonemic respelling (`อะ-นา-คด`), including its extra notation (mai taikhu with a tone mark to force a short vowel, phinthu for clusters and leading ห, a macron for a forced mid tone, en-dash separators). Gate: it agrees with `parse_ipa` of the same row on at least 99% of rows.
-- `g2p(word, k)` reads ordinary spelling by rule and returns the k most likely readings: a memoised search over character positions where each edge is one written syllable, cheapest paths first. It never panics and always terminates, for any string. Gates, measured against the first pronunciation of each English-edition row in `data/sources/wiktionary.tsv`, vowel length ignored: first reading right on at least 88% of words; right within the first 3 on at least 94%; words of one or two syllables at least 96%. The same measurement on the Thai-edition-only rows is reported and gated at 85%. `crates/core/tests/thai_dictionary.rs` holds each of these gates about one point under what it last measured (99.9, 88.9, 95.2, 96.8 and 89.6), so a fall shows.
+- `g2p(word, k)` reads ordinary spelling by rule and returns the k most likely readings: a memoised search over character positions where each edge is one written syllable, cheapest paths first. It never panics and always terminates, for any string. Gates, measured against the first pronunciation of each English-edition row in `data/sources/wiktionary.tsv`, vowel length ignored: first reading right on at least 88% of words; right within the first 3 on at least 94%; words of one or two syllables at least 96%. The same measurement on the Thai-edition-only rows is reported and gated at 85%. `crates/core/tests/thai_dictionary.rs` holds the gates tighter, at 99.9, 88.9, 95.2, 96.8 and 89.6: the last four are about one point under what was last measured (89.96, 96.25, 97.84 and 90.67), so a fall shows.
 
 Rules cannot predict linking syllables (ผลไม้ phon-la-mai, รัฐบาล rat-tha-ban) or unwritten short a (ผลิต pha-lit). `g2p` returns those as costed alternatives; the dictionary settles them.
 
@@ -91,7 +91,7 @@ It holds, for each word: the Thai text, one or more readings (syllables and a pe
 | Formal counts and pair counts | Thai National Corpus lists mirrored by PyThaiNLP (`tnc_freq.txt`, TNC 2017 bigrams) | CC0-1.0 (PyThaiNLP's label; origin is Chulalongkorn University) |
 | Casual counts and pair counts | VISTEC-TP-TH-2021, counted from its hand-segmented tweets | CC BY-SA 3.0 |
 | Province and country names | thai-province-data; PyThaiNLP country list | MIT; CC0-1.0 |
-| Words and readings the sources lack | `data/sources/extra.tsv`, written by hand. Each row says where its reading comes from. A row is a word in its own right, not a phrase added to make an evaluation case pass. | CC BY-SA 4.0 |
+| Words and readings the sources lack | `data/sources/extra.tsv`, written by hand. Each row with a hand-written reading says where the reading comes from; a row with none is read like any other word. A row is a word in its own right, not a phrase added to make an evaluation case pass. | CC BY-SA 4.0 |
 
 **Rules for the build**
 
@@ -103,7 +103,7 @@ It holds, for each word: the Thai text, one or more readings (syllables and a pe
 - Pair counts below a threshold are dropped: 5 for formal pairs, 2 for casual ones, recorded in `data/SOURCES.md`. The built file stays under 12 MB. `data/sources/` stays under 40 MB, and each file in it under 20 MB (`crates/lexgen/tests/snapshots.rs` says why).
 - Profane words stay in. They are words the user types.
 
-**Licence.** Code is MIT. Everything under `data/` and the built `lexicon.bin` are CC BY-SA 4.0, as a separate work the programs load as bytes at run time; `data/LICENSE` and `data/ATTRIBUTION.md` say so and name every source. `data/SOURCES.md` lists each snapshot file with its origin URL, the date taken, the SHA-256 of the upstream file, its licence, and the command that made it. Raw upstream files are never committed; they live in `data/raw/`, which is ignored.
+**Licence.** Code is MIT. Everything under `data/` and the built `lexicon.bin` are CC BY-SA 4.0, as a separate work the programs load as bytes at run time; `data/LICENSE` and `data/ATTRIBUTION.md` say so and name every source. `data/SOURCES.md` lists each snapshot file with its origin URL, the date taken, the SHA-256 of the upstream file, its licence, and the command that made it, or says the file was written by hand. Raw upstream files are never committed; they live in `data/raw/`, which is ignored.
 
 **File format.** Owned by `core::lexicon`. It starts with a magic number and a version; `Lexicon::from_bytes` refuses anything else and never panics on bad bytes. Loading the full lexicon takes under 150 ms.
 
@@ -125,14 +125,14 @@ A table of spellings people use for each sound, with a cost for each, turns a st
 `Engine::convert(latin, left)` returns a `Conversion`: readings of the whole buffer (`full`), and one-word readings of its leading part (`prefix`).
 
 - A reading is a path of lexicon words whose sounds the buffer can spell. Its cost is the sum, over its words, of the word's cost given the word before it (from blended formal and casual counts, with pair counts when the pair was seen and the word's own count otherwise), plus the spelling cost of each syllable, plus the reading's penalty, plus a fixed cost per word so that one long word beats the same sounds split into fragments.
-- The word before the first word is `left.last_word`; with `left.at_start` it is the sentence boundary. The end of the buffer is weakly scored as a sentence end, so that ไหม beats ไม่ at the end.
+- The word before the first word is `left.last_word`; with `left.at_start` it is the sentence boundary. No host sets `at_start` yet: a host cannot tell that a field is at the start of a sentence. The end of the buffer is weakly scored as a sentence end, so that after another word ไหม beats ไม่ at the end.
 - `full` holds up to 5 distinct texts, best first. `prefix` holds up to 12 one-word readings of the buffer's start that are not already in `full`: first the words that begin a reading of the whole buffer, ordered by the cost of the best such reading at the length the word is read at (so the first word of the best reading leads, at the length that reading gives it), then the words that begin none, ordered by their own cost. Any other word offered at two lengths that differ by one trailing `h` or `r`, both leaving a readable rest, is offered at the shorter, so that the letter starts the next word.
 - If no path covers the whole buffer, `full` is empty.
 - All weights are fields of one `Weights` struct with defaults, so they can be tuned against `eval/`.
 - `learn(latin, left, picked, over)` is called when the user deliberately picks a row that is not the first. `latin` is the whole buffer, `left` the context it was converted with, and `over` the first row offered. To the memory a word is its letters, its text and the word before it (for the first word of a pick, the word in `left`; any word, when none is known). The engine remembers the words of `picked` that `over` does not have on the same letters, and forgets, in the same context, the words of `over` that `picked` replaced on the letters `picked` covers.
 - The remembered words are made cheaper until `picked` leads, each by a bounded amount. A first pick of new words while `over` still leads moves them half way, so a row is first where it was picked after at most two picks. A buffer whose letters hold no remembered spelling ranks exactly as before. With no `over`, the engine compares `picked` with its own first reading, and a row that already leads teaches nothing.
 - Memory holds words, never phrases. It is exported and imported as plain text lines of six fields; lines of another shape are skipped. The host stores it. Memory never adds a word the buffer cannot spell.
-- Speed: converting a 40-letter buffer takes under 15 ms in a release build on this machine; a 12-letter buffer under 3 ms.
+- Speed: converting a 40-letter buffer takes under 15 ms in a release build on this machine; a 12-letter buffer under 3 ms. The test that holds this (`crates/core/tests/decode_speed.rs`) runs on a made-up lexicon of the real one's size.
 
 The engine does not repair slips in this version.
 
@@ -181,7 +181,7 @@ Committing a row that uses only part of the buffer commits it and keeps composin
 - Focus loss, client reset and switching input method all call `reset()`. The addon never commits from `deactivate`: on Wayland that text lands in the next window.
 - When not composing, compose-key sequences keep working: the addon passes keys through fcitx's compose handling as the keyboard engine does.
 - Tests run in-process against the test frontend with no D-Bus and no display, with the capability flags the Wayland frontend sets, and push a commit expectation before the first key that could commit.
-- Install is per user and needs no root: the library in `~/.local/lib/fcitx5/`, the `.conf` files in `~/.local/share/fcitx5/addon/` and `inputmethod/` with `Library=` as an absolute path, the lexicon in `~/.local/share/kunchai/`. `ops/install.sh` does this and `ops/uninstall.sh` undoes it, leaving the user's memory file and any `memory.tsv.unreadable-*` beside it. The install always builds the lexicon again, and `--build-dir <dir>` keeps every build product outside the checkout. `ops/test-install.sh` checks both scripts against a fake home. Adding kunchai to the user's input method group is a separate, explicit step through fcitx5's D-Bus controller (`ops/enable.sh`, which shows the change and asks first); nothing edits `~/.config/fcitx5/profile` by hand. Uninstalling does not take kunchai out of the group; the user does that in fcitx5's configuration tool.
+- Install is per user and needs no root: the library in `~/.local/lib/fcitx5/`, the `.conf` files in `~/.local/share/fcitx5/addon/` and `inputmethod/` with `Library=` as an absolute path, the lexicon in `~/.local/share/kunchai/`. `ops/install.sh` does this and `ops/uninstall.sh` undoes it, leaving the user's memory file and any `memory.tsv.unreadable-*` beside it. The install builds the lexicon again unless `--skip-lexicon` is given, and `--build-dir <dir>` keeps every build product outside the checkout. `ops/test-install.sh` checks both scripts against a fake home. Adding kunchai to the user's input method group is a separate, explicit step through fcitx5's D-Bus controller (`ops/enable.sh`, which shows the change and asks first); nothing edits `~/.config/fcitx5/profile` by hand. Uninstalling does not take kunchai out of the group; `ops/disable.sh` does, the same way, and is run first. Stock Omarchy has no fcitx5 configuration tool.
 
 ## Command line (`crates/cli`)
 
@@ -190,7 +190,7 @@ Committing a row that uses only part of the buffer commits it and keeps composin
 - `kunchai eval <file>` runs the evaluation set and prints, per tag and overall, how often the expected text is first and how often it is in the first three, then lists the failures. `--gate` exits 1 with a `CAUSE:` line when a gate is not met. `--half tune|held` runs only the tuning half (even line numbers) or the held-out half (odd).
 - `kunchai explain <latin> [<thai>]` takes the best reading's cost apart word by word, with the cost of `<thai>` beside it.
 - `--lexicon <path>` picks the lexicon. Otherwise the addon's own search is used (one function in `crates/ffi`), then `data/lexicon.bin` under the current directory. So after an install, a command without `--lexicon` uses the installed lexicon. `--toy` uses the dozen-word test engine and no lexicon. `--weight name=value` changes one field of the decoder's `Weights` for the run.
-- Every command converts a line as a session would: the first piece with no word known before it, each later piece after the last word of the piece before.
+- Every command converts a line as a session would: the first piece with no word known before it, each later piece after the last word of the piece before. The command line does not load the user's memory, so after picks it can rank differently from the input method.
 
 ## Evaluation (`eval/`)
 

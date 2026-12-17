@@ -28,16 +28,17 @@ If your change does not fit a row, stop and ask. Do not make a second place for 
 | What a right answer is | `eval/gold.tsv` | Ben, or an agent that has not seen the decoder's output for the case |
 | How the evaluation set is laid out and who may change it | `eval/README.md` | Ben, through a pull request |
 | The command line | `crates/cli/` | shell |
-| The C ABI, and every file the engine reads or writes at run time | `crates/ffi/` | shell |
+| The C ABI; where the lexicon is looked for; the user's memory file | `crates/ffi/` (the command line reads the lexicon file it is given itself) | shell |
 | The fcitx5 addon, its `.conf` files and its tests | `fcitx5/` | shell |
 | Installing on a machine | `ops/` | shell |
-| The evaluation gates, their ratchets and the user examples not met yet | `crates/cli/src/eval.rs`, checked by `crates/cli/tests/gates_real.rs` | shell |
+| The evaluation gates and the user examples not met yet | `crates/cli/src/eval.rs` | shell |
+| The gates run on the real lexicon, and their ratchets | `crates/cli/tests/gates_real.rs` | shell |
 | The repo's rules as tests | `ci/guard/src/lib.rs` | ops |
 | The proof that each rule bites | `ci/guard/tests/break_it.rs` | ops |
 | The rules run against this repo | `ci/guard/tests/workspace.rs` | ops |
 | The pipeline | `.github/workflows/ci.yml` | ops |
 | Workspace, toolchain, build profile, ignore rules | `Cargo.toml`, `rust-toolchain.toml`, `mise.toml`, `.gitignore` | ops |
-| How `wt` makes a worktree here, and why `wt merge` refuses | `.config/wt.toml` | ops |
+| Why `wt merge` refuses | `.config/wt.toml` | ops |
 | What agents read first | `AGENTS.md`, which points here. No `CLAUDE.md`. | ops |
 | This map | `REPO.md` | ops |
 
@@ -68,4 +69,4 @@ Code is MIT (`LICENSE`). Everything under `data/`, and the `lexicon.bin` built f
 
 One agent, one worktree, one branch: `wt switch --create <branch>`. Push the branch and open a pull request into `main` (`gh pr create`). Ben merges. `wt merge` is switched off in `.config/wt.toml`.
 
-CI gates: `cargo fmt --check`, `cargo clippy -- -D warnings`, `cargo test` (which holds the guard and the evaluation gates), the release speed test, each crate checked alone, the core built for `wasm32-unknown-unknown`, and the addon built and tested. Every failing step prints a `CAUSE:` line naming what broke.
+CI gates: `cargo fmt --check`, `cargo clippy -- -D warnings`, `cargo test` (which holds the guard and the evaluation gates), the release speed test, each crate checked alone, the core built for `wasm32-unknown-unknown`, and the addon built and tested. Every step this repo writes prints a `CAUSE:` line naming what broke when it fails.
