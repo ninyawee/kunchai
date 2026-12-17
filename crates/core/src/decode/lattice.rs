@@ -50,21 +50,6 @@ impl Lattice {
         (first..).zip(self.starting_at(letter))
     }
 
-    /// For each letter position and the end of the buffer: whether some path of edges leads
-    /// from there to the end.
-    pub(crate) fn finishes(&self) -> Vec<bool> {
-        let letters = self.first.len() - 2;
-        let mut finishes = vec![false; letters + 1];
-        finishes[letters] = true;
-        for letter in (0..letters).rev() {
-            finishes[letter] = self
-                .starting_at(letter)
-                .iter()
-                .any(|edge| finishes[usize::from(edge.next)]);
-        }
-        finishes
-    }
-
     /// The lattice as a graph over letter positions, for a search of the whole buffer.
     pub(crate) fn arcs(&self) -> Vec<Arc> {
         (0u32..)

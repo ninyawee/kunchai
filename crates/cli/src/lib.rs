@@ -16,6 +16,7 @@ pub use eval::{Gates, run_gates};
 
 use args::{Command, EngineChoice, Invocation};
 use kunchai_core::convert::{Candidate, Conversion, Convert, LeftContext};
+use kunchai_core::decode::Weights;
 use kunchai_core::engine::Engine;
 use kunchai_core::toy::ToyEngine;
 use std::io::{self, BufRead, Write};
@@ -76,28 +77,38 @@ fn run_command(
     env: &dyn Fn(&str) -> Option<String>,
     streams: &mut Streams,
 ) -> Result<u8, Failure> {
-    let Invocation { command, engine } = args::parse(args).map_err(Failure::Usage)?;
+    let Invocation {
+        command,
+        engine,
+        weights,
+    } = args::parse(args).map_err(Failure::Usage)?;
+    let weights = weights_with(&weights).map_err(Failure::Usage)?;
     match command {
         Command::Help => writeln!(streams.out, "{}", args::USAGE)?,
         Command::Decode { line } => {
-            let loaded = load(&engine, env, streams.err)?;
+            let loaded = load(&engine, &weights, env, streams.err)?;
             print::decode(
                 &chunks::convert_line(loaded.engine.as_ref(), &line),
                 streams.out,
             )?;
         }
         Command::Repl => {
-            let loaded = load(&engine, env, streams.err)?;
+            let loaded = load(&engine, &weights, env, streams.err)?;
             repl(loaded.engine.as_ref(), streams)?;
         }
-        Command::Eval { gold, gate } => {
-            let cases = eval::load(&gold).map_err(Failure::Fatal)?;
-            let loaded = load(&engine, env, streams.err)?;
+        Command::Eval { gold, gate, half } => {
+            let mut cases = eval::load(&gold).map_err(Failure::Fatal)?;
+            if let Some(half) = half {
+                cases.retain(|case| half.holds(case.line));
+            }
+            let loaded = load(&engine, &weights, env, streams.err)?;
             let report = eval::run(loaded.engine.as_ref(), &cases);
             let gates = Gates::of(&report);
             let heading = format!(
-                "{}: {} cases, engine: {}",
+                "{}{}: {} cases, engine: {}",
                 gold.display(),
+                half.map(|half| format!(" ({})", half.name()))
+                    .unwrap_or_default(),
                 cases.len(),
                 loaded.name
             );
@@ -117,8 +128,44 @@ fn run_command(
                 return Ok(EXIT_GATE_NOT_MET);
             }
         }
+        Command::Explain { latin, thai } => {
+            let path = match &engine {
+                EngineChoice::Toy => {
+                    return Err(Failure::Usage(
+                        "`explain` needs the real engine, not `--toy`".into(),
+                    ));
+                }
+                EngineChoice::Lexicon(path) => path.clone(),
+                EngineChoice::Search => {
+                    locate::find(env, &|path| path.is_file()).map_err(Failure::Fatal)?
+                }
+            };
+            let engine = engine_over(&path, &weights).map_err(Failure::Fatal)?;
+            print::explain(&engine, &latin, thai.as_deref(), streams.out)?;
+        }
     }
     Ok(EXIT_OK)
+}
+
+/// The default weights with the fields named on the command line changed.
+fn weights_with(changes: &[(String, f32)]) -> Result<Weights, String> {
+    let mut weights = Weights::default();
+    for (name, value) in changes {
+        let field = match name.as_str() {
+            "casual_share" => &mut weights.casual_share,
+            "count_floor" => &mut weights.count_floor,
+            "backoff_cost" => &mut weights.backoff_cost,
+            "word_cost" => &mut weights.word_cost,
+            "spelling_weight" => &mut weights.spelling_weight,
+            "penalty_weight" => &mut weights.penalty_weight,
+            "end_weight" => &mut weights.end_weight,
+            "memory_margin" => &mut weights.memory_margin,
+            "memory_once" => &mut weights.memory_once,
+            other => return Err(format!("`--weight`: Weights has no field `{other}`")),
+        };
+        *field = *value;
+    }
+    Ok(weights)
 }
 
 /// Reads lines until the input ends and prints the conversion of each.
@@ -157,6 +204,7 @@ struct Loaded {
 /// runs with an engine that converts nothing, as the input method does, and says so.
 fn load(
     choice: &EngineChoice,
+    weights: &Weights,
     env: &dyn Fn(&str) -> Option<String>,
     err: &mut dyn Write,
 ) -> Result<Loaded, Failure> {
@@ -169,7 +217,7 @@ fn load(
             });
         }
         EngineChoice::Lexicon(path) => {
-            let engine = engine_over(path).map_err(Failure::Fatal)?;
+            let engine = engine_over(path, weights).map_err(Failure::Fatal)?;
             return Ok(Loaded {
                 engine: Box::new(engine),
                 name: path.display().to_string(),
@@ -178,16 +226,17 @@ fn load(
         }
         EngineChoice::Search => locate::find(env, &|path| path.is_file()),
     };
-    let why = match searched.and_then(|path| engine_over(&path).map(|engine| (path, engine))) {
-        Ok((path, engine)) => {
-            return Ok(Loaded {
-                engine: Box::new(engine),
-                name: path.display().to_string(),
-                missing: None,
-            });
-        }
-        Err(why) => why,
-    };
+    let why =
+        match searched.and_then(|path| engine_over(&path, weights).map(|engine| (path, engine))) {
+            Ok((path, engine)) => {
+                return Ok(Loaded {
+                    engine: Box::new(engine),
+                    name: path.display().to_string(),
+                    missing: None,
+                });
+            }
+            Err(why) => why,
+        };
     writeln!(err, "kunchai: {why}")?;
     writeln!(
         err,
@@ -201,9 +250,9 @@ fn load(
 }
 
 /// Reads a lexicon file and builds the real engine over it.
-fn engine_over(path: &Path) -> Result<Engine, String> {
+fn engine_over(path: &Path, weights: &Weights) -> Result<Engine, String> {
     let bytes = std::fs::read(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
-    Engine::new(&bytes).map_err(|e| format!("{}: {e}", path.display()))
+    Engine::with_weights(&bytes, weights.clone()).map_err(|e| format!("{}: {e}", path.display()))
 }
 
 /// The engine of a command that found no lexicon: it has no reading for anything.

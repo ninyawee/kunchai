@@ -25,6 +25,10 @@ pub const SHARED_CONSONANT: f32 = 0.7;
 ///
 /// Bare `k p t` are either the aspirated or the unaspirated sound at the same cost: nothing
 /// in the spelling tells them apart, so the lexicon's counts decide.
+///
+/// `r` and `l` cross, but not equally. Casual Thai says ร as ล, so a word with ร is often
+/// typed with `l` (`lok` for โรค); `r` for a word with ล is the rarer slip of correcting
+/// the other way. Both cost enough that the letter typed wins between two common words.
 #[rustfmt::skip]
 pub const ONSETS: &[(&str, Onset, f32)] = &[
     ("",   Onset::None, 0.0),
@@ -88,7 +92,7 @@ pub const ONSETS: &[(&str, Onset, f32)] = &[
     ("rh", Onset::R,    2.0),
 
     ("l",  Onset::L,    0.0),
-    ("r",  Onset::L,    0.5),
+    ("r",  Onset::L,    1.5),
     ("lh", Onset::L,    0.8),
 
     ("w",  Onset::W,    0.0),
@@ -102,7 +106,8 @@ pub const ONSETS: &[(&str, Onset, f32)] = &[
 /// none), the sound it stands for, cost.
 ///
 /// The empty rows are the dropped second consonant of casual speech and spelling: `pai` for
-/// ปลาย, `kap` for ครับ. `r` and `l` cross at a small cost.
+/// ปลาย, `kap` for ครับ. A typed `r` or `l` crosses to the other at a cost above dropping
+/// it: a user who types the second consonant at all mostly types the one that is there.
 #[rustfmt::skip]
 pub const GLIDES: &[(&str, Glide, f32)] = &[
     ("",  Glide::None, 0.0),
@@ -111,10 +116,10 @@ pub const GLIDES: &[(&str, Glide, f32)] = &[
     ("",  Glide::W,    2.0),
 
     ("r", Glide::R,    0.0),
-    ("r", Glide::L,    0.5),
+    ("r", Glide::L,    1.0),
 
     ("l", Glide::L,    0.0),
-    ("l", Glide::R,    0.5),
+    ("l", Glide::R,    1.0),
 
     ("w", Glide::W,    0.0),
 ];
@@ -137,13 +142,13 @@ pub const CLUSTERS: &[(Onset, &[Glide])] = &[
 /// Vowels: letters, sound, cost when the vowel is short, cost when it is long.
 ///
 /// Length is a preference, not a rule. A single letter leans short: a little for `a e o`,
-/// which this style rarely marks, and more for `i u`, whose long forms are usually written
-/// `ee` and `oo`. A doubled or marked spelling (`aa ar ee oo`) leans long. The three
+/// which this style rarely marks (least for `a`: long aa is the commonest vowel and almost
+/// never doubled), and more for `i u`, whose long forms are usually written `ee` and `oo`. A doubled or marked spelling (`aa ar ee oo`) leans long. The three
 /// diphthongs are always long.
 #[rustfmt::skip]
 pub const VOWELS: &[(&str, Vowel, f32, f32)] = &[
     // อะ อา
-    ("a",   Vowel::A,   0.0, 0.3),
+    ("a",   Vowel::A,   0.0, 0.15),
     ("aa",  Vowel::A,   2.0, 0.0),
     ("ar",  Vowel::A,   NO,  0.0),
     ("ah",  Vowel::A,   0.5, 0.5),
@@ -222,10 +227,12 @@ pub const VOWELS: &[(&str, Vowel, f32, f32)] = &[
 
 /// Vowel spellings that are only read this way before a final consonant (k t p n m ng), in
 /// the same columns as `VOWELS`: the English "but" spelling of short a, `krub` for ครับ,
-/// `gun` for กัน, `tum` for ทำ.
+/// `gun` for กัน, `tum` for ทำ. It is a habit of English-taught spelling, not of this
+/// user's, who writes short a as `a`; so it costs as much as an occasional habit, and a
+/// plain `u` reading (ลูก for `luk`) wins between two common words.
 #[rustfmt::skip]
 pub const CLOSED_VOWELS: &[(&str, Vowel, f32, f32)] = &[
-    ("u",   Vowel::A,   0.5, NO),
+    ("u",   Vowel::A,   1.5, NO),
 ];
 
 /// Finals: letters, sound, cost. Every vowel in `VOWELS` combines with every final here.

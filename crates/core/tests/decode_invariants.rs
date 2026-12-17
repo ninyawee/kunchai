@@ -143,18 +143,16 @@ fn check(engine: &Engine, latin: &str, left: &LeftContext, conversion: &Conversi
                 earlier.text, candidate.text,
                 "{latin}: a prefix comes twice"
             );
-            assert!(
-                earlier.latin_len >= candidate.latin_len,
-                "{latin}: prefixes out of order"
-            );
-            if earlier.latin_len == candidate.latin_len {
-                assert!(
-                    earlier.cost <= candidate.cost,
-                    "{latin}: prefixes out of order"
-                );
-            }
         }
     }
+    // Words that begin a whole reading come first by that reading's cost, then the rest by
+    // their own cost: the costs rise, falling at most once, where the second group starts.
+    let falls = conversion
+        .prefix
+        .windows(2)
+        .filter(|pair| pair[1].cost < pair[0].cost)
+        .count();
+    assert!(falls <= 1, "{latin}: prefixes out of order");
 }
 
 #[test]

@@ -4,6 +4,8 @@ use crate::chunks::{Chunk, joined};
 use crate::eval::{Gates, MUST_FIRST_PERCENT, MUST_TOP3_PERCENT, Report, Tally};
 use crate::gold::{GateClass, Kind};
 use kunchai_core::convert::{Candidate, MAX_BUFFER};
+use kunchai_core::decode::Explanation;
+use kunchai_core::engine::Engine;
 use std::io::{self, Write};
 
 /// Prints, for each piece of a converted line, its full readings with their costs and its
@@ -166,4 +168,62 @@ fn shown(percent: Option<f64>) -> String {
 
 fn verdict(met: bool) -> &'static str {
     if met { "met" } else { "NOT MET" }
+}
+
+/// Prints, for each piece of `latin`, the cost of the engine's best reading taken apart word
+/// by word, and when `thai` is given the cheapest way to spell its piece in the same place,
+/// so that what the expected text lost by can be read off.
+pub fn explain(
+    engine: &Engine,
+    latin: &str,
+    thai: Option<&str>,
+    out: &mut dyn Write,
+) -> io::Result<()> {
+    let chunks = crate::chunks::convert_line(engine, latin);
+    let wanted: Vec<Option<&str>> = match thai {
+        Some(thai) => thai.split(' ').map(Some).collect(),
+        None => Vec::new(),
+    };
+    for (at, chunk) in chunks.iter().enumerate() {
+        let Some(left) = &chunk.left else {
+            continue;
+        };
+        writeln!(out, "{}", chunk.latin)?;
+        explained(out, "best", engine.explain(&chunk.latin, left))?;
+        if let Some(Some(want)) = wanted.get(at) {
+            explained(out, "wanted", engine.explain_text(&chunk.latin, left, want))?;
+        }
+    }
+    Ok(())
+}
+
+fn explained(out: &mut dyn Write, label: &str, found: Option<Explanation>) -> io::Result<()> {
+    let Some(found) = found else {
+        return writeln!(out, "  {label}: the buffer cannot spell it");
+    };
+    writeln!(
+        out,
+        "  {label} {}  total {:.2}  end {:.2}",
+        found.text, found.total, found.end
+    )?;
+    for word in &found.words {
+        let reading: Vec<String> = word.reading.iter().map(|syl| syl.to_string()).collect();
+        writeln!(
+            out,
+            "    {:<12} {:<14} count {:.2}{}  spelling {:.2}  penalty {:.2}  word {:.2}{}",
+            word.text,
+            reading.join("."),
+            word.count,
+            if word.pair_seen { " (pair)" } else { "       " },
+            word.spelling,
+            word.penalty,
+            word.word,
+            if word.memory > 0.0 {
+                format!("  memory -{:.2}", word.memory)
+            } else {
+                String::new()
+            }
+        )?;
+    }
+    Ok(())
 }

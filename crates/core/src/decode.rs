@@ -295,36 +295,32 @@ impl Decoder<'_> {
         }
         self.put_favourite_first(&buffer, prev, &mut conversion.full);
 
-        // A word may be offered at two lengths, sharing its last consonant with the rest or
-        // not. Where only one of them leaves a rest that can be read, that one is offered.
-        let finishes = lattice.finishes();
-        let leaves_a_rest = |edge: &&Edge| finishes[usize::from(edge.next)];
-        let mut completed: Vec<u32> = lattice
+        // Each word the buffer can start with is ranked by the best reading of the whole
+        // buffer that begins with it, at the length it is read at; words that no reading of
+        // the whole buffer begins with come after, by their own cost. A word offered at two
+        // lengths is offered once, at its better place.
+        let rests = self.rest_costs(&lattice, buffer.len());
+        let mut firsts: Vec<(bool, f32, usize, &Edge)> = lattice
             .starting_at(0)
             .iter()
-            .filter(leaves_a_rest)
-            .map(|e| e.word)
-            .collect();
-        completed.sort_unstable();
-        let mut firsts: Vec<(usize, f32, &Edge)> = lattice
-            .starting_at(0)
-            .iter()
-            .filter(|edge| leaves_a_rest(edge) || completed.binary_search(&edge.word).is_err())
             .map(|edge| {
                 let (count, _) = self.costs.given(self.lexicon, prev, edge.word);
-                (
-                    buffer.consumed(edge.next as usize),
-                    count + edge.fixed,
-                    edge,
-                )
+                let alone = count + edge.fixed;
+                let rest = self.rest_after(&rests, buffer.len(), edge);
+                let consumed = buffer.consumed(edge.next as usize);
+                match rest {
+                    Some(rest) => (true, alone + rest, consumed, edge),
+                    None => (false, alone, consumed, edge),
+                }
             })
             .collect();
         firsts.sort_by(|a, b| {
             (b.0.cmp(&a.0))
                 .then(a.1.total_cmp(&b.1))
-                .then(a.2.word.cmp(&b.2.word))
+                .then(b.2.cmp(&a.2))
+                .then(a.3.word.cmp(&b.3.word))
         });
-        for (consumed, cost, edge) in firsts {
+        for (_, cost, consumed, edge) in firsts {
             if conversion.prefix.len() == PREFIX_LIMIT {
                 break;
             }
@@ -341,6 +337,45 @@ impl Decoder<'_> {
             });
         }
         conversion
+    }
+
+    /// What the rest of the buffer after `edge` costs at best, the sentence end included,
+    /// with `edge`'s word as the word before it; `None` when nothing reads the rest.
+    fn rest_after(&self, rests: &[Vec<(u32, f32)>], letters: usize, edge: &Edge) -> Option<f32> {
+        let next = usize::from(edge.next);
+        if next == letters {
+            return Some(self.costs.end(self.lexicon, edge.word));
+        }
+        rests[next]
+            .iter()
+            .map(|&(word, rest)| self.costs.given(self.lexicon, edge.word, word).0 + rest)
+            .min_by(f32::total_cmp)
+    }
+
+    /// For each letter position: the words that can begin a reading of the buffer from there
+    /// to its end, each with the cost of its cheapest such reading, not counting the word's
+    /// cost given the word before it. Only the [`BEAM_WORDS`] cheapest are kept at each
+    /// position, as in the search the other way.
+    fn rest_costs(&self, lattice: &Lattice, letters: usize) -> Vec<Vec<(u32, f32)>> {
+        let mut rests: Vec<Vec<(u32, f32)>> = vec![Vec::new(); letters + 1];
+        for letter in (1..letters).rev() {
+            let mut here: Vec<(u32, f32)> = lattice
+                .starting_at(letter)
+                .iter()
+                .filter_map(|edge| {
+                    let rest = self.rest_after(&rests, letters, edge)?;
+                    Some((edge.word, edge.fixed + rest))
+                })
+                .collect();
+            here.sort_unstable_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
+            here.dedup_by_key(|&mut (word, _)| word);
+            if here.len() > BEAM_WORDS {
+                here.sort_unstable_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)));
+                here.truncate(BEAM_WORDS);
+            }
+            rests[letter] = here;
+        }
+        rests
     }
 
     /// The cheapest path over the whole buffer, taken apart; or, with `wanted`, the cheapest

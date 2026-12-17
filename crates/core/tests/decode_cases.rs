@@ -304,7 +304,7 @@ fn far_or_who() -> Lex {
 }
 
 #[test]
-fn prefix_readings_are_one_word_longest_first_then_best_first() {
+fn prefix_readings_are_one_word_in_order_of_the_best_whole_reading_they_begin() {
     let engine = far_or_who().engine();
     let conversion = convert(&engine, "kraikin");
     assert_eq!(texts(&conversion.full), ["ใครกิน", "ไกลกิน"]);
@@ -313,13 +313,51 @@ fn prefix_readings_are_one_word_longest_first_then_best_first() {
         .iter()
         .map(|c| (c.text.as_str(), c.latin_len))
         .collect();
+    // ใคร and ไกล begin the two full readings, in their order; กระ begins none (nothing
+    // reads `ikin`), so it comes last.
     assert_eq!(prefix, [("ใคร", 4), ("ไกล", 4), ("กระ", 3)]);
     for candidate in &conversion.prefix {
         assert_eq!(candidate.words.len(), 1);
         assert_eq!(candidate.words[0].latin, 0..candidate.latin_len);
         assert_eq!(candidate.words[0].text, candidate.text);
     }
-    assert!(conversion.prefix[0].cost < conversion.prefix[1].cost);
+    // A word that begins a whole reading costs what that reading costs.
+    for rank in 0..2 {
+        let (prefix, full) = (conversion.prefix[rank].cost, conversion.full[rank].cost);
+        assert!((prefix - full).abs() < 1e-4, "{prefix} {full}");
+    }
+}
+
+/// พอ and พ่อ sound the same and both begin readings of `popainai`; พบปะ is longer and
+/// costs less on its own than the reading พ่อ begins, but nothing reads what it leaves.
+fn father_goes_where() -> Lex {
+    Lex::new()
+        .word("พอ", "phoo", 900)
+        .word("พ่อ", "phoo", 300)
+        .word("พบปะ", "phop.pa", 600)
+        .word("ไป", "pay", 900)
+        .word("ไหน", "nay", 500)
+}
+
+#[test]
+fn the_first_word_of_the_best_reading_comes_first_and_a_longer_dead_end_last() {
+    let engine = father_goes_where().engine();
+    let conversion = convert(&engine, "popainai");
+    assert_eq!(texts(&conversion.full), ["พอไปไหน", "พ่อไปไหน"]);
+    assert_eq!(texts(&conversion.prefix), ["พอ", "พ่อ", "พบปะ"]);
+    assert_eq!(conversion.prefix[2].latin_len, 4);
+    // Longest first would have put พบปะ first; by cost alone it would come before พ่อ.
+    assert!(conversion.prefix[2].cost < conversion.prefix[1].cost);
+}
+
+#[test]
+fn with_no_whole_reading_prefix_readings_go_by_their_own_cost() {
+    let engine = father_goes_where().engine();
+    let conversion = convert(&engine, "popazz");
+    assert!(conversion.full.is_empty());
+    assert_eq!(texts(&conversion.prefix), ["พอ", "พ่อ", "พบปะ"]);
+    let costs: Vec<f32> = conversion.prefix.iter().map(|c| c.cost).collect();
+    assert!(costs.is_sorted(), "{costs:?}");
 }
 
 #[test]
@@ -359,7 +397,9 @@ fn nothing_covers_a_buffer_the_lexicon_cannot_spell() {
     let engine = far_or_who().engine();
     let conversion = convert(&engine, "kraizzz");
     assert!(conversion.full.is_empty());
-    assert_eq!(texts(&conversion.prefix), ["ใคร", "ไกล", "กระ"]);
+    // Nothing reads the rest, so each word goes by its own cost: ไกล is `klai`, and `krai`
+    // spells it only by crossing r for l.
+    assert_eq!(texts(&conversion.prefix), ["ใคร", "กระ", "ไกล"]);
     for unreadable in ["zzz", "", "'", "krai1", "krai kin", "ใคร"] {
         let conversion = convert(&engine, unreadable);
         assert_eq!(conversion, Default::default(), "{unreadable:?}");
