@@ -435,6 +435,28 @@ fn composition_takes_the_fewest_pieces_and_loses_to_rules_when_dearer() {
 }
 
 #[test]
+fn many_long_pieces_still_compose() {
+    // คนดีมีตา stands in for a long compound: with every piece counted long (two characters
+    // here, three by default), four pieces beat the rule reading.
+    let sources = Sources {
+        words: words(&["คน", "ดี", "มี", "ตา", "คนดีมีตา"]),
+        wiktionary: ["คน", "ดี", "มี", "ตา"]
+            .iter()
+            .map(|w| wikt(w, "", "/ka/", &[]))
+            .collect(),
+        ..Sources::default()
+    };
+    let long_pieces = Settings {
+        long_piece_chars: 2,
+        ..Settings::default()
+    };
+    let mut sink = Recorder::default();
+    let report = run(&sources, &TOY, &long_pieces, &mut sink).unwrap();
+    assert_eq!(sink.readings_of("คนดีมีตา"), ["ka.ka.ka.ka@0"]);
+    assert_eq!(report.by_source.get(&Source::Rules), None);
+}
+
+#[test]
 fn rules_keep_only_short_a_alternatives() {
     let sources = Sources {
         words: words(&["ผลิต"]),

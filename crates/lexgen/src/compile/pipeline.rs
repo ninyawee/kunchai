@@ -16,7 +16,8 @@
 //!    cheaper (`Settings::join_cost`, `Settings::rules_cost`):
 //!    - composition: the fewest dictionary words, each at least two characters long, that
 //!      spell it exactly, their readings joined; never for a word whose first rule reading has
-//!      one syllable (one written syllable);
+//!      one syllable (one written syllable). When every piece has at least
+//!      `Settings::long_piece_chars` characters, composition wins however many pieces there are;
 //!    - rules: `g2p`'s first reading, plus those alternatives that only add or only drop open
 //!      short-a syllables, each with its cost difference to the first as penalty.
 //!
@@ -127,6 +128,9 @@ pub struct Settings {
     /// The penalty of a dictionary reading that only spells out the word's letters by name
     /// (พบ as พอ-บอ, from the abbreviation พ.บ.).
     pub letter_name_penalty: f32,
+    /// A split whose every piece has at least this many characters is taken over rules
+    /// whatever the number of pieces.
+    pub long_piece_chars: usize,
 }
 
 impl Default for Settings {
@@ -139,6 +143,7 @@ impl Default for Settings {
             rules_cost: 2.5,
             max_composed: 4,
             letter_name_penalty: 12.0,
+            long_piece_chars: 3,
         }
     }
 }
@@ -620,7 +625,16 @@ pub fn run(
             None
         } else {
             split(word, &dictionary).map(|pieces| {
-                let cost = settings.join_cost * (pieces.len() - 1) as f32;
+                let long = |&(a, b): &(usize, usize)| {
+                    word[a..b].chars().count() >= settings.long_piece_chars
+                };
+                // Pieces this long are words, not syllables that happen to be words: their
+                // dictionary readings beat rules however many there are.
+                let cost = if pieces.iter().all(long) {
+                    0.0
+                } else {
+                    settings.join_cost * (pieces.len() - 1) as f32
+                };
                 let readings = composed_readings(word, &pieces, &dictionary, settings.max_composed);
                 (cost, readings)
             })
