@@ -9,7 +9,10 @@
 use kunchai_cli::eval::{self, MUST_FIRST_PERCENT, MUST_TOP3_PERCENT};
 use kunchai_cli::gold::GateClass;
 use kunchai_cli::run_gates;
+use kunchai_core::convert::{Candidate, Conversion, Convert, LeftContext};
 use kunchai_core::engine::Engine;
+use kunchai_core::memory::UserMemory;
+use kunchai_core::session::{Key, Session};
 use std::path::PathBuf;
 
 /// `must` cases first, measured at 95.6% (1054 of 1103) when this was set.
@@ -116,4 +119,141 @@ fn the_user_cases_not_first_are_exactly_the_listed_ones() {
         "CAUSE: these user cases are first now; take them off USER_NOT_FIRST: {}",
         fixed.join(", ")
     );
+}
+
+/// Commits the row with this text as a session does: the first row teaches nothing, any
+/// other is learned over the first.
+fn pick(engine: &mut Engine, latin: &str, text: &str) {
+    let conversion = engine.convert(latin, &LeftContext::default());
+    let rows: Vec<&Candidate> = conversion.full.iter().chain(&conversion.prefix).collect();
+    let row = rows
+        .iter()
+        .find(|row| row.text == text)
+        .unwrap_or_else(|| panic!("`{latin}` does not offer `{text}`"));
+    if row.text != rows[0].text {
+        engine.learn(latin, row, Some(rows[0]));
+    }
+}
+
+/// Every distinct space-separated piece of the gold set.
+fn gold_pieces() -> Vec<String> {
+    let cases = eval::load(&repo("eval/gold.tsv")).unwrap_or_else(|why| panic!("CAUSE: {why}"));
+    let mut pieces: Vec<String> = cases
+        .iter()
+        .flat_map(|case| {
+            case.latin
+                .split(' ')
+                .map(str::to_string)
+                .collect::<Vec<_>>()
+        })
+        .filter(|piece| !piece.is_empty())
+        .collect();
+    pieces.sort();
+    pieces.dedup();
+    pieces
+}
+
+#[test]
+fn deliberate_picks_move_only_the_buffers_that_hold_what_they_taught() {
+    let bytes = std::fs::read(lexicon_path()).expect("the lexicon is readable");
+    let mut engine = Engine::new(&bytes).expect("the lexicon loads");
+    let left = LeftContext::default();
+    let pieces = gold_pieces();
+    let before: Vec<Conversion> = pieces.iter().map(|p| engine.convert(p, &left)).collect();
+    let taught = [
+        ("kraikinkaikai", "ใครกินไข่ไก่"),
+        ("kao", "ข้าว"),
+        ("mai", "ไหม"),
+        ("yang", "ยัง"),
+        ("maha", "มาหา"),
+    ];
+    // Many picks of the same: each moves only as far as it must.
+    for _ in 0..5 {
+        for (latin, text) in taught {
+            pick(&mut engine, latin, text);
+        }
+    }
+    for (latin, text) in taught {
+        let now = engine.convert(latin, &left);
+        assert_eq!(now.full[0].text, text, "CAUSE: `{latin}` was taught {text}");
+    }
+    let memory = engine.memory();
+    let spellings: Vec<String> = memory
+        .export()
+        .lines()
+        .filter_map(|line| line.split('\t').next().map(str::to_string))
+        .collect();
+    let (mut unrelated, mut moved) = (0, Vec::new());
+    for (piece, was) in pieces.iter().zip(&before) {
+        let now = engine.convert(piece, &left);
+        let lower = piece.to_ascii_lowercase().replace('\'', "");
+        if !spellings
+            .iter()
+            .any(|spelling| lower.contains(spelling.as_str()))
+        {
+            unrelated += 1;
+            assert_eq!(
+                &now, was,
+                "CAUSE: `{piece}` holds nothing taught, yet changed"
+            );
+            continue;
+        }
+        let (Some(new), Some(old)) = (now.full.first(), was.full.first()) else {
+            continue;
+        };
+        if new.text != old.text {
+            let reads_taught = new.words.iter().any(|word| {
+                let letters = UserMemory::spelling(&piece[word.latin.clone()]).unwrap_or_default();
+                memory.picks(&letters).iter().any(|p| p.text == word.text)
+            });
+            assert!(
+                reads_taught,
+                "CAUSE: `{piece}` moved from {} to {} with no taught word",
+                old.text, new.text
+            );
+            moved.push(format!("{piece}: {} -> {}", old.text, new.text));
+        }
+    }
+    assert!(
+        unrelated > pieces.len() / 2,
+        "{unrelated} of {}",
+        pieces.len()
+    );
+    // A few buffers that hold a taught word may move to it; most must not.
+    assert!(
+        moved.len() <= 40,
+        "{} moved:\n{}",
+        moved.len(),
+        moved.join("\n")
+    );
+    eprintln!(
+        "{} of {} pieces moved:\n{}",
+        moved.len(),
+        pieces.len(),
+        moved.join("\n")
+    );
+}
+
+#[test]
+fn accepting_the_first_row_never_pushes_the_right_answer_off_the_page() {
+    // The live test's case: kraikinkaikai accepted with Space five times, through a session.
+    let bytes = std::fs::read(lexicon_path()).expect("the lexicon is readable");
+    let mut engine = Engine::new(&bytes).expect("the lexicon loads");
+    for round in 0..5 {
+        let mut session = Session::new();
+        for letter in "kraikinkaikai".chars() {
+            session.handle_key(Key::Char(letter), &mut engine);
+        }
+        let page: Vec<String> = session
+            .view()
+            .rows
+            .into_iter()
+            .map(|row| row.text)
+            .collect();
+        assert!(
+            page.iter().any(|text| text == "ใครกินไข่ไก่"),
+            "CAUSE: after {round} accepts the first page is {page:?}"
+        );
+        session.handle_key(Key::Space, &mut engine);
+    }
 }

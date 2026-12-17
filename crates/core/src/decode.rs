@@ -74,12 +74,11 @@ pub struct Weights {
     /// Multiplies the cost of a sentence ending after the buffer's last word. Below 1 because
     /// a buffer often ends in the middle of a sentence; 0 turns the score off.
     pub end_weight: f32,
-    /// How far ahead a remembered word is put. The word the user picked most for a spelling,
-    /// when it is behind the best word on the same letters that they did not pick, is made
-    /// this much cheaper than that word.
+    /// How far ahead of the engine's first choice a reading the user picked over it is put:
+    /// the words that differ are lifted, between them, by what the pick cost more plus this.
     pub memory_margin: f32,
-    /// The part of that move a word gets after a single pick, from 0 to 1. Two picks or more
-    /// get all of it.
+    /// The part of that lift a word gets on its first pick, from 0 to 1. The second pick
+    /// tops it up to all of it.
     pub memory_once: f32,
 }
 
@@ -304,9 +303,8 @@ impl Decoder<'_> {
             .starting_at(0)
             .iter()
             .map(|edge| {
-                let (count, _) = self.costs.given(self.lexicon, prev, edge.word);
-                let alone = count + edge.fixed;
-                let rest = self.rest_after(&rests, buffer.len(), edge);
+                let alone = self.added(&lattice, prev, edge);
+                let rest = self.rest_after(&lattice, &rests, buffer.len(), edge);
                 let consumed = buffer.consumed(edge.next as usize);
                 match rest {
                     Some(rest) => (true, alone + rest, consumed, edge),
@@ -341,34 +339,51 @@ impl Decoder<'_> {
 
     /// What the rest of the buffer after `edge` costs at best, the sentence end included,
     /// with `edge`'s word as the word before it; `None` when nothing reads the rest.
-    fn rest_after(&self, rests: &[Vec<(u32, f32)>], letters: usize, edge: &Edge) -> Option<f32> {
+    fn rest_after(
+        &self,
+        lattice: &Lattice,
+        rests: &[Vec<(u32, f32, u32)>],
+        letters: usize,
+        edge: &Edge,
+    ) -> Option<f32> {
         let next = usize::from(edge.next);
         if next == letters {
             return Some(self.costs.end(self.lexicon, edge.word));
         }
         rests[next]
             .iter()
-            .map(|&(word, rest)| self.costs.given(self.lexicon, edge.word, word).0 + rest)
+            .map(|&(word, rest, at)| {
+                let lift = lattice.lift_after(&lattice.edges[at as usize], edge.word);
+                self.costs.given(self.lexicon, edge.word, word).0 + rest - lift
+            })
             .min_by(f32::total_cmp)
+    }
+
+    /// What `edge` adds to a path whose last word is `prev`: its cost given that word, its
+    /// fixed cost, less what the user's memory takes off after that word.
+    pub(crate) fn added(&self, lattice: &Lattice, prev: u32, edge: &Edge) -> f32 {
+        let (count, _) = self.costs.given(self.lexicon, prev, edge.word);
+        count + edge.fixed - lattice.lift_after(edge, prev)
     }
 
     /// For each letter position: the words that can begin a reading of the buffer from there
     /// to its end, each with the cost of its cheapest such reading, not counting the word's
-    /// cost given the word before it. Only the [`BEAM_WORDS`] cheapest are kept at each
-    /// position, as in the search the other way.
-    fn rest_costs(&self, lattice: &Lattice, letters: usize) -> Vec<Vec<(u32, f32)>> {
-        let mut rests: Vec<Vec<(u32, f32)>> = vec![Vec::new(); letters + 1];
+    /// cost given the word before it, and the edge that reading starts with. Only the
+    /// [`BEAM_WORDS`] cheapest are kept at each position, as in the search the other way.
+    fn rest_costs(&self, lattice: &Lattice, letters: usize) -> Vec<Vec<(u32, f32, u32)>> {
+        let mut rests: Vec<Vec<(u32, f32, u32)>> = vec![Vec::new(); letters + 1];
         for letter in (1..letters).rev() {
-            let mut here: Vec<(u32, f32)> = lattice
-                .starting_at(letter)
-                .iter()
-                .filter_map(|edge| {
-                    let rest = self.rest_after(&rests, letters, edge)?;
-                    Some((edge.word, edge.fixed + rest))
+            let mut here: Vec<(u32, f32, u32)> = lattice
+                .numbered_at(letter)
+                .filter_map(|(at, edge)| {
+                    let rest = self.rest_after(lattice, &rests, letters, edge)?;
+                    Some((edge.word, edge.fixed + rest, at))
                 })
                 .collect();
-            here.sort_unstable_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
-            here.dedup_by_key(|&mut (word, _)| word);
+            here.sort_unstable_by(|a, b| {
+                a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)).then(a.2.cmp(&b.2))
+            });
+            here.dedup_by_key(|&mut (word, _, _)| word);
             if here.len() > BEAM_WORDS {
                 here.sort_unstable_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)));
                 here.truncate(BEAM_WORDS);
@@ -415,7 +430,7 @@ impl Decoder<'_> {
                 spelling: self.weights.spelling_weight * edge.spelling,
                 penalty: self.weights.penalty_weight * edge.penalty,
                 word: self.weights.word_cost,
-                memory: edge.memory,
+                memory: edge.memory + lattice.lift_after(edge, before),
             });
             before = edge.word;
         }
@@ -463,26 +478,45 @@ impl Decoder<'_> {
         }
     }
 
-    /// Lists first the text the user settled on for exactly these letters, if the buffer can
+    /// Lists first the word the user settled on for exactly these letters, if the buffer can
     /// spell it: see `UserMemory::favourite`.
     fn put_favourite_first(&self, buffer: &Buffer, prev: u32, full: &mut Vec<Candidate>) {
-        let Some(text) = self.memory.favourite(buffer.letters()) else {
+        if self.memory.picks(buffer.letters()).is_empty() {
+            return;
+        }
+        let mut uncapped = None;
+        let mut spelled = |text: &str| -> Option<Candidate> {
+            if let Some(known) = full.iter().find(|candidate| candidate.text == text) {
+                return Some(known.clone());
+            }
+            let lattice = uncapped.get_or_insert_with(|| self.lattice(buffer, false));
+            let found = self.search_for(buffer, lattice, text, prev)?;
+            let &(cost, _, last) = found.ends.first()?;
+            Some(self.candidate(buffer, lattice, &found.path(last), cost))
+        };
+        let mut readings: Vec<(String, Candidate)> = Vec::new();
+        let favourite = self
+            .memory
+            .favourite(buffer.letters(), |text| match spelled(text) {
+                Some(candidate) => {
+                    readings.push((text.to_string(), candidate));
+                    true
+                }
+                None => false,
+            });
+        let Some(text) = favourite else {
             return;
         };
-        let mut favourite = match full.iter().position(|candidate| candidate.text == text) {
-            Some(0) => return,
-            Some(at) => full.remove(at),
-            None => {
-                let lattice = self.lattice(buffer, false);
-                let Some(found) = self.search_for(buffer, &lattice, text, prev) else {
-                    return;
-                };
-                let Some(&(cost, _, last)) = found.ends.first() else {
-                    return;
-                };
-                self.candidate(buffer, &lattice, &found.path(last), cost)
-            }
+        let Some((_, mut favourite)) = readings.into_iter().find(|(known, _)| known == text) else {
+            return;
         };
+        match full.iter().position(|candidate| candidate.text == text) {
+            Some(0) => return,
+            Some(at) => {
+                full.remove(at);
+            }
+            None => {}
+        }
         if let Some(best) = full.first() {
             favourite.cost = favourite.cost.min(best.cost - self.weights.memory_margin);
         }
