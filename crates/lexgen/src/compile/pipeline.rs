@@ -7,7 +7,11 @@
 //! 2. Dictionary readings, penalty 0: every Wiktionary row of either edition for the word that
 //!    is not a bound or compound-only form, read from its IPA (or from its respelling when the
 //!    IPA is missing or unreadable). A word with no readable Wiktionary row takes its
-//!    Volubilis respellings instead. A reading written in `extra.tsv` is added to either.
+//!    Volubilis respellings instead, those that can be the word's (`Letters::fits_word`). A
+//!    reading written in `extra.tsv` is added to either. A dictionary reading that only says
+//!    the word's letters by name (พบ as พอ-บอ) gets `Settings::letter_name_penalty`.
+//!    A candidate no dictionary reads is dropped when `words.tsv` marks it an abbreviation that
+//!    lost its dots (`กค`), or when its every Wiktionary row is a bound form (`อุป`).
 //! 3. A word without a dictionary reading is read by composition or by rule, whichever is
 //!    cheaper (`Settings::join_cost`, `Settings::rules_cost`):
 //!    - composition: the fewest dictionary words, each at least two characters long, that
@@ -95,6 +99,8 @@ pub struct Counts {
 #[derive(Clone, Debug, Default)]
 pub struct Sources {
     pub words: Vec<String>,
+    /// Words that `words.tsv` marks `abbreviation`: the list also has them with dots.
+    pub abbreviations: BTreeSet<String>,
     pub wiktionary: Vec<WiktionaryRow>,
     /// Word and respelling.
     pub volubilis: Vec<(String, String)>,
@@ -118,6 +124,9 @@ pub struct Settings {
     pub rules_cost: f32,
     /// At most this many composed readings per word, when the pieces have several readings.
     pub max_composed: usize,
+    /// The penalty of a dictionary reading that only spells out the word's letters by name
+    /// (พบ as พอ-บอ, from the abbreviation พ.บ.).
+    pub letter_name_penalty: f32,
 }
 
 impl Default for Settings {
@@ -129,6 +138,7 @@ impl Default for Settings {
             join_cost: 1.0,
             rules_cost: 2.5,
             max_composed: 4,
+            letter_name_penalty: 12.0,
         }
     }
 }
@@ -167,6 +177,17 @@ pub struct Report {
     pub dropped: Vec<(String, u64, u64)>,
     /// Dictionary rows (Wiktionary or Volubilis) for candidate words that no reader could read.
     pub unreadable_rows: usize,
+    /// Abbreviations with their dots lost (`words.tsv` tag `abbreviation`) that no dictionary
+    /// reads, so they are not words.
+    pub dropped_abbreviations: Vec<String>,
+    /// Words whose every Wiktionary row is a bound or compound-only form and that no other
+    /// dictionary reads: they occur only inside longer words.
+    pub dropped_bound: Vec<String>,
+    /// Volubilis respellings refused because they cannot be the word's (see `fits_word`):
+    /// word and respelling.
+    pub misfit_respellings: Vec<(String, String)>,
+    /// Words with a dictionary reading that spells out their letters by name.
+    pub letter_name_words: Vec<String>,
     /// Pairs kept from each register, and distinct pairs given to the sink.
     pub formal_pairs: usize,
     pub casual_pairs: usize,
@@ -205,6 +226,12 @@ fn push_reading(readings: &mut Vec<Reading>, syls: Vec<Syl>, penalty: f32) {
 /// An open short-a syllable: short อะ with no final consonant (any onset or cluster).
 fn is_open_short_a(syl: Syl) -> bool {
     syl.vowel() == Vowel::A && !syl.is_long() && syl.coda() == Coda::None
+}
+
+/// An open syllable with a short vowel: what rules make of a final consonant that is in fact
+/// silent (the ธ of ถัทธ, the ธิ of บุริมสิทธิ).
+fn is_open_short(syl: Syl) -> bool {
+    !syl.is_long() && syl.coda() == Coda::None
 }
 
 /// True when `long` is `short` with open short-a syllables inserted (at least zero).
@@ -337,6 +364,114 @@ pub fn composed_readings(
     out
 }
 
+/// What the build knows of each Thai consonant letter, from `g2p` of the letter alone.
+pub struct Letters {
+    /// The letter's name as one syllable: ก กอ.
+    names: BTreeMap<char, Syl>,
+    /// The onsets the letter can give a syllable.
+    onsets: BTreeMap<char, Vec<kunchai_core::phon::Onset>>,
+}
+
+impl Letters {
+    pub fn new(readers: &Readers) -> Letters {
+        let mut names = BTreeMap::new();
+        let mut onsets: BTreeMap<char, Vec<kunchai_core::phon::Onset>> = BTreeMap::new();
+        let first = |text: &str| {
+            (readers.g2p)(text, 1)
+                .first()
+                .and_then(|r| r.syls.first().copied())
+        };
+        for letter in '\u{0E01}'..='\u{0E2E}' {
+            let Some(syl) = first(&letter.to_string()) else {
+                continue;
+            };
+            if letter != 'ฤ' && letter != 'ฦ' {
+                names.insert(letter, syl);
+            }
+            onsets.entry(letter).or_default().push(syl.onset());
+        }
+        // ฑ is d in some words (บัณฑิต), th in others (มณฑล).
+        if let Some(d) = first("ด") {
+            onsets.entry('ฑ').or_default().push(d.onset());
+        }
+        Letters { names, onsets }
+    }
+
+    /// True when `syls` is the word's letters said by name, one syllable a letter: พบ as
+    /// พอ-บอ. Only for a word of consonant letters alone.
+    pub fn spells_names(&self, word: &str, syls: &[Syl]) -> bool {
+        let letters: Vec<char> = word.chars().collect();
+        letters.len() >= 2
+            && letters.len() == syls.len()
+            && letters
+                .iter()
+                .zip(syls)
+                .all(|(letter, syl)| self.names.get(letter) == Some(syl))
+    }
+
+    /// True when the onsets of `syls`, in order, can each be given by a different consonant
+    /// letter of `word`, in order (ท before ร may give s, as in ทราย).
+    fn onsets_fit(&self, word: &str, syls: &[Syl]) -> bool {
+        let letters: Vec<char> = word.chars().collect();
+        let s_sound = self.onsets.get(&'ส').and_then(|o| o.first().copied());
+        let mut at = 0;
+        'syllables: for syl in syls {
+            while at < letters.len() {
+                let letter = letters[at];
+                at += 1;
+                let gives = self
+                    .onsets
+                    .get(&letter)
+                    .is_some_and(|o| o.contains(&syl.onset()));
+                let thr =
+                    letter == 'ท' && letters.get(at) == Some(&'ร') && Some(syl.onset()) == s_sound;
+                if gives || thr {
+                    continue 'syllables;
+                }
+            }
+            return false;
+        }
+        true
+    }
+
+    /// Whether a respelling (read as `syls`) can be the word's, judged against the word's
+    /// letters and its rule readings `rules`, vowel length ignored. It fits when a rule
+    /// reading is the same. Otherwise it cannot be the word's when its onsets do not fit
+    /// the word's consonant letters in order; when it is a rule reading cut short at
+    /// the end (unless all that is cut is open short syllables, as a final silent consonant
+    /// gives: ถัทธ ถัด, บุริมสิทธิ บุ-ริม-มะ-สิด) or at the start; or when it has two or more syllables fewer than every
+    /// rule reading. Longer respellings are not refused for their length: linking syllables
+    /// (ปะ-ระ-สิด-ตะ-วิด-ทะ-ยา) are what the dictionary is for. With no rule reading there is
+    /// nothing to judge by, and it fits.
+    pub fn fits_word(&self, word: &str, syls: &[Syl], rules: &[Reading]) -> bool {
+        if rules.is_empty() {
+            return true;
+        }
+        let short = |s: &[Syl]| s.iter().map(|syl| syl.with_long(false)).collect::<Vec<_>>();
+        let mine = short(syls);
+        if rules.iter().any(|r| short(&r.syls) == mine) {
+            return true;
+        }
+        if !self.onsets_fit(word, syls) {
+            return false;
+        }
+        let n = mine.len();
+        for reading in rules {
+            let rule = short(&reading.syls);
+            if n >= rule.len() {
+                continue;
+            }
+            let cut_at_end =
+                rule[..n] == mine[..] && !reading.syls[n..].iter().all(|syl| is_open_short(*syl));
+            let cut_at_start = rule[rule.len() - n..] == mine[..];
+            if cut_at_end || cut_at_start {
+                return false;
+            }
+        }
+        rules.iter().any(|r| r.syls.len() < n + 2)
+    }
+}
+
 fn saturate(count: u64) -> u32 {
     u32::try_from(count).unwrap_or(u32::MAX)
 }
@@ -376,11 +511,19 @@ pub fn run(
     report.words_in = candidates.len();
 
     let mut wiktionary: BTreeMap<&str, Vec<&WiktionaryRow>> = BTreeMap::new();
+    let mut bound_only: BTreeSet<&str> = BTreeSet::new();
     for row in &sources.wiktionary {
-        if candidates.contains(row.word.as_str()) && !is_bound(row) {
+        if !candidates.contains(row.word.as_str()) {
+            continue;
+        }
+        if is_bound(row) {
+            bound_only.insert(&row.word);
+        } else {
             wiktionary.entry(&row.word).or_default().push(row);
         }
     }
+    bound_only.retain(|word| !wiktionary.contains_key(word));
+    let letters = Letters::new(readers);
     let mut volubilis: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
     for (word, respelling) in &sources.volubilis {
         if candidates.contains(word.as_str()) {
@@ -405,17 +548,33 @@ pub fn run(
                 });
             match syls {
                 Some(syls) => {
-                    push_reading(&mut readings, syls, 0.0);
+                    let penalty = if letters.spells_names(word, &syls) {
+                        settings.letter_name_penalty
+                    } else {
+                        0.0
+                    };
+                    push_reading(&mut readings, syls, penalty);
                     from = Some(Source::Wiktionary);
                 }
                 None => report.unreadable_rows += 1,
             }
         }
-        if readings.is_empty() {
+        if readings.is_empty() && volubilis.contains_key(word) {
+            let rules = (readers.g2p)(word, settings.g2p_k);
             for respelling in volubilis.get(word).into_iter().flatten() {
                 match non_empty((readers.read_respelling)(respelling)) {
+                    Some(syls) if !letters.fits_word(word, &syls, &rules) => {
+                        report
+                            .misfit_respellings
+                            .push((word.to_string(), respelling.to_string()));
+                    }
                     Some(syls) => {
-                        push_reading(&mut readings, syls, 0.0);
+                        let penalty = if letters.spells_names(word, &syls) {
+                            settings.letter_name_penalty
+                        } else {
+                            0.0
+                        };
+                        push_reading(&mut readings, syls, penalty);
                         from = Some(Source::Volubilis);
                     }
                     None => report.unreadable_rows += 1,
@@ -429,6 +588,9 @@ pub fn run(
             from = from.or(Some(Source::Extra));
         }
         if let Some(from) = from {
+            if readings.iter().any(|r| r.penalty > 0.0) {
+                report.letter_name_words.push(word.to_string());
+            }
             dictionary.insert(word.to_string(), readings);
             source.insert(word, from);
         }
@@ -439,6 +601,17 @@ pub fn run(
     for &word in &candidates {
         if let Some(readings) = dictionary.get(word) {
             lexicon.insert(word, readings.clone());
+            continue;
+        }
+        // No dictionary reads it. An abbreviation that lost its dots, or a form that only
+        // occurs bound inside longer words, is not a word to type: a rule reading would be
+        // made up.
+        if sources.abbreviations.contains(word) {
+            report.dropped_abbreviations.push(word.to_string());
+            continue;
+        }
+        if bound_only.contains(word) {
+            report.dropped_bound.push(word.to_string());
             continue;
         }
         let rules = rule_readings(word, readers, settings.g2p_k);
@@ -603,6 +776,31 @@ impl Report {
                 out.push_str(&format!("    {word}\t{formal}\t{casual}\n"));
             }
         }
+        let list = |out: &mut String, title: &str, words: &[String]| {
+            out.push_str(&format!("{title}: {}\n", words.len()));
+            for chunk in words.chunks(12) {
+                out.push_str(&format!("    {}\n", chunk.join(" ")));
+            }
+        };
+        list(
+            &mut out,
+            "abbreviations without dots that no dictionary reads, dropped",
+            &self.dropped_abbreviations,
+        );
+        list(
+            &mut out,
+            "bound forms that no dictionary reads alone, dropped",
+            &self.dropped_bound,
+        );
+        list(
+            &mut out,
+            "words with a letter-name reading, penalised",
+            &self.letter_name_words,
+        );
+        out.push_str(&format!(
+            "Volubilis respellings that cannot be the word's, refused: {}\n",
+            self.misfit_respellings.len()
+        ));
         out.push_str(&format!(
             "pairs kept: formal {}, casual {}, distinct {}\n",
             self.formal_pairs, self.casual_pairs, self.pairs

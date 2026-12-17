@@ -72,7 +72,11 @@ fn counts(
 pub fn parse(texts: &Texts) -> Result<Sources, String> {
     let mut sources = Sources::default();
     for row in tsv::parse("words.tsv", &texts.words, WORDS_HEADER)? {
-        sources.words.push(row[0].to_string());
+        if row[1] == "abbreviation" {
+            sources.abbreviations.insert(row[0].to_string());
+        } else {
+            sources.words.push(row[0].to_string());
+        }
     }
     sources.words.dedup();
     for row in tsv::parse("extra.tsv", &texts.extra, EXTRA_HEADER)? {
@@ -121,7 +125,8 @@ mod tests {
 
     fn texts() -> Texts {
         Texts {
-            words: "word\ttag\nคน\tword\nไทย\tcountry\nไทย\tword\n".into(),
+            words: "word\ttag\nกค\tabbreviation\nกค\tword\nคน\tword\nไทย\tcountry\nไทย\tword\n"
+                .into(),
             extra: format!("{EXTRA_HEADER}\nป่ะ\t/paʔ˨˩/\t0\t500\tchat question particle\n"),
             wiktionary: "word\tedition\tn\trespelling\tipa\ttags\nคน\ten\t0\tคน\t/kʰon˧/\t\nคุณ\tth\t1\tคุน-นะ-\t/kʰun˧.na˦˥./\tbound,poetic\n".into(),
             volubilis: "word\trespelling\nอนาคต\tอะ-นา-คด\n".into(),
@@ -135,7 +140,8 @@ mod tests {
     #[test]
     fn reads_every_snapshot() {
         let sources = parse(&texts()).unwrap();
-        assert_eq!(sources.words, ["คน", "ไทย"]);
+        assert_eq!(sources.words, ["กค", "คน", "ไทย"]);
+        assert_eq!(sources.abbreviations.iter().collect::<Vec<_>>(), ["กค"]);
         assert_eq!(sources.extra[0].word, "ป่ะ");
         assert_eq!(sources.extra[0].casual, 500);
         assert_eq!(sources.wiktionary[1].tags, ["bound", "poetic"]);

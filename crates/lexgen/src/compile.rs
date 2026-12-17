@@ -163,6 +163,42 @@ mod tests {
         assert!(err.contains("g2p"));
     }
 
+    fn respelled(word: &str, respelling: &str) -> bool {
+        let letters = pipeline::Letters::new(&CORE_READERS);
+        let syls = thai::read_respelling(respelling).expect("a respelling");
+        letters.fits_word(word, &syls, &thai::g2p(word, 8))
+    }
+
+    #[test]
+    fn respellings_that_cannot_be_the_words_are_refused() {
+        // Cut short, or another entry's, or a typo (Volubilis rows the build used before).
+        assert!(!respelled("การกุศล", "กุ-สน"));
+        assert!(!respelled("ธาตุแท้", "ทาด"));
+        assert!(!respelled("เหลวแหลก", "เหฺลว"));
+        assert!(!respelled("อันที่จริง", "อัน-อัน-จิง"));
+        assert!(!respelled("ดั้งจมูก", "จะ-หฺมูก"));
+        assert!(!respelled("ฆ่าเชื้อ", "น้ำ-ยา-ค่า-เชื้อ"));
+        assert!(!respelled("วันมาฆบูชา", "มา-คะ"));
+        // Irregular but right: kept.
+        assert!(respelled("ปรสิตวิทยา", "ปะ-ระ-สิด-ตะ-วิด-ทะ-ยา"));
+        assert!(respelled("ทรมาทรกรรม", "ทอ-ระ-มา-ทอ-ระ-กำ"));
+        assert!(respelled("ถัทธ", "ถัด"));
+        assert!(respelled("อวิชชา", "อะ-วิด-ชา"));
+        assert!(respelled("ทราย", "ซาย"));
+        assert!(respelled("ปรนัย", "ปอ-ระ-ไน"));
+        assert!(respelled("อนาคต", "อะ-นา-คด"));
+    }
+
+    #[test]
+    fn letter_names_are_recognised() {
+        let letters = pipeline::Letters::new(&CORE_READERS);
+        let ipa = |text: &str| thai::parse_ipa(text).expect("IPA");
+        assert!(letters.spells_names("พบ", &ipa("/pʰɔː˧.bɔː˧/")));
+        assert!(letters.spells_names("กทม", &ipa("/kɔː˧.tʰɔː˧.mɔː˧/")));
+        assert!(!letters.spells_names("พบ", &ipa("/pʰop̚˦˥/")));
+        assert!(!letters.spells_names("พอ", &ipa("/pʰɔː˧/")));
+    }
+
     #[test]
     fn a_panic_becomes_an_error() {
         let err = without_panics("the writer", || -> u32 { panic!("not implemented") });

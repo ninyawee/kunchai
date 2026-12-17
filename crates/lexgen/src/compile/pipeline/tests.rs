@@ -113,6 +113,9 @@ fn toy_g2p(word: &str, k: usize) -> Vec<Reading> {
         "คนดีมีตา" => vec![reading("kon.dii.mii.taa", 0.0)],
         "ไข่ไก่" => vec![reading("kay.kay", 0.0)],
         "มั้ย" => vec![reading("may", 0.0)],
+        // Single letters read as their names, as the real g2p does.
+        "ก" => vec![reading("koo", 0.0)],
+        "ม" => vec![reading("moo", 0.0)],
         _ => vec![],
     };
     all.into_iter().take(k).collect()
@@ -620,4 +623,60 @@ fn report_lists_the_most_frequent_dropped_words() {
     assert!(text.contains("words dropped for having no reading: 2"));
     assert!(text.contains("from wiktionary: 1"));
     assert!(text.contains("output: 1234 bytes"));
+}
+
+#[test]
+fn an_abbreviation_without_dots_needs_a_dictionary_reading() {
+    // มั้ย stands in for กค: the rules could read it, but words.tsv marks it as an
+    // abbreviation that lost its dots, and no dictionary reads it.
+    let mut sources = Sources {
+        words: words(&["มั้ย", "คน"]),
+        abbreviations: ["มั้ย".to_string(), "คน".to_string()].into(),
+        wiktionary: vec![wikt("คน", "", "/kon/", &[])],
+        ..Sources::default()
+    };
+    let (sink, report) = build(&sources);
+    assert_eq!(sink.readings_of("มั้ย"), Vec::<String>::new());
+    assert_eq!(report.dropped_abbreviations, ["มั้ย"]);
+    // คน is also marked, but a dictionary reads it: it stays.
+    assert_eq!(sink.readings_of("คน"), ["kon@0"]);
+    // Not marked, the rules read it.
+    sources.abbreviations.clear();
+    let (sink, report) = build(&sources);
+    assert_eq!(sink.readings_of("มั้ย"), ["may@0"]);
+    assert!(report.dropped_abbreviations.is_empty());
+}
+
+#[test]
+fn a_word_seen_only_in_bound_forms_is_not_a_word() {
+    let sources = Sources {
+        words: words(&["ตามี", "มั้ย"]),
+        wiktionary: vec![
+            wikt("ตามี", "ตา-มี-", "/taa.mii./", &["bound"]),
+            // มั้ย has a bound row and a free one: it keeps the free one.
+            wikt("มั้ย", "", "/may/", &[]),
+            wikt("มั้ย", "", "/may.ya./", &["bound"]),
+        ],
+        ..Sources::default()
+    };
+    let (sink, report) = build(&sources);
+    assert_eq!(sink.readings_of("ตามี"), Vec::<String>::new());
+    assert_eq!(report.dropped_bound, ["ตามี"]);
+    assert_eq!(sink.readings_of("มั้ย"), ["may@0"]);
+}
+
+#[test]
+fn letter_name_readings_cost_more() {
+    let sources = Sources {
+        words: words(&["กม", "คนกม"]),
+        wiktionary: vec![
+            wikt("กม", "", "/kom/", &[]),
+            wikt("กม", "", "/koo.moo/", &[]),
+            wikt("คน", "", "/kon/", &[]),
+        ],
+        ..Sources::default()
+    };
+    let (sink, report) = build(&sources);
+    assert_eq!(sink.readings_of("กม"), ["kom@0", "koo.moo@12"]);
+    assert_eq!(report.letter_name_words, ["กม"]);
 }

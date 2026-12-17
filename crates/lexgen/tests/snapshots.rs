@@ -85,7 +85,7 @@ fn words_are_thai_script_only() {
     for row in rows("words.tsv") {
         assert!(is_thai_word(&row[0]), "words.tsv: `{}`", row[0]);
         assert!(
-            ["word", "country", "province"].contains(&row[1].as_str()),
+            ["word", "country", "province", "abbreviation"].contains(&row[1].as_str()),
             "words.tsv: tag `{}`",
             row[1]
         );

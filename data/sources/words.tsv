@@ -1,4 +1,5 @@
 word	tag
+กก	abbreviation
 กก	word
 กกกอด	word
 กกช้าง	word
@@ -6,6 +7,7 @@ word	tag
 กกหู	word
 กกุธภัณฑ์	word
 กกเสา	word
+กค	abbreviation
 กค	word
 กง	word
 กงกอน	word
@@ -103,9 +105,11 @@ word	tag
 กถามรรคเทศนา	word
 กถามุข	word
 กถิกาจารย์	word
+กทม	abbreviation
 กทม	word
 กทรรป	word
 กทลี	word
+กน	abbreviation
 กน	word
 กนก	word
 กนิษฐภคินี	word
@@ -145,6 +149,7 @@ word	tag
 กปณา	word
 กปิ	word
 กปิตัน	word
+กม	abbreviation
 กม	word
 กมณฑลาภิเษก	word
 กมณฑโลทก	word
@@ -155,6 +160,7 @@ word	tag
 กมัณฑลุ	word
 กมุท	word
 กมเลศ	word
+กร	abbreviation
 กร	word
 กรก	word
 กรกช	word
@@ -404,6 +410,7 @@ word	tag
 กรสาปน	word
 กรสาปน์	word
 กรสุทธิ์	word
+กรอ	abbreviation
 กรอ	word
 กรอก	word
 กรอกรุย	word
@@ -2163,6 +2170,7 @@ word	tag
 กษีระ	word
 กษีรามพุ	word
 กษีรารณพ	word
+กสท	abbreviation
 กสท	word
 กสานติ์	word
 กสิ	word
@@ -6892,6 +6900,7 @@ word	tag
 คนไข้ใน	word
 คนไทย	word
 คนไร้ความสามารถ	word
+คบ	abbreviation
 คบ	word
 คบคนจรนอนหมอนหมิ่น	word
 คบคนให้ดูหน้าซื้อผ้าให้ดูเนื้อ	word
@@ -9972,6 +9981,7 @@ word	tag
 จบเกม	word
 จบเรื่อง	word
 จบเห่	word
+จม	abbreviation
 จม	word
 จมดิ่ง	word
 จมน้ำ	word
@@ -11389,6 +11399,7 @@ word	tag
 ชกลม	word
 ชกหัว	word
 ชกา	word
+ชค	abbreviation
 ชค	word
 ชคดี	word
 ชคัตตรัย	word
@@ -11470,6 +11481,7 @@ word	tag
 ชบาหนู	word
 ชบาแคระ	word
 ชปโยค	word
+ชม	abbreviation
 ชม	word
 ชมชอบ	word
 ชมชัว	word
@@ -12677,6 +12689,7 @@ word	tag
 ซน	word
 ซบ	word
 ซบเซา	word
+ซม	abbreviation
 ซม	word
 ซมซาน	word
 ซรอกซรัง	word
@@ -13335,6 +13348,7 @@ word	tag
 ดมไร	word
 ดยุก	word
 ดยุค	word
+ดร	abbreviation
 ดร	word
 ดรงค์	word
 ดรณี	word
@@ -14314,6 +14328,7 @@ word	tag
 ตบแต่ง	word
 ตบแผละ	word
 ตปนียะ	word
+ตม	abbreviation
 ตม	word
 ตมูก	word
 ตยาค	word
@@ -16948,6 +16963,7 @@ word	tag
 ทนโท่	word
 ทนไฟ	word
 ทนไม่ไหว	word
+ทบ	abbreviation
 ทบ	word
 ทบต้น	word
 ทบทวน	word
@@ -16968,6 +16984,7 @@ word	tag
 ทยา	word
 ทยาลุ	word
 ทยาลุก	word
+ทร	abbreviation
 ทร	word
 ทรกรรม	word
 ทรง	word
@@ -17008,6 +17025,7 @@ word	tag
 ทรงไว้	word
 ทรชน	word
 ทรชาติ	word
+ทรท	abbreviation
 ทรท	word
 ทรทึง	word
 ทรธึก	word
@@ -17264,6 +17282,7 @@ word	tag
 ทหารเกณฑ์	word
 ทหารเรือ	word
 ทหารเลว	word
+ทอ	abbreviation
 ทอ	word
 ทอก	word
 ทอง	word
@@ -18188,6 +18207,7 @@ word	tag
 ทีละน้อย	word
 ทีละเล็กทีละน้อย	word
 ทีละเล็กละน้อย	word
+ทีวี	abbreviation
 ทีวี	word
 ทีวีพูล	word
 ทีวีสี	word
@@ -19098,6 +19118,7 @@ word	tag
 นงเยาว์	word
 นงโพธ	word
 นด์เนม	word
+นท	abbreviation
 นท	word
 นที	word
 นทีรัย	word
@@ -19110,6 +19131,7 @@ word	tag
 นนทิ	word
 นนทเวช	word
 นนท์	word
+นบ	abbreviation
 นบ	word
 นบนอบ	word
 นบี	word
@@ -19117,6 +19139,7 @@ word	tag
 นบีมูฮำหมัด	word
 นปุงสกลิงค์	word
 นปุงสกลึงค์	word
+นพ	abbreviation
 นพ	word
 นพกะ	word
 นพคุณ	word
@@ -19180,6 +19203,7 @@ word	tag
 นยนา	word
 นยะ	word
 นยักษ์	word
+นร	abbreviation
 นร	word
 นรก	word
 นรกจกเปรต	word
@@ -19293,6 +19317,7 @@ word	tag
 นวเคราะห์	word
 นวโกวาท	word
 นวโลหะ	word
+นสพ	abbreviation
 นสพ	word
 นหาดก	word
 นหานะ	word
@@ -20729,8 +20754,10 @@ word	tag
 น้ำไทย	word
 น้ำไว	word
 น้ำไหลไฟดับ	word
+บก	abbreviation
 บก	word
 บกพร่อง	word
+บขส	abbreviation
 บขส	word
 บง	word
 บงก	word
@@ -23562,6 +23589,7 @@ word	tag
 ปหาน	word
 ปหาร	word
 ปหาส	word
+ปอ	abbreviation
 ปอ	word
 ปอก	word
 ปอกกล้วยเข้าปาก	word
@@ -24679,6 +24707,7 @@ word	tag
 ผนิด	word
 ผนึก	word
 ผนึกซอง	word
+ผบ	abbreviation
 ผบ	word
 ผม	word
 ผมจุก	word
@@ -26198,6 +26227,7 @@ word	tag
 พบู	word
 พบเห็น	word
 พบไม้งามเมื่อขวานบิ่น	word
+พปช	abbreviation
 พปช	word
 พม่า	country
 พม่า	word
@@ -27117,6 +27147,7 @@ word	tag
 พหูพจน์	word
 พหูสูต	word
 พหูสูตร	word
+พอ	abbreviation
 พอ	word
 พอก	word
 พอกพูน	word
@@ -28502,6 +28533,7 @@ word	tag
 ภคินี	word
 ภณะ	word
 ภณิดา	word
+ภพ	abbreviation
 ภพ	word
 ภพหน้า	word
 ภมการ	word
@@ -29010,6 +29042,7 @@ word	tag
 ภูเบศวร์	word
 ภูโช	word
 ภู่	word
+มก	abbreviation
 มก	word
 มกร	word
 มกรกุณฑล	word
@@ -29165,6 +29198,7 @@ word	tag
 มยูข	word
 มยูขะ	word
 มยูร	word
+มร	abbreviation
 มร	word
 มรกต	word
 มรคา	word
@@ -29230,6 +29264,7 @@ word	tag
 มฤษา	word
 มฤษาวาท	word
 มฤเคนทร์	word
+มล	abbreviation
 มล	word
 มลทิน	word
 มลน	word
@@ -29287,6 +29322,7 @@ word	tag
 มวลรวม	word
 มวลสาร	word
 มวลอากาศ	word
+มสธ	abbreviation
 มสธ	word
 มสาร	word
 มสารกะ	word
@@ -30946,6 +30982,7 @@ word	tag
 ยติภังค์	word
 ยถากรรม	word
 ยถาภูตญาณ	word
+ยธ	abbreviation
 ยธ	word
 ยนตรกรรม	word
 ยนตร์	word
@@ -31880,6 +31917,7 @@ word	tag
 รกเรี้ยว	word
 รกเรื้อ	word
 รกโลก	word
+รง	abbreviation
 รง	word
 รงกุ์	word
 รงค	word
@@ -31904,6 +31942,7 @@ word	tag
 รณรงค์หาเสียง	word
 รณสถาน	word
 รณเกษตร	word
+รด	abbreviation
 รด	word
 รดน้ำ	word
 รดน้ำดำหัว	word
@@ -32009,11 +32048,14 @@ word	tag
 รถไฟลอยฟ้า	word
 รถไฟเล็ก	word
 รถไฟใต้ดิน	word
+รท	abbreviation
 รท	word
 รทนะ	word
+รน	abbreviation
 รน	word
 รนด	word
 รนหาที่	word
+รบ	abbreviation
 รบ	word
 รบกวน	word
 รบกวนประสาท	word
@@ -32025,11 +32067,13 @@ word	tag
 รบส	word
 รบาญ	word
 รบเร้า	word
+รพ	abbreviation
 รพ	word
 รพะ	word
 รพา	word
 รพิ	word
 รพี	word
+รฟท	abbreviation
 รฟท	word
 รม	word
 รมควัน	word
@@ -32041,10 +32085,12 @@ word	tag
 รมดำ	word
 รมยา	word
 รมย์	word
+รมว	abbreviation
 รมว	word
 รมเยศ	word
 รยะ	word
 รยางค์	word
+รร	abbreviation
 รร	word
 รวก	word
 รวง	word
@@ -32098,6 +32144,7 @@ word	tag
 รวี	word
 รศนา	word
 รส	word
+รสก	abbreviation
 รสก	word
 รสจัด	word
 รสจืด	word
@@ -32122,6 +32169,7 @@ word	tag
 รหัสสินค้า	word
 รหัสไปรษณีย์	word
 รหิต	word
+รอ	abbreviation
 รอ	word
 รอก	word
 รอคอย	word
@@ -35688,6 +35736,7 @@ word	tag
 วดี	word
 วต	word
 วตะ	word
+วท	abbreviation
 วท	word
 วทนะ	word
 วทะ	word
@@ -37055,6 +37104,7 @@ word	tag
 ว้าว่อน	word
 ว้าเหว่	word
 ว๊าก	word
+ศก	abbreviation
 ศก	word
 ศกฏะ	word
 ศกนี้	word
@@ -37192,6 +37242,7 @@ word	tag
 ศศิเคราะห์	word
 ศศี	word
 ศสา	word
+ศอ	abbreviation
 ศอ	word
 ศอก	word
 ศอกกลับ	word
@@ -37595,6 +37646,7 @@ word	tag
 ษัษฏี	word
 ษัษฐะ	word
 ษัษฐี	word
+สก	abbreviation
 สก	word
 สกฏ	word
 สกฏภาระ	word
@@ -37739,8 +37791,10 @@ word	tag
 สดุดี	word
 สดูป	word
 สดใส	word
+สต	abbreviation
 สต	word
 สตกะ	word
+สตช	abbreviation
 สตช	word
 สตน	word
 สตภิสชะ	word
@@ -37761,6 +37815,7 @@ word	tag
 สตรีลิงค์	word
 สตรีลึงค์	word
 สตรีเพศ	word
+สตอ	abbreviation
 สตอ	word
 สตอกโฮล์ม	word
 สตอรี	word
@@ -37941,6 +37996,7 @@ word	tag
 สธ	word
 สธนะ	word
 สธุสะ	word
+สน	abbreviation
 สน	word
 สนกระ	word
 สนช	word
@@ -38089,6 +38145,7 @@ word	tag
 สปีด	word
 สปีดโบ๊ต	word
 สป็อต	word
+สผ	abbreviation
 สผ	word
 สพั้น	word
 สพาบ	word
@@ -38234,6 +38291,7 @@ word	tag
 สมหน้าสมตา	word
 สมหมาย	word
 สมหวัง	word
+สมอ	abbreviation
 สมอ	word
 สมอกานน	word
 สมอง	word
@@ -38692,6 +38750,7 @@ word	tag
 สลุย	word
 สล็อต	word
 สล้าง	word
+สว	abbreviation
 สว	word
 สวก	word
 สวกรรม	word
@@ -38829,12 +38888,15 @@ word	tag
 สว่างไสว	word
 สว่าน	word
 สว้าน	word
+สส	abbreviation
 สส	word
+สสส	abbreviation
 สสส	word
 สสาร	word
 สสารนิยม	word
 สสุระ	word
 สสุรี	word
+สห	abbreviation
 สห	word
 สหกรณ์	word
 สหการ	word
@@ -38880,6 +38942,7 @@ word	tag
 สหัสา	word
 สหัสเนตร	word
 สหาย	word
+สอ	abbreviation
 สอ	word
 สอง	word
 สองจิตสองใจ	word
@@ -41635,6 +41698,7 @@ word	tag
 หดหู่ใจ	word
 หตะ	word
 หทัย	word
+หน	abbreviation
 หน	word
 หนทาง	word
 หนนะ	word
@@ -43849,6 +43913,7 @@ word	tag
 ห้ำหัก	word
 ห้ำหั่น	word
 ห๊วยห่วย	word
+อก	abbreviation
 อก	word
 อกกรม	word
 อกคราก	word
@@ -44220,6 +44285,7 @@ word	tag
 อนุโมทนาบัตร	word
 อนุโยค	word
 อนุโลม	word
+อบ	abbreviation
 อบ	word
 อบรม	word
 อบรมบ่มนิสัย	word
@@ -44387,6 +44453,7 @@ word	tag
 อมเลือดอมฝาด	word
 อมเลือดอมหนอง	word
 อมโรค	word
+อย	abbreviation
 อย	word
 อยน	word
 อยัส	word
@@ -60856,6 +60923,7 @@ word	tag
 ไอซิส	word
 ไอซี	word
 ไอซีคิว	word
+ไอซียู	abbreviation
 ไอซียู	word
 ไอซ์	word
 ไอซ์ที	word
