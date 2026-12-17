@@ -5,6 +5,8 @@
 pub mod pipeline;
 mod sources;
 
+pub use sources::EXTRA_HEADER;
+
 use crate::args::Flags;
 use crate::tsv;
 use kunchai_core::lexicon::{LexiconBuilder, WordId};

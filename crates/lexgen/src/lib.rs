@@ -21,9 +21,11 @@ usage:
 snapshot sources:
   wiktionary --en <kaikki English-edition Thai jsonl> --th <kaikki Thai-edition jsonl> --out <tsv>
   words --words <words_th.txt> --countries <countries_th.txt> --provinces <provinces.json> --out <tsv>
-  tnc --unigram <tnc_freq.txt> --bigram <201705_2gram.txt> [--min-count 12]
-      --out-unigram <tsv> --out-bigram <tsv>
-  vistec --train <VISTEC-TP-TH-2021 train file> [--min-count 2] --out-unigram <tsv> --out-bigram <tsv>
+  tnc --unigram <tnc_freq.txt> --bigram <201705_2gram.txt> --words <words.tsv> --extra <extra.tsv>
+      [--min-count 12] --out-unigram <tsv> --out-bigram <tsv>
+  vistec --train <VISTEC-TP-TH-2021 train file> --words <words.tsv> --extra <extra.tsv>
+      [--min-count 2] --out-unigram <tsv> --out-bigram <tsv>
+  (tnc and vistec keep counts only for the words of words.tsv and extra.tsv)
   volubilis --xlsx <VOLUBILIS Database.xlsx> --out <tsv>
 
 build flags:

@@ -15,11 +15,20 @@
 //!   Spaces count as boundaries because Thai writing puts a space between sentences and
 //!   phrases.
 //!
+//! Only counts the build can use are kept: those of candidate words (the rows of `words.tsv`
+//! and `extra.tsv`, given with `--words` and `--extra`). Tokens that are not candidates (most
+//! of them seen once: names, elongations, key mashing) are kept only as sums.
+//!
 //! Outputs, sorted in byte order:
-//! - `data/sources/vistec-unigram.tsv`: `word count`.
+//! - `data/sources/vistec-unigram.tsv`: `word count`, candidate words only, plus one row with
+//!   an empty word: the tokens of every other word, so that the rows sum to all word tokens.
 //! - `data/sources/vistec-bigram.tsv`: `prev next count`, an empty `prev` or `next` being a
-//!   boundary; runs of boundaries count as one; pairs below `--min-count` are dropped.
+//!   boundary; runs of boundaries count as one; pairs below `--min-count` or with a word that is
+//!   not a candidate are dropped. One row with both fields empty holds the number of
+//!   sentences: the larger of the sentence-start and sentence-end pair sums, before any pair is
+//!   dropped.
 
+use super::Candidates;
 use crate::args::Flags;
 use crate::tsv;
 use std::collections::BTreeMap;
@@ -104,53 +113,79 @@ impl Counts {
         }
     }
 
-    pub fn unigram_rows(&self) -> Vec<String> {
-        self.words
-            .iter()
-            .map(|(word, count)| format!("{word}\t{count}"))
-            .collect()
+    /// The rows of candidate words, then the empty-word row with every other word's tokens.
+    pub fn unigram_rows(&self, candidates: &Candidates) -> Vec<String> {
+        let mut rest = 0;
+        let mut rows = Vec::new();
+        for (word, count) in &self.words {
+            if candidates.contains(word) {
+                rows.push(format!("{word}\t{count}"));
+            } else {
+                rest += count;
+            }
+        }
+        rows.push(format!("\t{rest}"));
+        rows
     }
 
-    /// The pair rows with a count of at least `min_count`.
-    pub fn bigram_rows(&self, min_count: u64) -> Vec<String> {
-        self.pairs
-            .iter()
-            .filter(|(_, count)| **count >= min_count)
-            .map(|((prev, next), count)| {
-                format!(
-                    "{}\t{}\t{count}",
-                    prev.as_deref().unwrap_or(""),
-                    next.as_deref().unwrap_or("")
-                )
-            })
-            .collect()
+    /// The pair rows of candidates and boundaries with a count of at least `min_count`, then
+    /// the row that holds the number of sentences.
+    pub fn bigram_rows(&self, min_count: u64, candidates: &Candidates) -> Vec<String> {
+        let (mut starts, mut ends) = (0u64, 0u64);
+        let mut rows = Vec::new();
+        for ((prev, next), count) in &self.pairs {
+            let prev = prev.as_deref().unwrap_or("");
+            let next = next.as_deref().unwrap_or("");
+            if prev.is_empty() {
+                starts += count;
+            }
+            if next.is_empty() {
+                ends += count;
+            }
+            if *count >= min_count && candidates.keeps_token(prev) && candidates.keeps_token(next) {
+                rows.push(format!("{prev}\t{next}\t{count}"));
+            }
+        }
+        rows.push(format!("\t\t{}", starts.max(ends)));
+        rows
     }
 }
 
 pub fn run(args: &[String]) -> Result<(), String> {
     let flags = Flags::parse(
         args,
-        &["--train", "--min-count", "--out-unigram", "--out-bigram"],
+        &[
+            "--train",
+            "--words",
+            "--extra",
+            "--min-count",
+            "--out-unigram",
+            "--out-bigram",
+        ],
     )?;
     let min_count = flags.number("--min-count", MIN_PAIR_COUNT)?;
+    let candidates = Candidates::from_flags(&flags)?;
     let mut counts = Counts::default();
     for line in tsv::read(flags.required("--train")?)?.lines() {
         counts.add_line(line);
     }
     let tokens: u64 = counts.words.values().sum();
 
-    let rows = counts.unigram_rows();
+    let rows = counts.unigram_rows(&candidates);
     let out = flags.required("--out-unigram")?;
     let kept = rows.len();
     tsv::write(out, tsv::render(UNIGRAM_HEADER, rows).as_bytes())?;
-    eprintln!("wrote {out}: {kept} words, {tokens} word tokens");
+    eprintln!(
+        "wrote {out}: {kept} rows of {} words, {tokens} word tokens",
+        counts.words.len()
+    );
 
-    let rows = counts.bigram_rows(min_count);
+    let rows = counts.bigram_rows(min_count, &candidates);
     let out = flags.required("--out-bigram")?;
     let kept = rows.len();
     tsv::write(out, tsv::render(BIGRAM_HEADER, rows).as_bytes())?;
     eprintln!(
-        "wrote {out}: {kept} of {} pairs, those with count >= {min_count}",
+        "wrote {out}: {kept} rows of {} pairs (pairs of candidates with count >= {min_count}, and the sentence count)",
         counts.pairs.len()
     );
     Ok(())
@@ -206,7 +241,31 @@ mod tests {
                 ((s("ไหน"), s("มา")), 1),
             ]
         );
-        assert_eq!(counts.bigram_rows(2), ["\tมา\t2", "มา\t\t2"]);
-        assert_eq!(counts.unigram_rows()[1], "มา\t3");
+        let candidates = Candidates::parse(
+            "word\ttag\nมา\tword\nไป\tword\n",
+            "word\tipa\tformal\tcasual\tnote\nนะ\t\t0\t9\tparticle\n",
+        )
+        .unwrap();
+        // Four sentences; ไหน is not a candidate.
+        assert_eq!(
+            counts.bigram_rows(2, &candidates),
+            ["\tมา\t2", "มา\t\t2", "\t\t4"]
+        );
+        assert_eq!(
+            counts.bigram_rows(1, &candidates),
+            [
+                "\tมา\t2",
+                "\tไป\t1",
+                "นะ\t\t1",
+                "มา\t\t2",
+                "มา\tนะ\t1",
+                "ไป\t\t1",
+                "\t\t4"
+            ]
+        );
+        assert_eq!(
+            counts.unigram_rows(&candidates),
+            ["นะ\t1", "มา\t3", "ไป\t1", "\t1"]
+        );
     }
 }

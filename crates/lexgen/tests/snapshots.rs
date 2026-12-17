@@ -91,9 +91,17 @@ fn words_are_thai_script_only() {
         );
     }
     for name in ["tnc-unigram.tsv", "vistec-unigram.tsv"] {
-        for row in rows(name) {
-            assert!(is_thai_word(&row[0]), "{name}: `{}`", row[0]);
+        let rows = rows(name);
+        // The first row has an empty word: the tokens of every word not listed.
+        assert!(
+            rows[0][0].is_empty(),
+            "{name}: no row for the unlisted words"
+        );
+        for row in &rows {
             row[1].parse::<u64>().expect("a count");
+        }
+        for row in &rows[1..] {
+            assert!(is_thai_word(&row[0]), "{name}: `{}`", row[0]);
         }
     }
     for row in rows("extra.tsv") {
@@ -113,31 +121,87 @@ fn words_are_thai_script_only() {
 fn pair_counts_meet_their_thresholds() {
     for (name, min) in [("tnc-bigram.tsv", 12), ("vistec-bigram.tsv", 2)] {
         let rows = rows(name);
-        for row in &rows {
+        // The first row, boundary next to boundary, holds the number of sentences.
+        assert!(
+            rows[0][0].is_empty() && rows[0][1].is_empty(),
+            "{name}: no sentence count"
+        );
+        let sentences: u64 = rows[0][2].parse().expect("a count");
+        let (mut starts, mut ends) = (0, 0);
+        for row in &rows[1..] {
             let count: u64 = row[2].parse().expect("a count");
             assert!(count >= min, "{name}: {row:?} is below {min}");
             assert!(
                 !(row[0].is_empty() && row[1].is_empty()),
-                "{name}: boundary next to boundary"
+                "{name}: a second sentence count"
             );
             for token in &row[..2] {
                 assert!(token.is_empty() || is_thai_word(token), "{name}: `{token}`");
             }
+            if row[0].is_empty() {
+                starts += count;
+            }
+            if row[1].is_empty() {
+                ends += count;
+            }
         }
         assert!(
-            rows.iter().any(|r| r[0].is_empty()) && rows.iter().any(|r| r[1].is_empty()),
+            starts > 0 && ends > 0,
             "{name} has no sentence-boundary pairs"
+        );
+        assert!(
+            sentences >= starts && sentences >= ends,
+            "{name}: {sentences} sentences, fewer than the kept boundary pairs ({starts}, {ends})"
+        );
+    }
+}
+
+/// The words of `words.tsv` and `extra.tsv`: the only words the build can use counts of.
+fn candidates() -> BTreeSet<String> {
+    let mut candidates: BTreeSet<String> = rows("words.tsv")
+        .into_iter()
+        .map(|r| r[0].clone())
+        .collect();
+    candidates.extend(rows("extra.tsv").into_iter().map(|r| r[0].clone()));
+    candidates
+}
+
+#[test]
+fn count_snapshots_hold_only_candidate_words() {
+    let candidates = candidates();
+    for name in ["tnc-unigram.tsv", "vistec-unigram.tsv"] {
+        let strays: Vec<String> = rows(name)
+            .into_iter()
+            .skip(1)
+            .map(|r| r[0].clone())
+            .filter(|w| !candidates.contains(w))
+            .take(5)
+            .collect();
+        assert!(
+            strays.is_empty(),
+            "{name} counts non-candidates: {strays:?}"
+        );
+    }
+    for name in ["tnc-bigram.tsv", "vistec-bigram.tsv"] {
+        let strays: Vec<Vec<String>> = rows(name)
+            .into_iter()
+            .filter(|r| {
+                r[..2]
+                    .iter()
+                    .any(|t| !t.is_empty() && !candidates.contains(t))
+            })
+            .take(5)
+            .collect();
+        assert!(
+            strays.is_empty(),
+            "{name} has pairs of non-candidates: {strays:?}"
         );
     }
 }
 
 #[test]
 fn the_users_example_words_are_candidates() {
-    let mut candidates: BTreeSet<String> = rows("words.tsv")
-        .into_iter()
-        .map(|r| r[0].clone())
-        .collect();
-    candidates.extend(rows("extra.tsv").into_iter().map(|r| r[0].clone()));
+    let candidates = candidates();
     let examples = [
         "คน",
         "น่ารัก",
