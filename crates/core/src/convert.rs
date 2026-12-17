@@ -32,8 +32,12 @@ pub struct Candidate {
 pub struct Conversion {
     /// Readings of the whole buffer, best first, no two with the same text.
     pub full: Vec<Candidate>,
-    /// Readings of a leading part of the buffer as one word, longest first and best first
-    /// within a length, none repeating a text in `full`.
+    /// Readings of a leading part of the buffer as one word, none repeating a text in `full`,
+    /// at most [`PREFIX_LIMIT`](crate::decode::PREFIX_LIMIT). Words that begin a reading of
+    /// the whole buffer come first, in order of the cost of the best such reading at the
+    /// length they are read at, which is then their `cost`: the first word of the best
+    /// reading leads. Words that begin no reading of the whole buffer come last, in order of
+    /// their own cost. A word readable at two lengths is listed once, at its better place.
     pub prefix: Vec<Candidate>,
 }
 
