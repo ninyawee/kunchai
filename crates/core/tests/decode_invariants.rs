@@ -217,8 +217,8 @@ fn learning_anything_keeps_conversions_well_formed_and_spellable() {
         let rows: Vec<&Candidate> = conversion.full.iter().chain(&conversion.prefix).collect();
         if !rows.is_empty() {
             let row = rows[random.next() as usize % rows.len()];
-            engine.learn(&latin, row);
-            engine.learn(&latin, row);
+            engine.learn(&latin, row, None);
+            engine.learn(&latin, row, None);
         }
         // And tell it things no session would: a pick for other letters, ranges off the end.
         let stray = Candidate {
@@ -236,7 +236,7 @@ fn learning_anything_keeps_conversions_well_formed_and_spellable() {
             }],
             cost: f32::NAN,
         };
-        engine.learn(&latin, &stray);
+        engine.learn(&latin, &stray, None);
         latins.push(latin);
     }
     assert!(engine.memory().len() > 300);

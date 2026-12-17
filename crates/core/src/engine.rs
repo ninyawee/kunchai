@@ -96,7 +96,7 @@ impl Convert for Engine {
     /// Records each word of the pick under the letters it was read from, and a pick of
     /// several words also as a whole under all of its letters. A word the lexicon does not
     /// have, or whose range does not lie in `latin`, is not recorded.
-    fn learn(&mut self, latin: &str, picked: &Candidate) {
+    fn learn(&mut self, latin: &str, picked: &Candidate, _over: Option<&Candidate>) {
         for word in &picked.words {
             let known = self.lexicon.find(&word.text).is_some();
             if let Some(letters) = latin.get(word.latin.clone()).filter(|_| known) {

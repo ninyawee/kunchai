@@ -16,7 +16,7 @@ fn pick(engine: &mut Engine, latin: &str, text: &str) {
         .find(|candidate| candidate.text == text)
         .unwrap_or_else(|| panic!("`{latin}` does not offer `{text}`"))
         .clone();
-    engine.learn(latin, &candidate);
+    engine.learn(latin, &candidate, None);
 }
 
 fn forest_aunt_or_particle() -> Lex {
@@ -131,8 +131,8 @@ fn memory_never_adds_a_word_the_buffer_cannot_spell() {
     };
     for _ in 0..3 {
         // ไป is a word, but `pa` does not spell it; the last is no word at all.
-        engine.learn("pa", &wrong("ไป"));
-        engine.learn("pa", &wrong("แมว"));
+        engine.learn("pa", &wrong("ไป"), None);
+        engine.learn("pa", &wrong("แมว"), None);
     }
     let conversion = convert(&engine, "pa");
     assert_eq!(kit::texts(&conversion.full), ["ป่า", "ป้า", "ป่ะ"]);
@@ -153,14 +153,14 @@ fn a_pick_that_does_not_fit_the_buffer_is_ignored() {
         }],
         cost: 0.0,
     };
-    engine.learn("pa", &misfit);
+    engine.learn("pa", &misfit, None);
     let raw_latin = Candidate {
         text: "pa".into(),
         latin_len: 2,
         words: Vec::new(),
         cost: 0.0,
     };
-    engine.learn("pa", &raw_latin);
+    engine.learn("pa", &raw_latin, None);
     assert_eq!(engine.export_memory(), "");
 }
 

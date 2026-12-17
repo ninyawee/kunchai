@@ -263,5 +263,5 @@ impl Convert for NoLexicon {
         Conversion::default()
     }
 
-    fn learn(&mut self, _latin: &str, _picked: &Candidate) {}
+    fn learn(&mut self, _latin: &str, _picked: &Candidate, _over: Option<&Candidate>) {}
 }

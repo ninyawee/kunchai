@@ -57,8 +57,12 @@ pub trait Convert {
     /// [`MAX_BUFFER`] bytes, in the case the user typed.
     fn convert(&self, latin: &str, left: &LeftContext) -> Conversion;
 
-    /// Tells the engine the user committed `picked` for `latin`.
-    fn learn(&mut self, latin: &str, picked: &Candidate);
+    /// Tells the engine the user deliberately chose `picked` for the buffer `latin` when the
+    /// engine's own first choice was `over` (`None` when there was no other reading). It is not
+    /// called when the user simply accepts the first reading: agreeing with the engine teaches
+    /// it nothing. The engine remembers only the words of `picked` that `over` does not have
+    /// on the same letters.
+    fn learn(&mut self, latin: &str, picked: &Candidate, _over: Option<&Candidate>);
 
     /// What the engine has learned, as text the host stores and hands back to
     /// `import_memory`. Empty when there is nothing to keep.

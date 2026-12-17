@@ -40,9 +40,9 @@ impl<E: Convert> Convert for Recorder<E> {
         self.inner.convert(latin, left)
     }
 
-    fn learn(&mut self, latin: &str, picked: &Candidate) {
+    fn learn(&mut self, latin: &str, picked: &Candidate, _over: Option<&Candidate>) {
         self.learned.push((latin.to_string(), picked.text.clone()));
-        self.inner.learn(latin, picked);
+        self.inner.learn(latin, picked, None);
     }
 }
 
@@ -105,7 +105,7 @@ impl Convert for Fixed {
         Conversion { full, prefix }
     }
 
-    fn learn(&mut self, _latin: &str, _picked: &Candidate) {}
+    fn learn(&mut self, _latin: &str, _picked: &Candidate, _over: Option<&Candidate>) {}
 }
 
 fn type_text(session: &mut Session, engine: &mut dyn Convert, text: &str) {
@@ -716,7 +716,7 @@ fn a_reading_that_claims_no_or_too_many_bytes_uses_the_whole_buffer() {
                     prefix: vec![],
                 }
             }
-            fn learn(&mut self, _latin: &str, _picked: &Candidate) {}
+            fn learn(&mut self, _latin: &str, _picked: &Candidate, _over: Option<&Candidate>) {}
         }
         let mut engine = Recorder::new(Odd(latin_len));
         let mut session = Session::new();

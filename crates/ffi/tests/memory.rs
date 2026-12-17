@@ -43,7 +43,7 @@ impl Convert for Remembers {
         }
     }
 
-    fn learn(&mut self, latin: &str, picked: &Candidate) {
+    fn learn(&mut self, latin: &str, picked: &Candidate, _over: Option<&Candidate>) {
         self.lines.push(format!("{latin}\t{}", picked.text));
     }
 

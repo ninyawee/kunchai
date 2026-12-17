@@ -268,7 +268,7 @@ impl Session {
             } else {
                 row.latin_len
             };
-            engine.learn(&self.buffer[..used], &row);
+            engine.learn(&self.buffer[..used], &row, None);
             let last_word = row.words.last().map_or(&row.text, |word| &word.text);
             self.left = LeftContext {
                 last_word: Some(last_word.clone()),

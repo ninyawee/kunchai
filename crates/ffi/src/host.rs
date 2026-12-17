@@ -147,7 +147,7 @@ impl Convert for NoEngine {
         Conversion::default()
     }
 
-    fn learn(&mut self, _latin: &str, _picked: &Candidate) {}
+    fn learn(&mut self, _latin: &str, _picked: &Candidate, _over: Option<&Candidate>) {}
 }
 
 /// An engine and the files it was loaded from. Shared by every session of the addon.
