@@ -6,6 +6,7 @@ use crate::decode::{Costs, Decoder, Explanation, Weights};
 use crate::latin::SpellingTable;
 use crate::lexicon::{Lexicon, LexiconError};
 use crate::memory::UserMemory;
+use crate::prelude::*;
 
 /// Turns typed Latin into ranked Thai with a lexicon, and learns from what the user picks.
 pub struct Engine {

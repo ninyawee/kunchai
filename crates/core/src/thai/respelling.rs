@@ -13,6 +13,7 @@ use super::chars::{self, MAI_TAIKHU, PHINTHU};
 use super::frames::{Finals, Rime, rimes};
 use super::ipa::plain_onset;
 use crate::phon::{Coda, Glide, Onset, Syl, Vowel};
+use crate::prelude::*;
 
 /// The macron that stands where a tone mark would, forcing a mid tone.
 const MACRON: char = '\u{0304}';

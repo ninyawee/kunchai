@@ -4,7 +4,8 @@
 
 use super::WordId;
 use crate::phon::Syl;
-use std::collections::VecDeque;
+use crate::prelude::*;
+use alloc::collections::VecDeque;
 
 /// A place in the tree: the syllables walked so far from the root.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

@@ -4,6 +4,7 @@
 //! of them the user sees and what each key does. The session never ranks and the engine never
 //! pages, so the fcitx5 addon, the command line and the tests can each swap one side.
 
+use crate::prelude::*;
 use core::ops::Range;
 
 /// One word of a candidate, and the bytes of the Latin buffer it was read from.

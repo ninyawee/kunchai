@@ -4,6 +4,7 @@
 
 use super::chars::{MAI_TAIKHU, is_post_vowel, is_vowel_mark};
 use crate::phon::{Coda, Vowel};
+use crate::prelude::*;
 
 /// Whether a final consonant follows a written vowel.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

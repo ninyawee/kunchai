@@ -45,7 +45,7 @@ jobs:
         run: pacman -Syu --noconfirm --needed git cmake fcitx5 rustup || { echo "CAUSE: could not install the build packages"; exit 1; }
       - uses: actions/checkout@v4
       - name: Toolchain
-        run: rustup show active-toolchain || rustup toolchain install || { echo "CAUSE: could not install the pinned Rust toolchain"; exit 1; }
+        run: rustup toolchain install || { echo "CAUSE: could not install the pinned Rust toolchain"; exit 1; }
       - name: Build the lexicon
         run: cargo run --release -p kunchai-lexgen -- build || { echo "CAUSE: data/lexicon.bin could not be built from data/sources"; exit 1; }
       - name: Build the addon

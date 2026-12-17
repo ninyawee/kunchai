@@ -8,6 +8,7 @@
 //! refused.
 
 use crate::phon::{Coda, Glide, Onset, Syl, Vowel};
+use crate::prelude::*;
 
 const COMBINING_DIAERESIS: char = '\u{0308}';
 const COMBINING_TILDE: char = '\u{0303}';

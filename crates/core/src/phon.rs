@@ -5,6 +5,7 @@
 //! typed Latin is matched against these (`latin`), and the lexicon stores them (`lexicon`).
 //! Tone is not stored: nobody types it.
 
+use crate::prelude::*;
 use core::fmt;
 
 macro_rules! sound_enum {

@@ -3,6 +3,7 @@
 //! one spelling and splits a buffer greedily, longest spelling first.
 
 use crate::convert::{Candidate, CandidateWord, Conversion, Convert, LeftContext};
+use crate::prelude::*;
 
 const WORDS: &[(&str, &[&str])] = &[
     ("kon", &["คน", "ก้น", "ค้น"]),

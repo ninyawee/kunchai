@@ -7,6 +7,7 @@ use super::search::Arc;
 use super::{Decoder, EDGES_PER_START, STEPS_PER_START, WORDS_PER_SPAN};
 use crate::latin::{Buffer, Spelling};
 use crate::lexicon::{SoundIndex, SoundNode};
+use crate::prelude::*;
 
 /// One lexicon word read from a stretch of the buffer.
 #[derive(Clone, Copy, Debug)]

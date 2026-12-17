@@ -5,11 +5,12 @@
 //! `SpellingTable` and answers one question for the decoder: starting at this letter, which
 //! syllables could the user have meant, and where does each end?
 
+use crate::prelude::*;
 pub mod table;
 
 use crate::convert::MAX_BUFFER;
 use crate::phon::{Coda, Glide, Onset, Syl, Vowel};
-use std::collections::BTreeMap;
+use alloc::collections::BTreeMap;
 
 /// A Latin buffer made ready for decoding: its letters in lower case, and where the user
 /// forced a syllable boundary with an apostrophe.

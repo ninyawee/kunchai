@@ -9,6 +9,8 @@
 //!
 //! Every cost is a negative natural-log probability, or is scaled to trade against one.
 
+use crate::num;
+use crate::prelude::*;
 mod lattice;
 mod search;
 
@@ -164,14 +166,14 @@ impl Costs {
                 scale: casual_scale,
             },
             floor,
-            backoff: (-weights.backoff_cost).exp(),
+            backoff: num::exp(-weights.backoff_cost),
             backoff_cost: weights.backoff_cost,
             end_weight: weights.end_weight,
         };
         costs.alone = (0..=lexicon.boundary())
             .map(|word| {
                 let (formal, casual) = costs.shares_alone(lexicon, word);
-                -(formal + casual).max(f32::MIN_POSITIVE).ln()
+                -num::ln((formal + casual).max(f32::MIN_POSITIVE))
             })
             .collect();
         costs
@@ -216,7 +218,7 @@ impl Costs {
         let likely = part(self.formal.share, pair.formal, context.formal, formal_alone)
             + part(self.casual.share, pair.casual, context.casual, casual_alone);
         if likely > 0.0 {
-            (-likely.ln(), true)
+            (-num::ln(likely), true)
         } else {
             (self.alone(word) + self.backoff_cost, false)
         }

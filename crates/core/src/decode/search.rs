@@ -7,6 +7,7 @@
 
 use super::lattice::Lattice;
 use super::{BEAM_WORDS, Decoder, PATHS_PER_WORD};
+use crate::prelude::*;
 
 /// One step in the graph: the lattice edge `edge` taken from node `from` to node `to`.
 /// A search is given its arcs in ascending order of `from`.

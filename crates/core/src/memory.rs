@@ -22,7 +22,9 @@
 //! are skipped.
 
 use crate::convert::MAX_BUFFER;
-use std::collections::BTreeMap;
+use crate::num;
+use crate::prelude::*;
+use alloc::collections::BTreeMap;
 
 /// One word picked for a spelling.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -139,7 +141,7 @@ impl UserMemory {
         } else {
             once.clamp(0.0, 1.0)
         };
-        let added = (top_up.max(0.0) * part * 100.0).round();
+        let added = num::round(top_up.max(0.0) * part * 100.0);
         // `as` saturates, and a NaN top-up adds nothing.
         let added = if added.is_nan() { 0 } else { added as u32 };
         pick.lift = pick.lift.saturating_add(added).min(UserMemory::MAX_LIFT);
@@ -160,7 +162,7 @@ impl UserMemory {
         }) else {
             return false;
         };
-        let added = (nats.max(0.0) * 100.0).ceil();
+        let added = num::ceil(nats.max(0.0) * 100.0);
         let added = if added.is_nan() { 0 } else { added as u32 };
         let lift = pick.lift.saturating_add(added).min(UserMemory::MAX_LIFT);
         let grew = lift > pick.lift;

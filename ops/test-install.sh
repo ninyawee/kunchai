@@ -47,7 +47,10 @@ real_home=$HOME
 fake_home="$scratch/home r&d"
 mkdir -p "$fake_home" "$scratch/tmp"
 run() {
-    env HOME="$fake_home" XDG_DATA_HOME="$fake_home/.local/share" \
+    env -u DBUS_SESSION_BUS_ADDRESS -u WAYLAND_DISPLAY -u DISPLAY \
+        XDG_RUNTIME_DIR="$scratch/run" XDG_DATA_DIRS="$scratch/none" \
+        XDG_CONFIG_DIRS="$scratch/none" \
+        HOME="$fake_home" XDG_DATA_HOME="$fake_home/.local/share" \
         XDG_CONFIG_HOME="$fake_home/.config" XDG_CACHE_HOME="$fake_home/.cache" \
         XDG_STATE_HOME="$fake_home/.local/state" TMPDIR="$scratch/tmp" \
         CARGO_HOME="${CARGO_HOME:-$real_home/.cargo}" \

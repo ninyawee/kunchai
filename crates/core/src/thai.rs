@@ -5,6 +5,7 @@
 //! - `read_respelling` reads Wiktionary's hyphenated phonemic respelling (อะ-นา-คด).
 //! - `g2p` reads ordinary spelling by rule and returns the k most likely readings.
 
+use crate::prelude::*;
 mod chars;
 mod frames;
 mod g2p;

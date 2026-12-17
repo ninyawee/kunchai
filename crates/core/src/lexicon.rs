@@ -34,10 +34,11 @@
 //! A word's id is its position in the word list. The id W stands for the sentence boundary:
 //! as a first word it is the start of a sentence, as a second word the end of one.
 
+use crate::prelude::*;
 mod sounds;
 
 use crate::phon::{Reading, Syl};
-use std::collections::BTreeMap;
+use alloc::collections::BTreeMap;
 
 pub use sounds::{SoundIndex, SoundNode, Sounding};
 

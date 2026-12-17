@@ -6,6 +6,7 @@
 //! call, so many sessions can share one engine.
 
 use crate::convert::{Candidate, Convert, LeftContext, MAX_BUFFER};
+use crate::prelude::*;
 
 /// How many rows one page of candidates holds.
 pub const PAGE_SIZE: usize = 6;

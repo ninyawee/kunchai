@@ -11,6 +11,7 @@ use super::chars::{
 };
 use super::frames::{Finals, Rime, rimes};
 use crate::phon::{Coda, Glide, Onset, Reading, Syl, Vowel};
+use crate::prelude::*;
 
 /// Longest word read, in characters after normalising. Longer input has no reading: no Thai
 /// word comes near this, and the cap bounds the work for any input.
