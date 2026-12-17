@@ -58,6 +58,11 @@ fn gold_pieces() -> Vec<String> {
         .collect();
     pieces.sort();
     pieces.dedup();
+    // The header line, `latin	thai	tags`, is not a piece.
+    assert!(
+        !pieces.iter().any(|piece| piece == "latin"),
+        "the header was read as a piece"
+    );
     pieces
 }
 
