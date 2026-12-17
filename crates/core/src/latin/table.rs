@@ -162,8 +162,9 @@ pub const VOWELS: &[(&str, Vowel, f32, f32)] = &[
     // อึ อือ
     ("ue",  Vowel::Ue,  0.0, 0.0),
     ("eu",  Vowel::Ue,  0.0, 0.0),
-    // Never cheaper than `u` read as อุ อู in the same column: `kun` is คุณ before ขึ้น.
-    ("u",   Vowel::Ue,  1.0, 1.0),
+    // Short, never cheaper than `u` read as อุ: `kun` is คุณ before ขึ้น. Long, cheaper
+    // than อู, as before: `su` is ซื้อ before สู่.
+    ("u",   Vowel::Ue,  1.0, 0.8),
     ("ur",  Vowel::Ue,  NO,  1.0),
     ("uu",  Vowel::Ue,  2.0, 1.5),
 
@@ -265,8 +266,7 @@ pub const FINALS: &[(&str, Coda, f32)] = &[
 
     ("n",  Coda::N,    0.0),
     ("l",  Coda::N,    0.6),
-    // Rare as a final: `or` is far likelier the vowel ออ (`kor` ขอ) than o and a final n.
-    ("r",  Coda::N,    3.0),
+    ("r",  Coda::N,    2.0),
 
     ("m",  Coda::M,    0.0),
 

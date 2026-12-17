@@ -345,8 +345,8 @@ fn report(prev: Option<&str>, outcome: &Outcome) {
 
 /// Docs/spec.md, "Decoder": a row of the whole buffer is first after at most two picks; a
 /// word picked from the start of the buffer is first for its own letters; and a pick moves
-/// little else. Measured with no word before on 2026-12-18 (see the pull request): 4,084
-/// whole rows all first, 877 start rows all first for their letters, and 390 other pieces
+/// little else. Measured with no word before on 2026-12-18 (see the pull request): 4,086
+/// whole rows all first, 875 start rows all first for their letters, and 395 other pieces
 /// moved whose first reading held the taught letters inside a word, against about 2,170
 /// before start rows were limited to their own letters. A first pick put a third text first after
 /// 20 picks before, and after none now.
@@ -384,8 +384,8 @@ fn a_first_page_row_picked_twice_is_first_where_it_was_taught_and_moves_little_e
 }
 
 /// Ratchets on the counts above, as measured.
-const INSIDE_AFTER_START: usize = 17;
-const INSIDE_ALL: usize = 390;
+const INSIDE_AFTER_START: usize = 18;
+const INSIDE_ALL: usize = 395;
 
 /// The same after ไป, for the report: `--ignored --nocapture`. Words picked from the start
 /// of the buffer that begin no reading of it have no lift and so are not first for their

@@ -40,14 +40,33 @@ fn u_is_read_as_u_before_it_is_read_as_ue() {
     }
 }
 
+/// The short column alone decides `kun`: a long `u` still reads อือ before อู, so `su` after
+/// ไป is ซื้อ (to buy), not สู่, as before.
 #[test]
-fn or_is_the_vowel_oo_before_it_is_o_and_a_final_n() {
+fn a_long_u_is_still_read_as_ue_before_uu() {
     let engine = engine();
-    // ขอ was fourth, behind คน read with its final n typed as r.
-    let kor = rows(&engine, "kor");
-    let at = |text: &str| kor.iter().position(|row| row == text);
-    assert!(
-        at("ขอ").is_some_and(|want| at("คน").is_none_or(|other| want < other)),
-        "CAUSE: {kor:?}"
-    );
+    let after_go = LeftContext {
+        last_word: Some("ไป".to_string()),
+        at_start: false,
+    };
+    for (latin, left) in [("paisu", LeftContext::default()), ("su", after_go)] {
+        let first = engine.convert(latin, &left).full[0].text.clone();
+        assert!(first.ends_with("ซื้อ"), "CAUSE: `{latin}` gives {first}");
+    }
+}
+
+/// `r` as a final n stays at 2.0: at 3.0, `nor` after จะ was เนอะ, not นอน (to sleep), and
+/// `ahar` after ได้ was not อาหาร.
+#[test]
+fn or_after_a_word_can_still_be_o_and_a_final_n() {
+    let engine = engine();
+    let after = |word: &str| LeftContext {
+        last_word: Some(word.to_string()),
+        at_start: false,
+    };
+    for (word, latin, want) in [("จะ", "nor", "นอน"), ("ได้", "ahar", "อาหาร")]
+    {
+        let first = engine.convert(latin, &after(word)).full[0].text.clone();
+        assert_eq!(first, want, "CAUSE: `{latin}` after {word}");
+    }
 }
