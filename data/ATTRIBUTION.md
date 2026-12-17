@@ -30,9 +30,87 @@ labels such as "bound form" or "colloquial"); definitions, translations, example
 fields were dropped; headwords not written purely in Thai script were dropped; repeated
 pronunciations were merged and labels were renamed into one short English vocabulary.
 
-## Other sources
+## Volubilis
 
-<!-- Each further source gets its own section here, in the form above: what was taken, the
-authors to credit, the licence, where it was obtained, its date, and what was changed. -->
+`data/sources/volubilis.tsv` holds Thai respellings taken from the **VOLUBILIS Database**
+(Multilingual Thai Database Tha-Eng-Fra), v. 26.3 (Nov. 2026), by Belisan,
+<https://belisan-volubilis.blogspot.com/>, licensed under
+[CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/). Obtained from
+<https://sourceforge.net/projects/belisan/files/VOLUBILIS%20Database.xlsx/download>.
 
-None yet.
+**Changes made.** Only the Thai headword and its `SYLLAB` respelling were kept; entries that
+are not one Thai-script word, or whose respelling is missing or cut short, were dropped;
+whitespace and brackets were removed and alternatives split.
+
+## VISTEC-TP-TH-2021
+
+`data/sources/vistec-unigram.tsv` and `data/sources/vistec-bigram.tsv` hold word and word-pair
+counts computed from the train split of **VISTEC-TP-TH-2021**, by the Vidyasirimedhi Institute
+of Science and Technology and Chiang Mai University (Peerat Limkonchotiwat, Wannaphong
+Phatthiyaphaibun, Raheem Sarwar, Ekapol Chuangsuwanich, Sarana Nutanong; corpus by Saroj
+Buaphanngam, Pornwipa Chaisomkhun, Chayanin Boonsongsak), licensed under
+[CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/). Obtained from
+<https://github.com/mrpeerat/OSKut/tree/0c103cde154fe7b93ac8228b9bb1123a992b51c8/VISTEC-TP-TH-2021>.
+Cite: Limkonchotiwat et al., *Handling Cross- and Out-of-Domain Samples in Thai Word
+Segmentation*, Findings of ACL-IJCNLP 2021, pp. 1003–1016.
+
+**Changes made.** Only counts are kept: how often each Thai-script word occurs, and how often
+each pair of words (or a word and a sentence boundary) occurs side by side, pairs seen once
+dropped. The tweets themselves are not included. CC BY-SA 3.0 lets an adaptation be shared
+under a later version of the licence, so these counts are part of the CC BY-SA 4.0 data.
+
+## Thai National Corpus
+
+`data/sources/tnc-unigram.tsv` and `data/sources/tnc-bigram.tsv` hold word and word-pair counts
+from the **Thai National Corpus**, Department of Linguistics, Faculty of Arts, Chulalongkorn
+University (<https://www.arts.chula.ac.th/ling/tnc/>). They were obtained from the copies
+mirrored by the [PyThaiNLP](https://github.com/PyThaiNLP/pythainlp) project (`tnc_freq.txt`,
+and `201705_2gram.txt` from <https://github.com/PyThaiNLP/pythainlp-corpus>). PyThaiNLP labels
+these files CC0-1.0; that label is PyThaiNLP's, and no licence statement from the Thai
+National Corpus itself was found.
+
+**Changes made.** Words not written purely in Thai script were dropped; pairs seen fewer than
+12 times were dropped.
+
+## PyThaiNLP word lists
+
+`data/sources/words.tsv` holds the word list `words_th.txt` and the country names
+`countries_th.txt` of **PyThaiNLP** (Wannaphong Phatthiyaphaibun and contributors,
+<https://github.com/PyThaiNLP/pythainlp>), labelled by PyThaiNLP
+[CC0-1.0](https://creativecommons.org/publicdomain/zero/1.0/).
+
+**Changes made.** Entries not written purely in Thai script (spaces, digits, dots, Latin
+letters, ๆ, ฯ) were dropped, and each row is tagged with the list it came from.
+
+## thai-province-data
+
+The province names in `data/sources/words.tsv` come from **thai-province-data** by Kongvut
+Sangkla, <https://github.com/kongvut/thai-province-data>, licensed under the MIT License
+(Copyright (c) 2025 Kongvut Sangkla). Only the Thai names of the 77 provinces were taken. Its licence:
+
+> MIT License
+>
+> Copyright (c) 2025 Kongvut Sangkla
+>
+> Permission is hereby granted, free of charge, to any person obtaining a copy
+> of this software and associated documentation files (the "Software"), to deal
+> in the Software without restriction, including without limitation the rights
+> to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+> copies of the Software, and to permit persons to whom the Software is
+> furnished to do so, subject to the following conditions:
+>
+> The above copyright notice and this permission notice shall be included in all
+> copies or substantial portions of the Software.
+>
+> THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+> IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+> FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+> AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+> LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+> OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+> SOFTWARE.
+
+## Written for this project
+
+`data/sources/extra.tsv` was written by hand for kunchai and is licensed under
+[CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/).

@@ -1,0 +1,605 @@
+//! The rules that turn the snapshots into lexicon entries (docs/spec.md, "Rules for the
+//! build"). Reading Thai and writing the lexicon are passed in (`Readers`, `Sink`), so every
+//! rule can be tested with small stand-ins.
+//!
+//! In order:
+//! 1. The candidate words are the rows of `words.tsv` and `extra.tsv`.
+//! 2. Dictionary readings, penalty 0: every Wiktionary row of either edition for the word that
+//!    is not a bound or compound-only form, read from its IPA (or from its respelling when the
+//!    IPA is missing or unreadable). A word with no readable Wiktionary row takes its
+//!    Volubilis respellings instead. A reading written in `extra.tsv` is added to either.
+//! 3. A word without a dictionary reading is read by composition or by rule, whichever is
+//!    cheaper (`Settings::join_cost`, `Settings::rules_cost`):
+//!    - composition: the fewest dictionary words, each at least two characters long, that
+//!      spell it exactly, their readings joined; never for a word whose first rule reading has
+//!      one syllable (one written syllable);
+//!    - rules: `g2p`'s first reading, plus those alternatives that only add or only drop open
+//!      short-a syllables, each with its cost difference to the first as penalty.
+//!
+//!    A word with no reading from any of these is dropped.
+//! 4. Formal and casual counts are looked up for lexicon words only, plus the counts written
+//!    in `extra.tsv`.
+//! 5. Pair counts below each register's threshold are dropped; the rest are mapped to word ids,
+//!    an empty token being a sentence boundary, and pairs with a word outside the lexicon are
+//!    dropped.
+//! 6. Totals per register are the sums of that register's word counts, plus `extra.tsv`'s.
+//!
+//! Everything is visited in sorted order, so the same sources give the same calls to the sink.
+
+use kunchai_core::lexicon::WordId;
+use kunchai_core::phon::{Coda, Reading, Syl, Vowel};
+use std::collections::{BTreeMap, BTreeSet};
+
+/// The three ways to read Thai.
+#[derive(Clone, Copy)]
+pub struct Readers {
+    /// Wiktionary IPA to syllables, tones ignored.
+    pub parse_ipa: fn(&str) -> Option<Vec<Syl>>,
+    /// A hyphenated Thai respelling (Wiktionary, Volubilis) to syllables.
+    pub read_respelling: fn(&str) -> Option<Vec<Syl>>,
+    /// Ordinary spelling to at most `k` readings by rule, best first, penalties relative to it.
+    pub g2p: fn(&str, usize) -> Vec<Reading>,
+}
+
+/// Where the lexicon goes.
+pub trait Sink {
+    /// Adds a word with its counts and readings. `None` if the word was refused.
+    fn add_word(
+        &mut self,
+        thai: &str,
+        formal: u32,
+        casual: u32,
+        readings: &[Reading],
+    ) -> Option<WordId>;
+    /// Adds counts for `next` right after `prev`; `None` is a sentence boundary.
+    fn add_bigram(&mut self, prev: Option<WordId>, next: Option<WordId>, formal: u32, casual: u32);
+    /// The number of word tokens each register's counts were taken from.
+    fn set_totals(&mut self, formal: u64, casual: u64);
+}
+
+/// One row of `wiktionary.tsv`.
+#[derive(Clone, Debug, Default)]
+pub struct WiktionaryRow {
+    pub word: String,
+    pub respelling: String,
+    pub ipa: String,
+    pub tags: Vec<String>,
+}
+
+/// One row of `extra.tsv`. An empty `ipa` means "read it by rule".
+#[derive(Clone, Debug, Default)]
+pub struct ExtraRow {
+    pub word: String,
+    pub ipa: String,
+    pub formal: u64,
+    pub casual: u64,
+}
+
+/// One register's counts. In a pair, `None` is a sentence boundary.
+#[derive(Clone, Debug, Default)]
+pub struct Counts {
+    pub words: Vec<(String, u64)>,
+    pub pairs: Vec<(Option<String>, Option<String>, u64)>,
+}
+
+/// Everything the build reads, in the order of the snapshot files.
+#[derive(Clone, Debug, Default)]
+pub struct Sources {
+    pub words: Vec<String>,
+    pub wiktionary: Vec<WiktionaryRow>,
+    /// Word and respelling.
+    pub volubilis: Vec<(String, String)>,
+    pub extra: Vec<ExtraRow>,
+    pub formal: Counts,
+    pub casual: Counts,
+}
+
+/// The build's tunable numbers.
+#[derive(Clone, Copy, Debug)]
+pub struct Settings {
+    /// Formal pairs with a lower count are dropped.
+    pub min_formal_pair: u64,
+    /// Casual pairs with a lower count are dropped.
+    pub min_casual_pair: u64,
+    /// How many readings to ask `g2p` for before filtering its alternatives.
+    pub g2p_k: usize,
+    /// The cost of a composed reading, per join between two dictionary words.
+    pub join_cost: f32,
+    /// The cost of a reading by rule.
+    pub rules_cost: f32,
+    /// At most this many composed readings per word, when the pieces have several readings.
+    pub max_composed: usize,
+}
+
+impl Default for Settings {
+    fn default() -> Settings {
+        Settings {
+            min_formal_pair: 12,
+            min_casual_pair: 2,
+            g2p_k: 8,
+            join_cost: 1.0,
+            rules_cost: 2.5,
+            max_composed: 4,
+        }
+    }
+}
+
+/// Where a word's readings came from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Source {
+    Wiktionary,
+    Volubilis,
+    Extra,
+    Composed,
+    Rules,
+}
+
+impl Source {
+    pub fn name(self) -> &'static str {
+        match self {
+            Source::Wiktionary => "wiktionary",
+            Source::Volubilis => "volubilis",
+            Source::Extra => "extra",
+            Source::Composed => "composed",
+            Source::Rules => "rules",
+        }
+    }
+}
+
+/// What the build did, for the report.
+#[derive(Debug, Default, PartialEq)]
+pub struct Report {
+    /// Candidate words.
+    pub words_in: usize,
+    /// Words in the lexicon, by where their readings came from.
+    pub by_source: BTreeMap<Source, usize>,
+    /// Words dropped for having no reading, with their formal and casual counts, most
+    /// frequent first.
+    pub dropped: Vec<(String, u64, u64)>,
+    /// Dictionary rows (Wiktionary or Volubilis) for candidate words that no reader could read.
+    pub unreadable_rows: usize,
+    /// Pairs kept from each register, and distinct pairs given to the sink.
+    pub formal_pairs: usize,
+    pub casual_pairs: usize,
+    pub pairs: usize,
+    /// Word tokens per register, and how many of them are lexicon words.
+    pub formal_total: u64,
+    pub casual_total: u64,
+    pub formal_covered: u64,
+    pub casual_covered: u64,
+}
+
+/// True for a Wiktionary row that is a bound or compound-only form: tagged so, or written with
+/// the trailing hyphen or dot such forms carry.
+fn is_bound(row: &WiktionaryRow) -> bool {
+    row.tags.iter().any(|t| t == "bound")
+        || row.respelling.trim_end().ends_with('-')
+        || row
+            .ipa
+            .trim_matches(|c: char| c == '/' || c == '[' || c == ']' || c.is_whitespace())
+            .ends_with('.')
+}
+
+fn non_empty(syls: Option<Vec<Syl>>) -> Option<Vec<Syl>> {
+    syls.filter(|s| !s.is_empty())
+}
+
+/// Adds `syls` to `readings` unless a reading with the same syllables is there; then the lower
+/// penalty is kept.
+fn push_reading(readings: &mut Vec<Reading>, syls: Vec<Syl>, penalty: f32) {
+    match readings.iter_mut().find(|r| r.syls == syls) {
+        Some(same) => same.penalty = same.penalty.min(penalty),
+        None => readings.push(Reading { syls, penalty }),
+    }
+}
+
+/// An open short-a syllable: short อะ with no final consonant (any onset or cluster).
+fn is_open_short_a(syl: Syl) -> bool {
+    syl.vowel() == Vowel::A && !syl.is_long() && syl.coda() == Coda::None
+}
+
+/// True when `long` is `short` with open short-a syllables inserted (at least zero).
+fn adds_short_a(short: &[Syl], long: &[Syl]) -> bool {
+    // can[i][j]: short[..i] becomes long[..j].
+    let mut can = vec![vec![false; long.len() + 1]; short.len() + 1];
+    can[0][0] = true;
+    for i in 0..=short.len() {
+        for j in 0..=long.len() {
+            if i == 0 && j == 0 {
+                continue;
+            }
+            let matched = i > 0 && j > 0 && short[i - 1] == long[j - 1] && can[i - 1][j - 1];
+            let inserted = j > 0 && is_open_short_a(long[j - 1]) && can[i][j - 1];
+            can[i][j] = matched || inserted;
+        }
+    }
+    can[short.len()][long.len()]
+}
+
+/// True when `alt` differs from `first` only by added, or only by dropped, open short-a
+/// syllables.
+pub fn differs_by_short_a(first: &[Syl], alt: &[Syl]) -> bool {
+    first != alt
+        && ((alt.len() > first.len() && adds_short_a(first, alt))
+            || (alt.len() < first.len() && adds_short_a(alt, first)))
+}
+
+/// The rule readings kept for a word: the first, then the short-a alternatives, penalties
+/// relative to the first.
+pub fn rule_readings(word: &str, readers: &Readers, k: usize) -> Vec<Reading> {
+    let all = (readers.g2p)(word, k);
+    let Some(first) = all.iter().find(|r| !r.syls.is_empty()) else {
+        return Vec::new();
+    };
+    let mut kept = vec![Reading {
+        syls: first.syls.clone(),
+        penalty: 0.0,
+    }];
+    for alt in &all {
+        if differs_by_short_a(&first.syls, &alt.syls) {
+            push_reading(
+                &mut kept,
+                alt.syls.clone(),
+                (alt.penalty - first.penalty).max(0.0),
+            );
+        }
+    }
+    kept
+}
+
+/// The fewest dictionary words (each of two or more characters) that spell `word` exactly,
+/// as byte ranges; `None` if there is no such split into two or more words. Among splits with
+/// as few pieces, the one found first scanning from the left (longest last piece) is taken.
+pub fn split(
+    word: &str,
+    dictionary: &BTreeMap<String, Vec<Reading>>,
+) -> Option<Vec<(usize, usize)>> {
+    let bounds: Vec<usize> = word
+        .char_indices()
+        .map(|(i, _)| i)
+        .chain([word.len()])
+        .collect();
+    let n = bounds.len() - 1;
+    // best[j]: fewest pieces for the first j characters, and where the last piece starts.
+    let mut best: Vec<Option<(usize, usize)>> = vec![None; n + 1];
+    best[0] = Some((0, 0));
+    for j in 2..=n {
+        for i in 0..=j - 2 {
+            let Some((pieces, _)) = best[i] else { continue };
+            if i == 0 && j == n {
+                continue;
+            }
+            if !dictionary.contains_key(&word[bounds[i]..bounds[j]]) {
+                continue;
+            }
+            if best[j].is_none_or(|(fewest, _)| pieces + 1 < fewest) {
+                best[j] = Some((pieces + 1, i));
+            }
+        }
+    }
+    best[n]?;
+    let mut ranges = Vec::new();
+    let mut j = n;
+    while j > 0 {
+        let (_, i) = best[j]?;
+        ranges.push((bounds[i], bounds[j]));
+        j = i;
+    }
+    ranges.reverse();
+    Some(ranges)
+}
+
+/// The readings of `word` composed from the readings of its pieces: every combination, the
+/// pieces' first readings first, at most `max` of them, penalty the sum of the pieces'.
+pub fn composed_readings(
+    word: &str,
+    pieces: &[(usize, usize)],
+    dictionary: &BTreeMap<String, Vec<Reading>>,
+    max: usize,
+) -> Vec<Reading> {
+    let options: Vec<&Vec<Reading>> = pieces
+        .iter()
+        .map(|&(a, b)| &dictionary[&word[a..b]])
+        .collect();
+    let mut choice = vec![0usize; options.len()];
+    let mut out = Vec::new();
+    while out.len() < max {
+        let mut syls = Vec::new();
+        let mut penalty = 0.0;
+        for (piece, &c) in options.iter().zip(&choice) {
+            syls.extend_from_slice(&piece[c].syls);
+            penalty += piece[c].penalty;
+        }
+        push_reading(&mut out, syls, penalty);
+        // Next combination, the last piece turning fastest.
+        let mut at = options.len();
+        loop {
+            if at == 0 {
+                return out;
+            }
+            at -= 1;
+            choice[at] += 1;
+            if choice[at] < options[at].len() {
+                break;
+            }
+            choice[at] = 0;
+        }
+    }
+    out
+}
+
+fn saturate(count: u64) -> u32 {
+    u32::try_from(count).unwrap_or(u32::MAX)
+}
+
+/// Runs the build: reads every candidate, then hands words, pairs and totals to `sink`.
+pub fn run(
+    sources: &Sources,
+    readers: &Readers,
+    settings: &Settings,
+    sink: &mut dyn Sink,
+) -> Result<Report, String> {
+    let mut report = Report::default();
+
+    let mut extra: BTreeMap<&str, (u64, u64, Vec<&str>)> = BTreeMap::new();
+    for row in &sources.extra {
+        if !crate::tsv::is_thai_word(&row.word) {
+            return Err(format!(
+                "extra.tsv: `{}` is not a pure Thai-script word",
+                row.word
+            ));
+        }
+        let entry = extra.entry(&row.word).or_default();
+        entry.0 += row.formal;
+        entry.1 += row.casual;
+        if !row.ipa.is_empty() {
+            entry.2.push(&row.ipa);
+        }
+    }
+
+    let candidates: BTreeSet<&str> = sources
+        .words
+        .iter()
+        .map(String::as_str)
+        .filter(|w| crate::tsv::is_thai_word(w))
+        .chain(extra.keys().copied())
+        .collect();
+    report.words_in = candidates.len();
+
+    let mut wiktionary: BTreeMap<&str, Vec<&WiktionaryRow>> = BTreeMap::new();
+    for row in &sources.wiktionary {
+        if candidates.contains(row.word.as_str()) && !is_bound(row) {
+            wiktionary.entry(&row.word).or_default().push(row);
+        }
+    }
+    let mut volubilis: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for (word, respelling) in &sources.volubilis {
+        if candidates.contains(word.as_str()) {
+            volubilis.entry(word).or_default().push(respelling);
+        }
+    }
+
+    // Dictionary readings.
+    let mut dictionary: BTreeMap<String, Vec<Reading>> = BTreeMap::new();
+    let mut source: BTreeMap<&str, Source> = BTreeMap::new();
+    for &word in &candidates {
+        let mut readings = Vec::new();
+        let mut from = None;
+        for row in wiktionary.get(word).into_iter().flatten() {
+            let syls = (!row.ipa.is_empty())
+                .then(|| non_empty((readers.parse_ipa)(&row.ipa)))
+                .flatten()
+                .or_else(|| {
+                    (!row.respelling.is_empty())
+                        .then(|| non_empty((readers.read_respelling)(&row.respelling)))
+                        .flatten()
+                });
+            match syls {
+                Some(syls) => {
+                    push_reading(&mut readings, syls, 0.0);
+                    from = Some(Source::Wiktionary);
+                }
+                None => report.unreadable_rows += 1,
+            }
+        }
+        if readings.is_empty() {
+            for respelling in volubilis.get(word).into_iter().flatten() {
+                match non_empty((readers.read_respelling)(respelling)) {
+                    Some(syls) => {
+                        push_reading(&mut readings, syls, 0.0);
+                        from = Some(Source::Volubilis);
+                    }
+                    None => report.unreadable_rows += 1,
+                }
+            }
+        }
+        for ipa in extra.get(word).map(|e| e.2.as_slice()).unwrap_or_default() {
+            let syls = non_empty((readers.parse_ipa)(ipa))
+                .ok_or_else(|| format!("extra.tsv: cannot read the IPA `{ipa}` of `{word}`"))?;
+            push_reading(&mut readings, syls, 0.0);
+            from = from.or(Some(Source::Extra));
+        }
+        if let Some(from) = from {
+            dictionary.insert(word.to_string(), readings);
+            source.insert(word, from);
+        }
+    }
+
+    // Composition or rules for the rest.
+    let mut lexicon: BTreeMap<&str, Vec<Reading>> = BTreeMap::new();
+    for &word in &candidates {
+        if let Some(readings) = dictionary.get(word) {
+            lexicon.insert(word, readings.clone());
+            continue;
+        }
+        let rules = rule_readings(word, readers, settings.g2p_k);
+        let one_syllable = rules.first().is_some_and(|r| r.syls.len() == 1);
+        let composed = if one_syllable {
+            None
+        } else {
+            split(word, &dictionary).map(|pieces| {
+                let cost = settings.join_cost * (pieces.len() - 1) as f32;
+                let readings = composed_readings(word, &pieces, &dictionary, settings.max_composed);
+                (cost, readings)
+            })
+        };
+        let chosen = match composed {
+            Some((cost, readings)) if rules.is_empty() || cost <= settings.rules_cost => {
+                Some((Source::Composed, readings))
+            }
+            _ if !rules.is_empty() => Some((Source::Rules, rules)),
+            _ => None,
+        };
+        match chosen {
+            Some((from, readings)) => {
+                lexicon.insert(word, readings);
+                source.insert(word, from);
+            }
+            None => report.dropped.push((word.to_string(), 0, 0)),
+        }
+    }
+
+    let formal_words: BTreeMap<&str, u64> = sources
+        .formal
+        .words
+        .iter()
+        .map(|(w, c)| (w.as_str(), *c))
+        .collect();
+    let casual_words: BTreeMap<&str, u64> = sources
+        .casual
+        .words
+        .iter()
+        .map(|(w, c)| (w.as_str(), *c))
+        .collect();
+    let extra_formal: u64 = extra.values().map(|e| e.0).sum();
+    let extra_casual: u64 = extra.values().map(|e| e.1).sum();
+    report.formal_total = formal_words.values().sum::<u64>() + extra_formal;
+    report.casual_total = casual_words.values().sum::<u64>() + extra_casual;
+    sink.set_totals(report.formal_total, report.casual_total);
+
+    for entry in &mut report.dropped {
+        entry.1 = formal_words.get(entry.0.as_str()).copied().unwrap_or(0);
+        entry.2 = casual_words.get(entry.0.as_str()).copied().unwrap_or(0);
+    }
+    report
+        .dropped
+        .sort_by(|a, b| (b.1 + b.2).cmp(&(a.1 + a.2)).then_with(|| a.0.cmp(&b.0)));
+
+    let mut ids: BTreeMap<&str, WordId> = BTreeMap::new();
+    for (&word, readings) in &lexicon {
+        let (extra_formal, extra_casual) = extra.get(word).map_or((0, 0), |e| (e.0, e.1));
+        let formal = formal_words.get(word).copied().unwrap_or(0);
+        let casual = casual_words.get(word).copied().unwrap_or(0);
+        report.formal_covered += formal;
+        report.casual_covered += casual;
+        let id = sink.add_word(
+            word,
+            saturate(formal + extra_formal),
+            saturate(casual + extra_casual),
+            readings,
+        );
+        if let Some(id) = id {
+            ids.insert(word, id);
+            *report.by_source.entry(source[word]).or_default() += 1;
+        }
+    }
+    report.formal_covered += extra_formal;
+    report.casual_covered += extra_casual;
+
+    let token = |t: &Option<String>| -> Option<Option<WordId>> {
+        match t {
+            None => Some(None),
+            Some(word) => ids.get(word.as_str()).map(|id| Some(*id)),
+        }
+    };
+    type Pair = (Option<WordId>, Option<WordId>);
+    let mut pairs: BTreeMap<Pair, (u64, u64)> = BTreeMap::new();
+    for (counts, min, kept, formal) in [
+        (
+            &sources.formal,
+            settings.min_formal_pair,
+            &mut report.formal_pairs,
+            true,
+        ),
+        (
+            &sources.casual,
+            settings.min_casual_pair,
+            &mut report.casual_pairs,
+            false,
+        ),
+    ] {
+        for (prev, next, count) in &counts.pairs {
+            if *count < min || (prev.is_none() && next.is_none()) {
+                continue;
+            }
+            let (Some(prev), Some(next)) = (token(prev), token(next)) else {
+                continue;
+            };
+            let entry = pairs.entry((prev, next)).or_default();
+            if formal {
+                entry.0 += count;
+            } else {
+                entry.1 += count;
+            }
+            *kept += 1;
+        }
+    }
+    report.pairs = pairs.len();
+    for ((prev, next), (formal, casual)) in pairs {
+        sink.add_bigram(prev, next, saturate(formal), saturate(casual));
+    }
+    Ok(report)
+}
+
+impl Report {
+    /// The report as printed after a build: counts, the most frequent dropped words, pairs and
+    /// coverage.
+    pub fn render(&self, output_bytes: usize) -> String {
+        let mut out = String::new();
+        let words: usize = self.by_source.values().sum();
+        out.push_str(&format!(
+            "words in: {}\nwords in the lexicon: {words}\n",
+            self.words_in
+        ));
+        for (source, count) in &self.by_source {
+            out.push_str(&format!("  from {}: {count}\n", source.name()));
+        }
+        out.push_str(&format!(
+            "dictionary rows no reader could read: {}\n",
+            self.unreadable_rows
+        ));
+        out.push_str(&format!(
+            "words dropped for having no reading: {}\n",
+            self.dropped.len()
+        ));
+        if !self.dropped.is_empty() {
+            out.push_str("  most frequent (formal, casual):\n");
+            for (word, formal, casual) in self.dropped.iter().take(30) {
+                out.push_str(&format!("    {word}\t{formal}\t{casual}\n"));
+            }
+        }
+        out.push_str(&format!(
+            "pairs kept: formal {}, casual {}, distinct {}\n",
+            self.formal_pairs, self.casual_pairs, self.pairs
+        ));
+        let share = |covered: u64, total: u64| {
+            if total == 0 {
+                0.0
+            } else {
+                100.0 * covered as f64 / total as f64
+            }
+        };
+        out.push_str(&format!(
+            "token mass covered by lexicon words: formal {:.2}% of {}, casual {:.2}% of {}\n",
+            share(self.formal_covered, self.formal_total),
+            self.formal_total,
+            share(self.casual_covered, self.casual_total),
+            self.casual_total
+        ));
+        out.push_str(&format!("output: {output_bytes} bytes\n"));
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests;

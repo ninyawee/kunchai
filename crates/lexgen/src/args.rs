@@ -42,6 +42,21 @@ impl Flags {
             .map(String::as_str)
             .ok_or_else(|| format!("missing `{name} <value>`"))
     }
+
+    /// The flag's value, or `default` when it was not given.
+    pub fn or<'a>(&'a self, name: &str, default: &'a str) -> &'a str {
+        self.values.get(name).map(String::as_str).unwrap_or(default)
+    }
+
+    /// The flag's value as a whole number, or `default` when it was not given.
+    pub fn number(&self, name: &str, default: u64) -> Result<u64, String> {
+        match self.values.get(name) {
+            None => Ok(default),
+            Some(value) => value
+                .parse()
+                .map_err(|_| format!("`{name}` takes a whole number, not `{value}`")),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -68,5 +83,17 @@ mod tests {
         assert!(Flags::parse(&strings(&["loose"]), &known).is_err());
         let empty = Flags::parse(&[], &known).unwrap();
         assert!(empty.required("--en").is_err());
+    }
+
+    #[test]
+    fn defaults_and_numbers() {
+        let known = ["--min", "--out"];
+        let flags = Flags::parse(&strings(&["--min", "7"]), &known).unwrap();
+        assert_eq!(flags.number("--min", 3), Ok(7));
+        assert_eq!(flags.or("--out", "x.bin"), "x.bin");
+        let empty = Flags::parse(&[], &known).unwrap();
+        assert_eq!(empty.number("--min", 3), Ok(3));
+        let bad = Flags::parse(&strings(&["--min", "many"]), &known).unwrap();
+        assert!(bad.number("--min", 3).is_err());
     }
 }

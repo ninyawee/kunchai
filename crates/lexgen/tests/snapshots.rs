@@ -1,0 +1,215 @@
+//! Checks the committed snapshots in `data/sources/`: each has its header, sorted unique rows
+//! of the right width, the pair thresholds data/SOURCES.md records, and together they hold
+//! every word of the user's examples in docs/spec.md.
+
+use std::collections::BTreeSet;
+use std::path::PathBuf;
+
+fn sources() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../data/sources")
+}
+
+fn read(name: &str) -> String {
+    let path = sources().join(name);
+    std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("cannot read {}: {e}", path.display()))
+}
+
+const FILES: &[(&str, &str)] = &[
+    ("words.tsv", "word\ttag"),
+    ("wiktionary.tsv", "word\tedition\tn\trespelling\tipa\ttags"),
+    ("volubilis.tsv", "word\trespelling"),
+    ("extra.tsv", "word\tipa\tformal\tcasual\tnote"),
+    ("tnc-unigram.tsv", "word\tcount"),
+    ("tnc-bigram.tsv", "prev\tnext\tcount"),
+    ("vistec-unigram.tsv", "word\tcount"),
+    ("vistec-bigram.tsv", "prev\tnext\tcount"),
+];
+
+/// The rows of a snapshot, split into fields, after checking its header and row widths.
+fn rows(name: &str) -> Vec<Vec<String>> {
+    let text = read(name);
+    let header = FILES.iter().find(|(f, _)| *f == name).unwrap().1;
+    let mut lines = text.lines();
+    assert_eq!(lines.next(), Some(header), "{name}: header");
+    let width = header.split('\t').count();
+    lines
+        .enumerate()
+        .map(|(i, line)| {
+            let fields: Vec<String> = line.split('\t').map(str::to_string).collect();
+            assert_eq!(fields.len(), width, "{name}: line {}", i + 2);
+            fields
+        })
+        .collect()
+}
+
+fn is_thai_word(word: &str) -> bool {
+    !word.is_empty()
+        && word.chars().all(|c| {
+            matches!(c, '\u{0E01}'..='\u{0E3A}' | '\u{0E40}'..='\u{0E4E}') && c != 'ฯ' && c != 'ๆ'
+        })
+}
+
+#[test]
+fn every_snapshot_is_sorted_and_unique() {
+    for (name, _) in FILES {
+        let text = read(name);
+        let body: Vec<&str> = text.lines().skip(1).collect();
+        assert!(!body.is_empty(), "{name} has no rows");
+        for pair in body.windows(2) {
+            assert!(
+                pair[0] < pair[1],
+                "{name}: `{}` is not before `{}`",
+                pair[0],
+                pair[1]
+            );
+        }
+        assert!(text.ends_with('\n'), "{name}: last line has no LF");
+        rows(name);
+    }
+}
+
+#[test]
+fn every_snapshot_file_is_known() {
+    let mut on_disk: Vec<String> = std::fs::read_dir(sources())
+        .expect("data/sources is readable")
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    on_disk.sort();
+    let mut known: Vec<String> = FILES.iter().map(|(f, _)| f.to_string()).collect();
+    known.sort();
+    assert_eq!(on_disk, known);
+}
+
+#[test]
+fn words_are_thai_script_only() {
+    for row in rows("words.tsv") {
+        assert!(is_thai_word(&row[0]), "words.tsv: `{}`", row[0]);
+        assert!(
+            ["word", "country", "province"].contains(&row[1].as_str()),
+            "words.tsv: tag `{}`",
+            row[1]
+        );
+    }
+    for name in ["tnc-unigram.tsv", "vistec-unigram.tsv"] {
+        for row in rows(name) {
+            assert!(is_thai_word(&row[0]), "{name}: `{}`", row[0]);
+            row[1].parse::<u64>().expect("a count");
+        }
+    }
+    for row in rows("extra.tsv") {
+        assert!(is_thai_word(&row[0]), "extra.tsv: `{}`", row[0]);
+        assert!(
+            row[1].is_empty() || (row[1].starts_with('/') && row[1].ends_with('/')),
+            "extra.tsv: IPA of `{}` is not /…/",
+            row[0]
+        );
+        row[2].parse::<u64>().expect("a formal count");
+        row[3].parse::<u64>().expect("a casual count");
+        assert!(!row[4].is_empty(), "extra.tsv: `{}` has no note", row[0]);
+    }
+}
+
+#[test]
+fn pair_counts_meet_their_thresholds() {
+    for (name, min) in [("tnc-bigram.tsv", 12), ("vistec-bigram.tsv", 2)] {
+        let rows = rows(name);
+        for row in &rows {
+            let count: u64 = row[2].parse().expect("a count");
+            assert!(count >= min, "{name}: {row:?} is below {min}");
+            assert!(
+                !(row[0].is_empty() && row[1].is_empty()),
+                "{name}: boundary next to boundary"
+            );
+            for token in &row[..2] {
+                assert!(token.is_empty() || is_thai_word(token), "{name}: `{token}`");
+            }
+        }
+        assert!(
+            rows.iter().any(|r| r[0].is_empty()) && rows.iter().any(|r| r[1].is_empty()),
+            "{name} has no sentence-boundary pairs"
+        );
+    }
+}
+
+#[test]
+fn the_users_example_words_are_candidates() {
+    let mut candidates: BTreeSet<String> = rows("words.tsv")
+        .into_iter()
+        .map(|r| r[0].clone())
+        .collect();
+    candidates.extend(rows("extra.tsv").into_iter().map(|r| r[0].clone()));
+    let examples = [
+        "คน",
+        "น่ารัก",
+        "ใคร",
+        "กิน",
+        "ไข่",
+        "ไก่",
+        "ไข่ไก่",
+        "คุณ",
+        "แม่",
+        "คุณแม่",
+        "ชอบ",
+        "อนาคต",
+        "โรค",
+        "ปลาย",
+        "ประสาท",
+        "ปลายประสาท",
+        "โรคปลายประสาท",
+        "พ่อ",
+        "ไป",
+        "ไหน",
+        "ไม่",
+        "น่า",
+        "เลย",
+        "ทักษิณ",
+        "วันนี้",
+        "เป็น",
+        "ไง",
+        "บ้าง",
+        "งาน",
+        "หนัก",
+        "ไหม",
+        "เจอ",
+        "มา",
+        "หา",
+        "มาหา",
+        "หน่อย",
+        "ดิ",
+        "ดู",
+        "เหมียว",
+        "ที่",
+        "ห้อง",
+        "เรา",
+        "ป่ะ",
+        "อังกฤษ",
+        "ญี่ปุ่น",
+        "มัน",
+        "ก็",
+        "แน่",
+        "หรอก",
+        "อยาก",
+    ];
+    let missing: Vec<&str> = examples
+        .iter()
+        .copied()
+        .filter(|w| !candidates.contains(*w))
+        .collect();
+    assert!(
+        missing.is_empty(),
+        "not in words.tsv or extra.tsv: {missing:?}"
+    );
+}
+
+#[test]
+fn snapshots_stay_under_25_mb() {
+    let total: u64 = FILES
+        .iter()
+        .map(|(name, _)| {
+            std::fs::metadata(sources().join(name))
+                .unwrap_or_else(|e| panic!("{name}: {e}"))
+                .len()
+        })
+        .sum();
+    assert!(total < 25_000_000, "data/sources holds {total} bytes");
+}

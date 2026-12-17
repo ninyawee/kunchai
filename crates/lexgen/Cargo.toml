@@ -11,5 +11,6 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+calamine = { version = "0.40.0", default-features = false }
 kunchai-core.workspace = true
 serde_json = "1"
