@@ -1,0 +1,492 @@
+//! Running the evaluation set through an engine, and the gates on the result
+//! (docs/spec.md, "Evaluation").
+
+use crate::chunks::{convert_line, joined};
+use crate::gold::{self, Case, GateClass, Kind};
+use kunchai_core::convert::Convert;
+use kunchai_core::engine::Engine;
+use std::path::Path;
+
+/// `must` cases have to be the first candidate at least this often, in percent.
+pub const MUST_FIRST_PERCENT: usize = 85;
+
+/// `must` cases have to be among the first three candidates at least this often, in percent.
+pub const MUST_TOP3_PERCENT: usize = 95;
+
+/// How many candidates "in the first three" looks at.
+const TOP: usize = 3;
+
+/// What an engine did with one case.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Outcome {
+    pub case: Case,
+    /// The converted line: each piece's first full reading, or the piece as typed.
+    pub got: String,
+    /// The expected text is the first full reading of every piece.
+    pub first: bool,
+    /// The expected text is among the first three full readings of every piece.
+    pub top3: bool,
+}
+
+/// A count of cases and how many of them passed.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct Tally {
+    pub cases: usize,
+    pub first: usize,
+    pub top3: usize,
+}
+
+impl Tally {
+    /// Percent of cases where the expected text was first. `None` when there are no cases.
+    pub fn first_percent(&self) -> Option<f64> {
+        percent(self.first, self.cases)
+    }
+
+    /// Percent of cases where the expected text was in the first three. `None` when there
+    /// are no cases.
+    pub fn top3_percent(&self) -> Option<f64> {
+        percent(self.top3, self.cases)
+    }
+}
+
+fn percent(part: usize, whole: usize) -> Option<f64> {
+    (whole > 0).then(|| part as f64 * 100.0 / whole as f64)
+}
+
+/// The outcome of every case, in file order.
+#[derive(Clone, PartialEq, Debug, Default)]
+pub struct Report {
+    pub outcomes: Vec<Outcome>,
+}
+
+impl Report {
+    /// Counts the cases `wanted` picks.
+    pub fn tally(&self, wanted: impl Fn(&Case) -> bool) -> Tally {
+        let mut tally = Tally::default();
+        for outcome in self.outcomes.iter().filter(|o| wanted(&o.case)) {
+            tally.cases += 1;
+            tally.first += usize::from(outcome.first);
+            tally.top3 += usize::from(outcome.top3);
+        }
+        tally
+    }
+
+    pub fn class(&self, class: GateClass) -> Tally {
+        self.tally(|case| case.class == class)
+    }
+
+    pub fn kind(&self, kind: Kind) -> Tally {
+        self.tally(|case| case.kind == kind)
+    }
+
+    pub fn all(&self) -> Tally {
+        self.tally(|_| true)
+    }
+
+    /// The cases whose expected text was not first, in file order.
+    pub fn failures(&self) -> impl Iterator<Item = &Outcome> {
+        self.outcomes.iter().filter(|outcome| !outcome.first)
+    }
+}
+
+/// Converts every case's Latin the way `decode` would and compares with the expected text,
+/// piece by piece. A line of several pieces passes only if every piece does.
+pub fn run(engine: &dyn Convert, cases: &[Case]) -> Report {
+    let outcomes = cases
+        .iter()
+        .map(|case| {
+            let chunks = convert_line(engine, &case.latin);
+            let expected: Vec<&str> = case.thai.split(' ').collect();
+            let mut first = chunks.len() == expected.len();
+            let mut top3 = first;
+            for (chunk, want) in chunks.iter().zip(&expected) {
+                let rank = chunk
+                    .conversion
+                    .full
+                    .iter()
+                    .position(|candidate| candidate.text == *want);
+                first &= rank == Some(0);
+                top3 &= rank.is_some_and(|rank| rank < TOP);
+            }
+            Outcome {
+                case: case.clone(),
+                got: joined(&chunks),
+                first,
+                top3,
+            }
+        })
+        .collect();
+    Report { outcomes }
+}
+
+/// The numbers the spec gates, and what is wrong with them.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Gates {
+    /// The user's own examples. Every one has to be first.
+    pub user: Tally,
+    /// The `must` cases. First at least `MUST_FIRST_PERCENT`, in the first three at least
+    /// `MUST_TOP3_PERCENT`.
+    pub must: Tally,
+    /// One line per gate that is not met, each starting `CAUSE:` and saying by how much.
+    /// Empty when every gate is met.
+    pub causes: Vec<String>,
+}
+
+impl Gates {
+    /// Takes the gated numbers from a report and lists each gate they do not meet.
+    pub fn of(report: &Report) -> Gates {
+        let mut gates = Gates {
+            user: report.class(GateClass::User),
+            must: report.class(GateClass::Must),
+            causes: Vec::new(),
+        };
+        let Gates { user, must, .. } = gates.clone();
+
+        if user.cases == 0 {
+            gates
+                .causes
+                .push("CAUSE: the set has no `user` cases, so their gate checks nothing.".into());
+        } else if !gates.user_met() {
+            let failing: Vec<&str> = report
+                .failures()
+                .filter(|outcome| outcome.case.class == GateClass::User)
+                .map(|outcome| outcome.case.latin.as_str())
+                .collect();
+            gates.causes.push(format!(
+                "CAUSE: {} of {} `user` cases are not the first candidate; every one has to be. Not first: {}.",
+                user.cases - user.first,
+                user.cases,
+                failing.join(", ")
+            ));
+        }
+
+        if must.cases == 0 {
+            gates
+                .causes
+                .push("CAUSE: the set has no `must` cases, so their gates check nothing.".into());
+        }
+        for (met, what, passed, wanted) in [
+            (
+                gates.must_first_met(),
+                "the first candidate",
+                must.first,
+                MUST_FIRST_PERCENT,
+            ),
+            (
+                gates.must_top3_met(),
+                "in the first three",
+                must.top3,
+                MUST_TOP3_PERCENT,
+            ),
+        ] {
+            if met || must.cases == 0 {
+                continue;
+            }
+            let got = passed as f64 * 100.0 / must.cases as f64;
+            let short = needed(must.cases, wanted) - passed;
+            gates.causes.push(format!(
+                "CAUSE: `must` cases are {what} {got:.1}% of the time ({passed} of {}); the gate is {wanted}%, missed by {:.1} points ({short} more case{}).",
+                must.cases,
+                wanted as f64 - got,
+                if short == 1 { "" } else { "s" }
+            ));
+        }
+        gates
+    }
+
+    /// Every `user` case is the first candidate, and there is at least one.
+    pub fn user_met(&self) -> bool {
+        self.user.cases > 0 && self.user.first == self.user.cases
+    }
+
+    /// Enough `must` cases are the first candidate.
+    pub fn must_first_met(&self) -> bool {
+        self.must.cases > 0 && self.must.first >= needed(self.must.cases, MUST_FIRST_PERCENT)
+    }
+
+    /// Enough `must` cases are among the first three candidates.
+    pub fn must_top3_met(&self) -> bool {
+        self.must.cases > 0 && self.must.top3 >= needed(self.must.cases, MUST_TOP3_PERCENT)
+    }
+
+    /// True when every gate is met.
+    pub fn met(&self) -> bool {
+        self.causes.is_empty()
+    }
+}
+
+/// The fewest passing cases out of `cases` that reach `percent`.
+pub fn needed(cases: usize, percent: usize) -> usize {
+    (cases * percent).div_ceil(100)
+}
+
+/// Runs the evaluation set at `gold` through the real engine over the lexicon at `lexicon`
+/// and returns the gated numbers. An error is a file that cannot be read, a lexicon the
+/// engine refuses, or a line of the set that breaks its format.
+pub fn run_gates(lexicon: &Path, gold: &Path) -> Result<Gates, String> {
+    let bytes =
+        std::fs::read(lexicon).map_err(|e| format!("cannot read {}: {e}", lexicon.display()))?;
+    let engine = Engine::new(&bytes).map_err(|e| format!("{}: {e}", lexicon.display()))?;
+    let cases = load(gold)?;
+    Ok(Gates::of(&run(&engine, &cases)))
+}
+
+/// Reads and checks an evaluation set file. The error lists every bad line.
+pub fn load(gold: &Path) -> Result<Vec<Case>, String> {
+    let text = std::fs::read_to_string(gold)
+        .map_err(|e| format!("cannot read {}: {e}", gold.display()))?;
+    gold::parse(&text).map_err(|errors| {
+        let mut message = format!(
+            "{} has {} bad line{}:",
+            gold.display(),
+            errors.len(),
+            if errors.len() == 1 { "" } else { "s" }
+        );
+        for error in errors {
+            message.push_str(&format!("\n  {error}"));
+        }
+        message
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kunchai_core::toy::ToyEngine;
+
+    /// Cases on consecutive lines from line 2, built directly so that one Latin string can
+    /// carry several expectations.
+    fn cases(lines: &[(&str, &str, GateClass, Kind)]) -> Vec<Case> {
+        lines
+            .iter()
+            .enumerate()
+            .map(|(index, (latin, thai, class, kind))| Case {
+                line: index + 2,
+                latin: latin.to_string(),
+                thai: thai.to_string(),
+                class: *class,
+                kind: *kind,
+            })
+            .collect()
+    }
+
+    /// A report with `first` cases that were first, `top3_only` more that were only in the
+    /// first three, and `missed` that were neither, all of one class.
+    fn report_of(class: GateClass, first: usize, top3_only: usize, missed: usize) -> Report {
+        let outcome = |n: usize, first: bool, top3: bool| Outcome {
+            case: Case {
+                line: n + 2,
+                latin: format!("case{}", class.tag()),
+                thai: "คน".into(),
+                class,
+                kind: Kind::Word,
+            },
+            got: String::new(),
+            first,
+            top3,
+        };
+        let mut outcomes = Vec::new();
+        outcomes.extend((0..first).map(|n| outcome(n, true, true)));
+        outcomes.extend((0..top3_only).map(|n| outcome(first + n, false, true)));
+        outcomes.extend((0..missed).map(|n| outcome(first + top3_only + n, false, false)));
+        Report { outcomes }
+    }
+
+    fn merged(reports: &[Report]) -> Report {
+        Report {
+            outcomes: reports.iter().flat_map(|r| r.outcomes.clone()).collect(),
+        }
+    }
+
+    #[test]
+    fn counts_first_and_top_three_with_the_toy_engine() {
+        // The toy engine reads `kon` as คน, ก้น, ค้น and `mai` as ไม่, ไหม, ใหม่, in that order.
+        let report = run(
+            &ToyEngine::new(),
+            &cases(&[
+                ("kon", "คน", GateClass::User, Kind::Word),
+                ("kon", "ค้น", GateClass::Stretch, Kind::Word),
+                ("mai", "ไหม", GateClass::Stretch, Kind::Particle),
+                ("narak", "น่ารัก", GateClass::Must, Kind::Word),
+                ("narak", "น่าลัก", GateClass::Stretch, Kind::Word),
+                ("zzz", "คน", GateClass::Must, Kind::Word),
+            ]),
+        );
+        let passed: Vec<(bool, bool)> = report.outcomes.iter().map(|o| (o.first, o.top3)).collect();
+        assert_eq!(
+            passed,
+            [
+                (true, true),
+                (false, true),
+                (false, true),
+                (true, true),
+                (false, false),
+                (false, false),
+            ]
+        );
+        assert_eq!(report.outcomes[1].got, "คน");
+        assert_eq!(report.outcomes[5].got, "zzz");
+        assert_eq!(
+            report.all(),
+            Tally {
+                cases: 6,
+                first: 2,
+                top3: 4
+            }
+        );
+        assert_eq!(
+            report.class(GateClass::Stretch),
+            Tally {
+                cases: 3,
+                first: 0,
+                top3: 2
+            }
+        );
+        assert_eq!(
+            report.kind(Kind::Word),
+            Tally {
+                cases: 5,
+                first: 2,
+                top3: 3
+            }
+        );
+        let failing: Vec<usize> = report.failures().map(|o| o.case.line).collect();
+        assert_eq!(failing, [3, 4, 6, 7]);
+    }
+
+    #[test]
+    fn a_line_of_several_pieces_passes_only_if_every_piece_does() {
+        let report = run(
+            &ToyEngine::new(),
+            &cases(&[
+                ("kon narak", "คน น่ารัก", GateClass::Must, Kind::Phrase),
+                ("kon narak", "ค้น น่ารัก", GateClass::Stretch, Kind::Phrase),
+                ("kon zzz", "คน น่ารัก", GateClass::Stretch, Kind::Phrase),
+                ("kon mai dee", "ก้น ใหม่ ดี", GateClass::Stretch, Kind::Phrase),
+            ]),
+        );
+        let passed: Vec<(bool, bool)> = report.outcomes.iter().map(|o| (o.first, o.top3)).collect();
+        assert_eq!(
+            passed,
+            [(true, true), (false, true), (false, false), (false, true)]
+        );
+        assert_eq!(report.outcomes[2].got, "คน zzz");
+    }
+
+    #[test]
+    fn the_fewest_cases_that_reach_a_percentage() {
+        assert_eq!(needed(20, 85), 17);
+        assert_eq!(needed(21, 85), 18);
+        assert_eq!(needed(100, 95), 95);
+        assert_eq!(needed(1105, 85), 940);
+        assert_eq!(needed(1, 85), 1);
+        assert_eq!(needed(0, 85), 0);
+    }
+
+    #[test]
+    fn the_gates_are_met_exactly_at_their_thresholds() {
+        // 20 must cases: 17 first is 85%, 19 in the first three is 95%.
+        let report = merged(&[
+            report_of(GateClass::User, 3, 0, 0),
+            report_of(GateClass::Must, 17, 2, 1),
+            report_of(GateClass::Stretch, 0, 0, 9),
+        ]);
+        let gates = Gates::of(&report);
+        assert_eq!(gates.causes, Vec::<String>::new());
+        assert!(gates.met());
+        assert_eq!(
+            gates.must,
+            Tally {
+                cases: 20,
+                first: 17,
+                top3: 19
+            }
+        );
+        assert_eq!(gates.must.first_percent(), Some(85.0));
+        assert_eq!(gates.must.top3_percent(), Some(95.0));
+        assert_eq!(gates.user.first_percent(), Some(100.0));
+    }
+
+    #[test]
+    fn one_must_case_under_the_first_gate_fails_it_and_says_by_how_much() {
+        let report = merged(&[
+            report_of(GateClass::User, 3, 0, 0),
+            report_of(GateClass::Must, 16, 3, 1),
+        ]);
+        let gates = Gates::of(&report);
+        assert!(!gates.met());
+        assert_eq!(
+            gates.causes,
+            [
+                "CAUSE: `must` cases are the first candidate 80.0% of the time (16 of 20); the gate is 85%, missed by 5.0 points (1 more case)."
+            ]
+        );
+    }
+
+    #[test]
+    fn one_must_case_under_the_top_three_gate_fails_it() {
+        let report = merged(&[
+            report_of(GateClass::User, 3, 0, 0),
+            report_of(GateClass::Must, 18, 0, 2),
+        ]);
+        let gates = Gates::of(&report);
+        assert_eq!(
+            gates.causes,
+            [
+                "CAUSE: `must` cases are in the first three 90.0% of the time (18 of 20); the gate is 95%, missed by 5.0 points (1 more case)."
+            ]
+        );
+    }
+
+    #[test]
+    fn one_user_case_that_is_not_first_fails_the_gate_and_is_named() {
+        let report = merged(&[
+            report_of(GateClass::User, 16, 1, 0),
+            report_of(GateClass::Must, 20, 0, 0),
+        ]);
+        let gates = Gates::of(&report);
+        assert_eq!(
+            gates.causes,
+            [
+                "CAUSE: 1 of 17 `user` cases are not the first candidate; every one has to be. Not first: caseuser."
+            ]
+        );
+    }
+
+    #[test]
+    fn stretch_cases_never_fail_a_gate() {
+        let report = merged(&[
+            report_of(GateClass::User, 1, 0, 0),
+            report_of(GateClass::Must, 1, 0, 0),
+            report_of(GateClass::Stretch, 0, 0, 50),
+        ]);
+        assert!(Gates::of(&report).met());
+    }
+
+    #[test]
+    fn a_set_with_nothing_to_gate_does_not_pass() {
+        let gates = Gates::of(&report_of(GateClass::Stretch, 5, 0, 0));
+        assert_eq!(gates.causes.len(), 2);
+        assert!(gates.causes[0].contains("no `user` cases"));
+        assert!(gates.causes[1].contains("no `must` cases"));
+        assert_eq!(gates.must.first_percent(), None);
+    }
+
+    #[test]
+    fn every_gate_that_fails_is_listed() {
+        let report = merged(&[
+            report_of(GateClass::User, 0, 0, 2),
+            report_of(GateClass::Must, 0, 0, 40),
+        ]);
+        let gates = Gates::of(&report);
+        assert_eq!(gates.causes.len(), 3);
+        assert!(
+            gates
+                .causes
+                .iter()
+                .all(|cause| cause.starts_with("CAUSE: "))
+        );
+        assert!(gates.causes[1].contains("missed by 85.0 points (34 more cases)"));
+        assert!(gates.causes[2].contains("missed by 95.0 points (38 more cases)"));
+    }
+}
