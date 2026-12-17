@@ -84,7 +84,7 @@ fn decode_lists_full_and_prefix_readings_with_costs_then_the_line() {
     assert_eq!(
         ran.out,
         "\
-kon  (at the start of a sentence)
+kon  (left context unknown)
   full    1  คน  cost 0.00  kon=คน
   full    2  ก้น  cost 1.00  kon=ก้น
   full    3  ค้น  cost 2.00  kon=ค้น
