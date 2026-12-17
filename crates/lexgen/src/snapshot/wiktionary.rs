@@ -20,6 +20,7 @@
 //! in an etymology, Northern Thai) and are skipped.
 
 use crate::args::Flags;
+use crate::tsv::is_thai_word;
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::fs::File;
@@ -151,15 +152,6 @@ impl Row {
             self.pron.tags.join(",")
         )
     }
-}
-
-/// True when `word` is made only of Thai letters, vowels, tone marks and signs:
-/// U+0E01–U+0E3A and U+0E40–U+0E4E, without ฯ (U+0E2F) or ๆ (U+0E46).
-pub fn is_thai_word(word: &str) -> bool {
-    !word.is_empty()
-        && word.chars().all(|c| {
-            matches!(c, '\u{0E01}'..='\u{0E3A}' | '\u{0E40}'..='\u{0E4E}') && c != 'ฯ' && c != 'ๆ'
-        })
 }
 
 /// The pronunciations one entry gives, pairing respellings with IPA strings by position.

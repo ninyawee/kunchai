@@ -1,20 +1,34 @@
 //! `kunchai-lexgen`: turns upstream files into the snapshots in `data/sources/`, and those
 //! snapshots into `data/lexicon.bin` (docs/spec.md, Lexicon).
 //!
-//! Each command is a module: `snapshot <source>` lives under `snapshot/`, one file per source.
+//! Each command is a module: `snapshot <source>` lives under `snapshot/`, one file per source;
+//! `build` under `compile/`.
 
 mod args;
+mod compile;
 mod snapshot;
+mod tsv;
 
 use std::process::ExitCode;
 
 const USAGE: &str = "\
 usage:
   kunchai-lexgen snapshot <source> [flags]   make data/sources/<source>.tsv from upstream files
-  kunchai-lexgen build                       make data/lexicon.bin from data/sources/
+  kunchai-lexgen build [flags]               make data/lexicon.bin from data/sources/
 
 snapshot sources:
-  wiktionary --en <kaikki English-edition Thai jsonl> --th <kaikki Thai-edition jsonl> --out <tsv>";
+  wiktionary --en <kaikki English-edition Thai jsonl> --th <kaikki Thai-edition jsonl> --out <tsv>
+  words --words <words_th.txt> --countries <countries_th.txt> --provinces <provinces.json> --out <tsv>
+  tnc --unigram <tnc_freq.txt> --bigram <201705_2gram.txt> [--min-count 12]
+      --out-unigram <tsv> --out-bigram <tsv>
+  vistec --train <VISTEC-TP-TH-2021 train file> [--min-count 2] --out-unigram <tsv> --out-bigram <tsv>
+  volubilis --xlsx <VOLUBILIS Database.xlsx> --out <tsv>
+
+build flags:
+  --sources <dir>             default data/sources
+  --out <file>                default data/lexicon.bin
+  --min-formal-pair <count>   drop formal pairs below this count (default 12)
+  --min-casual-pair <count>   drop casual pairs below this count (default 2)";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -33,18 +47,13 @@ fn run(args: &[String]) -> Result<(), String> {
     };
     match command.as_str() {
         "snapshot" => snapshot::run(rest),
-        "build" => Err(not_built("build")),
+        "build" => compile::run(rest),
         "-h" | "--help" | "help" => {
             println!("{USAGE}");
             Ok(())
         }
         other => Err(format!("unknown command `{other}`\n{USAGE}")),
     }
-}
-
-/// The error for a command the spec names but this crate does not do yet.
-pub fn not_built(command: &str) -> String {
-    format!("`{command}` is not built yet (docs/spec.md, Lexicon)")
 }
 
 /// The usage text, for subcommands that report a bad call.

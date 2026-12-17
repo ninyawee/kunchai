@@ -7,6 +7,11 @@ The command gives the same bytes from the same upstream files.
 | File | Origin | Upstream generated | Downloaded | SHA-256 of upstream file | Licence | Rows | Command |
 |---|---|---|---|---|---|---|---|
 | `wiktionary.tsv` | English edition: <https://kaikki.org/dictionary/Thai/kaikki.org-dictionary-Thai.jsonl>, saved as `data/raw/kaikki-en-thai.jsonl`. Thai edition: <https://kaikki.org/thwiktionary/ไทย/kaikki.org-dictionary-ไทย.jsonl>, saved as `data/raw/kaikki-th-thai.jsonl` | English: extracted 2026-10-30 from the enwiktionary dump of 2026-10-01. Thai: extracted 2026-12-14 from the thwiktionary dump of 2026-12-02 | 2026-12-17 | `kaikki-en-thai.jsonl`: `a9afaf7191a4e2d9d976a893a58fb68039bce657784ca8af7cab48d35e0a2e66`; `kaikki-th-thai.jsonl`: `6d7165c3165c7395d4fee1ecff54f9c94f1adadd45805dec2c697343d6865448` | CC BY-SA 4.0 | 47,803 (18,589 en, 29,214 th) | `cargo run --release -p kunchai-lexgen -- snapshot wiktionary --en data/raw/kaikki-en-thai.jsonl --th data/raw/kaikki-th-thai.jsonl --out data/sources/wiktionary.tsv` |
+| `words.tsv` | PyThaiNLP 3e686883: <https://raw.githubusercontent.com/PyThaiNLP/pythainlp/3e68688306dd5a86511be486c27d50349cf74f59/pythainlp/corpus/words_th.txt> saved as `data/raw/pythainlp-words_th.txt`; <https://raw.githubusercontent.com/PyThaiNLP/pythainlp/3e68688306dd5a86511be486c27d50349cf74f59/pythainlp/corpus/countries_th.txt> saved as `data/raw/pythainlp-countries_th.txt`. thai-province-data 5c6c1085: <https://raw.githubusercontent.com/kongvut/thai-province-data/5c6c1085ab91656d502fe2b3295152f2f6cbee0c/data/raw/provinces.json> saved as `data/raw/thai-province-data-provinces.json` | PyThaiNLP commit of 2026-12-16 (`words_th.txt` is byte-identical at tag v5.4.1); thai-province-data commit of 2026-12-09 | 2026-12-17 | `pythainlp-words_th.txt`: `35f65d43ea83b5b981134d5edc3b9afcb64b4ba96146900fc4d312f2940c3265`; `pythainlp-countries_th.txt`: `d51a3eb88574086126a4629fba5b4306c7cf5a3738dfceb7fa4e72ee5edfa5c9`; `thai-province-data-provinces.json`: `1c54489057f950107b61bef7bc2849679b3de61ef78a81f33e0f0bcd884c5f07` | PyThaiNLP lists: CC0-1.0 (PyThaiNLP's label); thai-province-data: MIT | 60,990 (60,670 word, 243 country, 77 province) | `cargo run --release -p kunchai-lexgen -- snapshot words --words data/raw/pythainlp-words_th.txt --countries data/raw/pythainlp-countries_th.txt --provinces data/raw/thai-province-data-provinces.json --out data/sources/words.tsv` |
+| `tnc-unigram.tsv`, `tnc-bigram.tsv` | Thai National Corpus (Chulalongkorn University) lists mirrored by PyThaiNLP: <https://raw.githubusercontent.com/PyThaiNLP/pythainlp/3e68688306dd5a86511be486c27d50349cf74f59/pythainlp/corpus/tnc_freq.txt> saved as `data/raw/pythainlp-tnc_freq.txt`; <https://github.com/PyThaiNLP/pythainlp-corpus/releases/download/tnc-v2017/201705_2gram.txt> saved as `data/raw/tnc-201705_2gram.txt` | Word counts: PyThaiNLP commit of 2026-12-16 (byte-identical at tag v5.4.1). Pair counts: TNC list of May 2017, PyThaiNLP release `tnc-v2017` | 2026-12-17 | `pythainlp-tnc_freq.txt`: `554984d62e8735e2705bb30b06096d5710d0c9011e340ab717134e10d6dd0dda`; `tnc-201705_2gram.txt`: `e749a603d4d2df2a012180d093313cdfdc30cdf3af3eb537f592beffd52e509a` | CC0-1.0 (PyThaiNLP's label; no upstream licence from the Thai National Corpus was found) | unigram 50,621; bigram 272,854 | `cargo run --release -p kunchai-lexgen -- snapshot tnc --unigram data/raw/pythainlp-tnc_freq.txt --bigram data/raw/tnc-201705_2gram.txt --min-count 12 --out-unigram data/sources/tnc-unigram.tsv --out-bigram data/sources/tnc-bigram.tsv` |
+| `vistec-unigram.tsv`, `vistec-bigram.tsv` | VISTEC-TP-TH-2021, train split, OSKut repository commit 0c103cde: <https://raw.githubusercontent.com/mrpeerat/OSKut/0c103cde154fe7b93ac8228b9bb1123a992b51c8/VISTEC-TP-TH-2021/train/VISTEC-TP-TH-2021_train_proprocessed.txt> saved as `data/raw/vistec-tp-th-2021-train.txt` | Dataset published 2021 (tweets of 2017–2019), file at commit 0c103cde | 2026-12-17 | `vistec-tp-th-2021-train.txt`: `397f85546eb0df84a9bc28328eea7c2ab6739a8e5e8466159406276cc7820481` | CC BY-SA 3.0 | unigram 59,001; bigram 174,067 | `cargo run --release -p kunchai-lexgen -- snapshot vistec --train data/raw/vistec-tp-th-2021-train.txt --min-count 2 --out-unigram data/sources/vistec-unigram.tsv --out-bigram data/sources/vistec-bigram.tsv` |
+| `volubilis.tsv` | Volubilis Database: <https://sourceforge.net/projects/belisan/files/VOLUBILIS%20Database.xlsx/download> saved as `data/raw/volubilis-database.xlsx` | v. 26.3 (Nov. 2026) | 2026-12-17 | `volubilis-database.xlsx`: `69108b92fed8c17b45d3b168a236f54bb3541d98663917fb4ecb75e77613287d` | CC BY-SA 4.0 | 40,046 | `cargo run --release -p kunchai-lexgen -- snapshot volubilis --xlsx data/raw/volubilis-database.xlsx --out data/sources/volubilis.tsv` |
+| `extra.tsv` | Written by hand for this project | 2026-12-17 | not downloaded | none: no upstream file | CC BY-SA 4.0 | 39 | edited by hand; keep the rows sorted in byte order (`LC_ALL=C sort`) under the header |
 
 ## Notes
 
@@ -29,3 +34,61 @@ decompressed copy, and checking the field layout again, since the per-language f
 post-processed (some categories removed, some data disambiguated) and the raw dumps are not.
 The `sounds` array this command reads is produced by wiktextract itself, so it is expected to
 be the same.
+
+### `words.tsv`
+
+Columns: `word tag`. `tag` is `word` (PyThaiNLP `words_th.txt`), `country` (PyThaiNLP
+`countries_th.txt`) or `province` (thai-province-data, `name.th`); a string on two lists has a
+row for each. Only pure Thai-script strings are kept: 1,440 entries with spaces, digits, dots,
+Latin letters, ๆ or ฯ were dropped.
+
+### `tnc-unigram.tsv`, `tnc-bigram.tsv`
+
+Columns: `word count` and `prev next count`. An empty `prev` or `next` is a sentence boundary
+(the upstream token `<s/>`). Only pure Thai-script words are kept (55,500 upstream types,
+2.3% of the token mass, are punctuation, Latin, abbreviations with dots, ๆ or ฯ). Pairs keep
+only Thai-script words and boundaries, never boundary next to boundary.
+
+**Pair threshold: 12.** Of 1,326,915 upstream pairs, the 272,854 with a count of at least 12
+are kept. The threshold was raised from the research note's 5 (559,856 rows, about 17 MB) so
+that `data/sources/` stays under 25 MB. `kunchai-lexgen build` keeps every formal pair in the
+snapshot by default (`--min-formal-pair 12`); raise that flag if `data/lexicon.bin` grows past
+12 MB.
+
+### `vistec-unigram.tsv`, `vistec-bigram.tsv`
+
+Columns as for the TNC files. Derived counts only; the tweets are not committed. Each line of
+the upstream file is one tweet, tokens separated by `|`. Counting rules: the annotations
+`<msp value="…">…</msp>`, `<ne>…</ne>` and `<compound>…</compound>` are removed and the text as
+written is counted (the chat spelling, not the standard one); a trailing ๆ is removed and a
+lone ๆ is skipped; any token that is not then a pure Thai-script word (a space, Latin, digits,
+emoji, punctuation) is a sentence boundary, as are the start and end of the tweet; a run of
+boundaries counts once. 2,445,258 word tokens.
+
+**Pair threshold: 2.** Of 579,823 distinct pairs, the 174,067 seen at least twice are kept.
+`kunchai-lexgen build` uses the same threshold by default (`--min-casual-pair 2`).
+
+### `volubilis.tsv`
+
+Columns: `word respelling`, sorted. The respelling is the `SYLLAB` column, in the Thai
+respelling notation Wiktionary uses, syllables joined by `-` (spaces between the words of a
+phrase are turned into `-`). Kept: entries whose Thai is one pure Thai-script word, with a
+complete `SYLLAB`. Passed over: 66,126 entries with no `SYLLAB` or one cut short with `...`
+or `…`, 1,757 whose Thai is not one Thai word (spaces, digits, brackets, trailing hyphens),
+and 220 that list alternative spellings that cannot be paired with their respellings. No-break
+spaces and stray whitespace are trimmed and brackets removed; ` = ` and `;` separate
+alternatives.
+
+### `extra.tsv`
+
+Columns: `word ipa formal casual note`. Words and readings the sources lack: chat particles,
+chat spellings, and words of the user's examples in docs/spec.md that no source reads
+(คุณแม่, ปลายประสาท, โรคปลายประสาท). `ipa` is in Wiktionary's notation, read by the same reader;
+empty means the word is read like any other (dictionary, then composition, then rules).
+`formal` and `casual` are counts added to the corpus counts, and to the totals, to give chat
+particles a sensible standing.
+
+### Size
+
+`data/sources/` holds 23.6 MB. To get there, TNC pairs below 12 and VISTEC pairs seen once
+are dropped, and both unigram lists keep only Thai-script words.

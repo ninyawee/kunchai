@@ -1,7 +1,11 @@
-//! `snapshot <source>`: reads upstream files from `data/raw/` and writes one TSV under
+//! `snapshot <source>`: reads upstream files from `data/raw/` and writes TSVs under
 //! `data/sources/`. Each source is its own module.
 
+mod tnc;
+mod vistec;
+mod volubilis;
 mod wiktionary;
+mod words;
 
 pub fn run(args: &[String]) -> Result<(), String> {
     let Some((source, rest)) = args.split_first() else {
@@ -9,9 +13,13 @@ pub fn run(args: &[String]) -> Result<(), String> {
     };
     match source.as_str() {
         "wiktionary" => wiktionary::run(rest),
+        "words" => words::run(rest),
+        "tnc" => tnc::run(rest),
+        "vistec" => vistec::run(rest),
+        "volubilis" => volubilis::run(rest),
         other => Err(format!(
-            "{}; the only snapshot built so far is `wiktionary`",
-            crate::not_built(&format!("snapshot {other}"))
+            "unknown snapshot source `{other}`\n{}",
+            crate::usage()
         )),
     }
 }
