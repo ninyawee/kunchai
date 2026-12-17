@@ -42,7 +42,7 @@ Type letters; the Latin stays underlined while candidates show in a popup.
 
 Spell the way Thai chat romanization goes: no tones, `ee` for อี, `oo` for อู, plain `k p t` for both ก/ค, ป/พ, ต/ท. `r` and `l` may swap and a cluster's second consonant may be dropped (`pai` for ปลาย). Words can run together without spaces.
 
-When the first candidate is wrong, pick the right one. kunchai remembers the pick for those letters and offers it first after one or two picks. Accepting the first candidate teaches it nothing.
+When the first candidate is wrong, pick the right one. kunchai remembers the pick: a candidate that covers everything you typed is offered first after one or two picks. A candidate that covers only the first word is remembered as a choice for that word's letters. Accepting the first candidate teaches it nothing.
 
 The last candidate on the first page is always the Latin as typed. A candidate that covers only the start of what you typed commits that word and keeps the rest.
 
@@ -50,7 +50,8 @@ The last candidate on the first page is always the Latin as typed. A candidate t
 
 Measured on 2026-12-18 against 1,270 test cases (`eval/gold.tsv`). All but three were written without looking at the engine's output; `eval/README.md` names the three:
 
-- Clear cases (`must`): the right text is the first candidate 94.7% of the time, and among the first three 99.7%.
+- Clear cases (`must`, 1,110 of them): the right text is the first candidate 95.0% of the time, and among the first three 99.7%.
+- Over all 1,270, which include 143 slips and hard cases: 90.2% first, 98.3% among the first three.
 - The examples this project started from: 13 of 17 are first, 15 are in the first three. The four that are not, and why, are in `docs/spec.md` under "Not met yet".
 - A 40-letter buffer converts in about 1 ms (2 ms at worst in the measurements); the lexicon loads in about 25 ms. These were timed by hand on the real lexicon; the speed test in CI uses a made-up lexicon of the same size.
 

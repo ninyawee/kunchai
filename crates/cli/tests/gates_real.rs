@@ -15,9 +15,9 @@ use kunchai_lexgen::{Settings, write_lexicon};
 use std::path::PathBuf;
 use std::sync::OnceLock;
 
-/// `must` cases first, measured at 94.7% (1051 of 1110) when this was set, with each first
+/// `must` cases first, measured at 95.0% (1054 of 1110) when this was set, with each first
 /// piece converted as a session converts it: with no word known before it.
-const MUST_FIRST_RATCHET: f64 = 93.7;
+const MUST_FIRST_RATCHET: f64 = 94.0;
 
 /// `must` cases in the first three, measured at 99.7% (1107 of 1110) when this was set.
 const MUST_TOP3_RATCHET: f64 = 98.7;
