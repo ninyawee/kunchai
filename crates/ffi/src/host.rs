@@ -7,6 +7,7 @@ use std::ffi::OsString;
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 
 use kunchai_core::convert::{Candidate, Conversion, Convert, LeftContext};
 use kunchai_core::engine::Engine;
@@ -150,113 +151,342 @@ impl Convert for NoEngine {
     fn learn(&mut self, _latin: &str, _picked: &Candidate, _over: Option<&Candidate>) {}
 }
 
+/// One call to `learn`, kept until the next save so it can be applied again on top of what
+/// another process wrote to the memory file meanwhile.
+type Pick = (String, Candidate, Option<Candidate>);
+
+/// The most picks kept between two saves. Past it the oldest are dropped: a merge with
+/// another process's file then misses them, nothing worse.
+const PICKS_KEPT: usize = 4096;
+
+/// The engine, and the picks it learned since the memory file was last written.
+struct Learning {
+    inner: Box<dyn Convert>,
+    since_save: Vec<Pick>,
+    /// True when `learn` was called since the last save or load.
+    changed: bool,
+}
+
+impl Convert for Learning {
+    fn convert(&self, latin: &str, left: &LeftContext) -> Conversion {
+        self.inner.convert(latin, left)
+    }
+
+    fn learn(&mut self, latin: &str, picked: &Candidate, over: Option<&Candidate>) {
+        self.inner.learn(latin, picked, over);
+        if self.since_save.len() == PICKS_KEPT {
+            self.since_save.remove(0);
+        }
+        self.since_save
+            .push((latin.to_string(), picked.clone(), over.cloned()));
+        self.changed = true;
+    }
+
+    fn export_memory(&self) -> String {
+        self.inner.export_memory()
+    }
+
+    fn import_memory(&mut self, text: &str) {
+        self.inner.import_memory(text);
+    }
+}
+
 /// An engine and the files it was loaded from. Shared by every session of the addon.
 pub struct Host {
-    convert: Box<dyn Convert>,
-    /// Why something could not be loaded at creation; empty when everything loaded.
-    load_error: String,
+    convert: Learning,
+    /// Why the lexicon could not be loaded; empty when it loaded (or the toy engine is used).
+    lexicon_error: String,
+    /// Which lexicon was loaded, its size and how long it took; empty when none was.
+    lexicon_info: String,
+    /// Why the memory file could not be used as it was; empty when it could.
+    memory_error: String,
     memory: Option<MemoryFile>,
 }
 
-/// The memory file and the text it holds as far as this process knows.
+/// The memory file and what this process last read from it or wrote to it.
 struct MemoryFile {
     path: PathBuf,
-    saved: String,
+    /// The text last read or written; `None` when the file must be written at the next save
+    /// even if nothing changed (its readable part was kept after a bad file was moved aside).
+    saved: Option<String>,
+    /// The file as it was after that read or write, to notice another process writing it.
+    seen: Option<Stamp>,
+}
+
+/// Enough of a file's metadata to tell that it was replaced or written.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct Stamp {
+    dev: u64,
+    ino: u64,
+    len: u64,
+    mtime: i64,
+    mtime_nsec: i64,
+}
+
+fn stamp(path: &Path) -> Option<Stamp> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = fs::metadata(path).ok()?;
+    Some(Stamp {
+        dev: meta.dev(),
+        ino: meta.ino(),
+        len: meta.len(),
+        mtime: meta.mtime(),
+        mtime_nsec: meta.mtime_nsec(),
+    })
 }
 
 impl Host {
     /// Builds the engine `options` and `env` call for, and loads the user's memory into it.
     /// Never fails: when the lexicon cannot be loaded the engine offers nothing and
-    /// [`Host::load_error`] says why.
+    /// [`Host::lexicon_error`] says why. The toy engine and an engine with no lexicon keep no
+    /// memory, so they never read or write the memory file.
     pub fn open(options: &Options, env: &Env) -> Host {
         let data_home = options.data_home.clone().or_else(|| env.data_home());
         let toy = options.kind == EngineKind::Toy || env.wants_toy();
-        let (convert, load_error): (Box<dyn Convert>, String) = if toy {
-            (Box::new(ToyEngine::new()), String::new())
-        } else {
-            match load_lexicon(options.lexicon.as_deref(), data_home.as_deref(), env) {
-                Ok(engine) => (Box::new(engine), String::new()),
-                Err(why) => (Box::new(NoEngine), why),
-            }
-        };
-        let mut host = Host::with_engine(convert, data_home.as_deref().map(memory_path));
-        if !load_error.is_empty() {
-            host.add_load_error(load_error);
+        if toy {
+            let mut host = Host::with_engine(Box::new(ToyEngine::new()), None);
+            host.lexicon_info = "the toy engine, no lexicon".to_string();
+            return host;
         }
-        host
+        match load_lexicon(options.lexicon.as_deref(), data_home.as_deref(), env) {
+            Ok((engine, info)) => {
+                let mut host =
+                    Host::with_engine(Box::new(engine), data_home.as_deref().map(memory_path));
+                host.lexicon_info = info;
+                host
+            }
+            Err(why) => {
+                let mut host = Host::with_engine(Box::new(NoEngine), None);
+                host.lexicon_error = why;
+                host
+            }
+        }
     }
 
-    /// Wraps `convert`, loading memory from `memory` when that file exists.
+    /// Wraps `convert`, an engine that keeps memory, and loads memory from `memory` when
+    /// that file exists. A file that cannot be read, or holds lines the engine cannot read,
+    /// is moved aside (never overwritten) and [`Host::memory_error`] says so. If it cannot
+    /// be moved aside, this process learns in memory only and never writes the file.
     pub fn with_engine(convert: Box<dyn Convert>, memory: Option<PathBuf>) -> Host {
         let mut host = Host {
-            convert,
-            load_error: String::new(),
+            convert: Learning {
+                inner: convert,
+                since_save: Vec::new(),
+                changed: false,
+            },
+            lexicon_error: String::new(),
+            lexicon_info: String::new(),
+            memory_error: String::new(),
             memory: None,
         };
         if let Some(path) = memory {
-            let saved = match fs::read(&path) {
-                Ok(bytes) => {
-                    let text = String::from_utf8_lossy(&bytes).into_owned();
-                    host.convert.import_memory(&text);
-                    host.convert.export_memory()
-                }
-                Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
-                Err(e) => {
-                    host.add_load_error(format!("{}: {e}", path.display()));
-                    String::new()
-                }
-            };
-            host.memory = Some(MemoryFile { path, saved });
+            host.memory = host.load_memory(path);
         }
         host
     }
 
-    fn add_load_error(&mut self, why: String) {
-        if !self.load_error.is_empty() {
-            self.load_error.push_str("; ");
+    /// Reads the memory file into the engine. Returns `None` when the file must not be
+    /// written by this process.
+    fn load_memory(&mut self, path: PathBuf) -> Option<MemoryFile> {
+        let seen = stamp(&path);
+        let bad = match fs::read(&path) {
+            Ok(bytes) => match String::from_utf8(bytes) {
+                Ok(text) => {
+                    self.convert.import_memory(&text);
+                    let saved = self.convert.export_memory();
+                    let lines = |text: &str| text.lines().filter(|l| !l.trim().is_empty()).count();
+                    let (had, kept) = (lines(&text), lines(&saved));
+                    if kept == had {
+                        return Some(MemoryFile {
+                            path,
+                            saved: Some(saved),
+                            seen,
+                        });
+                    }
+                    format!("{} of its {had} lines could not be read", had - kept)
+                }
+                Err(_) => {
+                    self.convert.import_memory("");
+                    "it is not UTF-8 text".to_string()
+                }
+            },
+            // No file, or no directory for it: nothing learned yet.
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+                ) =>
+            {
+                return Some(MemoryFile {
+                    path,
+                    saved: Some(String::new()),
+                    seen,
+                });
+            }
+            Err(e) => e.to_string(),
+        };
+        match keep_aside(&path) {
+            Ok(aside) => {
+                self.memory_error = format!(
+                    "{}: {bad}; moved it to {} and kept what could be read",
+                    path.display(),
+                    aside.display()
+                );
+                Some(MemoryFile {
+                    path,
+                    saved: None,
+                    seen: None,
+                })
+            }
+            Err(e) => {
+                self.memory_error = format!(
+                    "{}: {bad}, and it could not be moved aside ({e}); \
+                     picks are kept until fcitx5 stops and the file is left as it is",
+                    path.display()
+                );
+                None
+            }
         }
-        self.load_error.push_str(&why);
     }
 
-    /// Why the lexicon or the memory file could not be loaded; empty when both loaded.
-    pub fn load_error(&self) -> &str {
-        &self.load_error
+    /// Why the lexicon could not be loaded; empty when it loaded or the toy engine is used.
+    pub fn lexicon_error(&self) -> &str {
+        &self.lexicon_error
+    }
+
+    /// The lexicon that was loaded, its word count and its load time; empty when none was.
+    pub fn lexicon_info(&self) -> &str {
+        &self.lexicon_info
+    }
+
+    /// Why the memory file could not be used as it was; empty when it could.
+    pub fn memory_error(&self) -> &str {
+        &self.memory_error
     }
 
     /// The engine, for a session to use.
     pub fn engine(&mut self) -> &mut dyn Convert {
-        self.convert.as_mut()
+        &mut self.convert
     }
 
-    /// Writes the engine's memory to the memory file if it changed since it was loaded or last
-    /// saved. Returns whether the file was written. The file is replaced atomically: the text
-    /// goes to a temporary file in the same directory, which is then renamed over it.
+    /// Writes the engine's memory to the memory file if the engine learned something since
+    /// it was loaded or last saved. Returns whether the file was written.
+    ///
+    /// The file is replaced atomically, without waiting for the disk: the text goes to a
+    /// temporary file beside it, which is then renamed over it. A symlink is followed and its
+    /// target replaced; the file keeps its permissions, and a new file is private to the
+    /// user. If another process wrote the file since this one read it, its picks are kept:
+    /// the file is read again and this process's picks since then are applied on top.
     pub fn save_memory(&mut self) -> io::Result<bool> {
+        self.save(false)
+    }
+
+    /// [`Host::save_memory`], then waits until the file is on disk. For the last save.
+    pub fn save_memory_and_sync(&mut self) -> io::Result<bool> {
+        self.save(true)
+    }
+
+    fn save(&mut self, sync: bool) -> io::Result<bool> {
         let Some(memory) = &mut self.memory else {
             return Ok(false);
         };
-        let text = self.convert.export_memory();
-        if text == memory.saved {
+        if !self.convert.changed && memory.saved.is_some() {
             return Ok(false);
         }
-        write_atomically(&memory.path, text.as_bytes())?;
-        memory.saved = text;
+        let mut text = self.convert.export_memory();
+        if memory.saved.as_ref() == Some(&text) {
+            self.convert.changed = false;
+            self.convert.since_save.clear();
+            return Ok(false);
+        }
+        let now = stamp(&memory.path);
+        if now.is_some() && now != memory.seen {
+            // Another process wrote the file. Take its memory, then this process's picks.
+            if let Ok(theirs) = fs::read_to_string(&memory.path) {
+                let learning = &mut self.convert;
+                learning.inner.import_memory(&theirs);
+                for (latin, picked, over) in &learning.since_save {
+                    learning.inner.learn(latin, picked, over.as_ref());
+                }
+                text = learning.inner.export_memory();
+            }
+        }
+        let target = write_atomically(&memory.path, text.as_bytes(), sync)
+            .map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", memory.path.display())))?;
+        memory.saved = Some(text);
+        memory.seen = stamp(&target);
+        self.convert.changed = false;
+        self.convert.since_save.clear();
         Ok(true)
     }
 }
 
+/// Loads the lexicon, and says which file it was, how many words it holds and how long the
+/// load took.
 fn load_lexicon(
     named: Option<&Path>,
     data_home: Option<&Path>,
     env: &Env,
-) -> Result<Engine, String> {
+) -> Result<(Engine, String), String> {
     let path = find_lexicon(named, data_home, env)?;
+    let started = Instant::now();
     let bytes = fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-    Engine::new(&bytes).map_err(|e| format!("{}: {e}", path.display()))
+    let engine = Engine::new(&bytes).map_err(|e| format!("{}: {e}", path.display()))?;
+    let info = format!(
+        "{}: {} words, loaded in {} ms",
+        path.display(),
+        engine.lexicon().len(),
+        started.elapsed().as_millis()
+    );
+    Ok((engine, info))
 }
 
-/// Replaces `path` with `bytes` so a reader sees either the old file or the new one whole.
-fn write_atomically(path: &Path, bytes: &[u8]) -> io::Result<()> {
+/// Moves a memory file that cannot be used to `<name>.unreadable-<n>` beside it, with the
+/// first `n` not taken, and returns where it went. Never replaces a file.
+fn keep_aside(path: &Path) -> io::Result<PathBuf> {
+    let name = path
+        .file_name()
+        .ok_or_else(|| io::Error::other("the memory file has no name"))?;
+    for n in 1..=1000 {
+        let mut aside_name = name.to_os_string();
+        aside_name.push(format!(".unreadable-{n}"));
+        let aside = path.with_file_name(aside_name);
+        if fs::symlink_metadata(&aside).is_ok() {
+            continue;
+        }
+        // A hard link cannot replace a file; where links are refused, rename what is
+        // known not to exist.
+        match fs::hard_link(path, &aside) {
+            Ok(()) => fs::remove_file(path)?,
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(_) => fs::rename(path, &aside)?,
+        }
+        return Ok(aside);
+    }
+    Err(io::Error::other("too many files already moved aside"))
+}
+
+/// Replaces the file at `path` with `bytes` so a reader sees either the old file or the new
+/// one whole, and returns the path of the file written. A symlink is followed, so the file
+/// it points at is replaced and the link stays; where the target's directory cannot be
+/// written, the link itself is replaced. With `sync`, waits until the data is on disk.
+fn write_atomically(path: &Path, bytes: &[u8], sync: bool) -> io::Result<PathBuf> {
+    let is_link = fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink());
+    if is_link && let Ok(target) = fs::canonicalize(path) {
+        match replace_file(&target, bytes, sync) {
+            Ok(()) => return Ok(target),
+            Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {}
+            Err(e) => return Err(e),
+        }
+    }
+    replace_file(path, bytes, sync)?;
+    Ok(path.to_path_buf())
+}
+
+/// Writes `bytes` to a temporary file beside `path` and renames it over `path`. The new
+/// file gets the old one's permissions, or is readable by the user only when there was none.
+fn replace_file(path: &Path, bytes: &[u8], sync: bool) -> io::Result<()> {
+    use std::os::unix::fs::OpenOptionsExt;
     let dir = path
         .parent()
         .ok_or_else(|| io::Error::other("the memory file has no directory"))?;
@@ -268,10 +498,21 @@ fn write_atomically(path: &Path, bytes: &[u8]) -> io::Result<()> {
     temp_name.push(name);
     temp_name.push(format!(".{}.tmp", std::process::id()));
     let temp = dir.join(temp_name);
+    let _ = fs::remove_file(&temp);
+    let permissions = fs::metadata(path).ok().map(|meta| meta.permissions());
     let written = (|| {
-        let mut file = fs::File::create(&temp)?;
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&temp)?;
+        if let Some(permissions) = permissions {
+            file.set_permissions(permissions)?;
+        }
         file.write_all(bytes)?;
-        file.sync_all()?;
+        if sync {
+            file.sync_all()?;
+        }
         fs::rename(&temp, path)
     })();
     if written.is_err() {

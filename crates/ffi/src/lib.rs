@@ -21,7 +21,7 @@ use kunchai_core::session::{Key, Session, View};
 use host::{EngineKind, Env, Host, Options};
 
 /// Bumped whenever a signature or a constant of `include/kunchai.h` changes.
-pub const KUNCHAI_ABI_VERSION: u32 = 1;
+pub const KUNCHAI_ABI_VERSION: u32 = 2;
 
 /// The key codes of `kunchai_session_key`, as named in the header.
 pub const KEY_CODES: &[(&str, u32)] = &[
@@ -99,10 +99,24 @@ impl KunchaiStr {
     }
 }
 
-/// The engine object: a [`Host`] and the last memory-save error.
+/// The engine object: a [`Host`] and what to report of the last memory save.
 pub struct KunchaiEngine {
     host: Host,
+    /// Why the last save failed, when that has not been reported before; else empty.
     save_error: String,
+    /// The failure reported last, until a save succeeds. A failure that repeats it is not
+    /// reported again, so the log gets one line, not one per focus change.
+    reported: String,
+}
+
+impl KunchaiEngine {
+    fn boxed(host: Host) -> *mut KunchaiEngine {
+        Box::into_raw(Box::new(KunchaiEngine {
+            host,
+            save_error: String::new(),
+            reported: String::new(),
+        }))
+    }
 }
 
 /// The session object: a [`Session`] and the result of its last call, kept so the C side can
@@ -186,10 +200,7 @@ fn engine_new(
             data_home,
         };
         let host = Host::open(&options, &Env::from_process());
-        Box::into_raw(Box::new(KunchaiEngine {
-            host,
-            save_error: String::new(),
-        }))
+        KunchaiEngine::boxed(host)
     })
 }
 
@@ -237,7 +248,7 @@ pub unsafe extern "C" fn kunchai_engine_free(engine: *mut KunchaiEngine) {
     // pointer here, so this is the one owner.
     let mut engine = unsafe { Box::from_raw(engine) };
     guarded((), || {
-        let _ = engine.host.save_memory();
+        let _ = engine.host.save_memory_and_sync();
         drop(engine);
     });
 }
@@ -247,13 +258,43 @@ pub unsafe extern "C" fn kunchai_engine_free(engine: *mut KunchaiEngine) {
 /// # Safety
 /// `engine` is null or a live engine pointer.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn kunchai_engine_load_error(engine: *const KunchaiEngine) -> KunchaiStr {
+pub unsafe extern "C" fn kunchai_engine_lexicon_error(engine: *const KunchaiEngine) -> KunchaiStr {
     // SAFETY: null or live per the contract; only read.
     let Some(engine) = (unsafe { engine.as_ref() }) else {
         return KunchaiStr::EMPTY;
     };
     guarded(KunchaiStr::EMPTY, || {
-        KunchaiStr::of(engine.host.load_error())
+        KunchaiStr::of(engine.host.lexicon_error())
+    })
+}
+
+/// See `include/kunchai.h`.
+///
+/// # Safety
+/// `engine` is null or a live engine pointer.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kunchai_engine_lexicon_info(engine: *const KunchaiEngine) -> KunchaiStr {
+    // SAFETY: null or live per the contract; only read.
+    let Some(engine) = (unsafe { engine.as_ref() }) else {
+        return KunchaiStr::EMPTY;
+    };
+    guarded(KunchaiStr::EMPTY, || {
+        KunchaiStr::of(engine.host.lexicon_info())
+    })
+}
+
+/// See `include/kunchai.h`.
+///
+/// # Safety
+/// `engine` is null or a live engine pointer.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kunchai_engine_memory_error(engine: *const KunchaiEngine) -> KunchaiStr {
+    // SAFETY: null or live per the contract; only read.
+    let Some(engine) = (unsafe { engine.as_ref() }) else {
+        return KunchaiStr::EMPTY;
+    };
+    guarded(KunchaiStr::EMPTY, || {
+        KunchaiStr::of(engine.host.memory_error())
     })
 }
 
@@ -271,10 +312,17 @@ pub unsafe extern "C" fn kunchai_engine_save_memory(engine: *mut KunchaiEngine) 
     guarded(false, || match engine.host.save_memory() {
         Ok(_) => {
             engine.save_error.clear();
+            engine.reported.clear();
             true
         }
         Err(e) => {
-            engine.save_error = e.to_string();
+            let why = e.to_string();
+            if why == engine.reported {
+                engine.save_error.clear();
+            } else {
+                engine.save_error.clone_from(&why);
+                engine.reported = why;
+            }
             false
         }
     })
@@ -527,8 +575,5 @@ pub unsafe extern "C" fn kunchai_session_has_next_page(session: *const KunchaiSe
 /// Wraps an engine built in Rust as an engine object, for tests that need an engine with
 /// behaviour of their own (memory, panics). Free it with `kunchai_engine_free`.
 pub fn engine_from_host(host: Host) -> *mut KunchaiEngine {
-    Box::into_raw(Box::new(KunchaiEngine {
-        host,
-        save_error: String::new(),
-    }))
+    KunchaiEngine::boxed(host)
 }

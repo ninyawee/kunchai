@@ -35,6 +35,7 @@ namespace kunchai {
 
 FCITX_DEFINE_LOG_CATEGORY(kunchai_log, "kunchai");
 #define KUNCHAI_WARN() FCITX_LOGC(::kunchai::kunchai_log, Warn)
+#define KUNCHAI_INFO() FCITX_LOGC(::kunchai::kunchai_log, Info)
 
 namespace {
 
@@ -216,9 +217,18 @@ public:
         if (!core_) {
             throw std::runtime_error("kunchai: the engine could not be made");
         }
-        if (auto why = toString(kunchai_engine_load_error(core_.get()));
+        if (auto why = toString(kunchai_engine_lexicon_error(core_.get()));
             !why.empty()) {
-            KUNCHAI_WARN() << "offering only the typed Latin: " << why;
+            KUNCHAI_WARN() << "lexicon not loaded, offering only the typed "
+                              "Latin: "
+                           << why;
+        } else {
+            KUNCHAI_INFO() << "lexicon "
+                           << toString(kunchai_engine_lexicon_info(core_.get()));
+        }
+        if (auto why = toString(kunchai_engine_memory_error(core_.get()));
+            !why.empty()) {
+            KUNCHAI_WARN() << "memory: " << why;
         }
         instance_->inputContextManager().registerProperty("kunchaiState",
                                                           &factory_);
@@ -249,10 +259,14 @@ public:
     }
 
 private:
+    // Cheap when nothing was learned since the last save. A failure is logged
+    // the first time it happens, not at every focus change.
     void saveMemory() {
         if (!kunchai_engine_save_memory(core_.get())) {
-            KUNCHAI_WARN() << "could not save memory: "
-                           << toString(kunchai_engine_save_error(core_.get()));
+            if (auto why = toString(kunchai_engine_save_error(core_.get()));
+                !why.empty()) {
+                KUNCHAI_WARN() << "could not save memory: " << why;
+            }
         }
     }
 
