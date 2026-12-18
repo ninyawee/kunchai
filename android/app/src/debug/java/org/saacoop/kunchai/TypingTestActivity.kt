@@ -90,12 +90,19 @@ class TypingTestActivity : Activity() {
         f.imeOptions = imeOptions
         f.hint = name
         f.tag = name
+        // A fixed id, so the text survives the activity being made again (a rotation while it
+        // was in the background), as an app's fields do.
+        f.id = FIRST_ID + fields.size
         f.setOnEditorActionListener { _, _, _ ->
             actions[name] = (actions[name] ?: 0) + 1
             true
         }
         column.addView(f, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
         fields[name] = f
+    }
+
+    private companion object {
+        const val FIRST_ID = 0x7f0f0001
     }
 
     private fun describe(): String {

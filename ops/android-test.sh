@@ -172,12 +172,23 @@ check() {
     local why
     if why=$(wait_text "$2" "$3" "$4"); then pass "$1"; else flunk "$1" "wanted <$3> composing <$4>, got $why"; fi
 }
-# Waits until the keyboard answers and is on screen, in a field where it composes ($1 = 1) or not.
+# Waits until the keyboard answers and is on screen, in a field where it composes ($1 = 1) or not,
+# with its keys where they were a moment before. A keyboard that had to come up first is given
+# time for the animation that slides it in, during which a tap lands below the key.
 wait_keyboard() {
-    local d i
+    local d i before="" now waited=false
     for i in $(seq 1 40); do
         d=$(dump)
-        [ "$(kv "$d" keyboard attached)" = 1 ] && [ "$(kv "$d" ime composes)" = "${1:-1}" ] && return 0
+        if [ "$(kv "$d" keyboard attached)" = 1 ] && [ "$(kv "$d" ime composes)" = "${1:-1}" ]; then
+            now=$(printf '%s\n' "$d" | grep -E '^(keyboard|key.space)' | cut -f1-9)
+            if [ "$now" = "$before" ]; then
+                [ "$waited" = true ] && sleep 0.8
+                return 0
+            fi
+            before=$now
+        else
+            waited=true
+        fi
         sleep 0.25
     done
     return 1
@@ -232,7 +243,7 @@ begin plain; word kon; tap symbols; tap '!'; check "the symbols page: ! after a 
 tap more; tap '€'; tap letters; check "the second symbols page, and back to the letters" plain "คน!€" -1,-1
 d=$(dump); [ "$(kv "$d" keyboard page)" = LETTERS ] && pass "ABC goes back to the letters" || flunk "ABC goes back to the letters" "page $(kv "$d" keyboard page)"
 
-begin plain; tap mode; word kon; check "the mode key types plain Latin" plain kon -1,-1
+begin plain; word ko; tap mode; word n; check "the mode key leaves a buffer as typed and types plain Latin" plain kon -1,-1
 d=$(dump); if printf '%s\n' "$d" | grep -q '^row'; then flunk "plain Latin shows no candidates" "rows shown"; else pass "plain Latin shows no candidates"; fi
 tap shift k o n; check "Shift capitalizes one letter" plain konKon -1,-1
 xy=$(printf '%s\n' "$d" | awk -F'\t' '$1 == "key" && $2 == "shift" { print $3 " " $4; exit }')
@@ -302,15 +313,17 @@ fi
 # Landscape: the keyboard lays itself out again and reports the new rectangles.
 on settings put system user_rotation 1
 for _ in $(seq 1 20); do d=$(dump); [ "$(kv "$d" keyboard width)" -gt 2000 ] 2>/dev/null && break; sleep 0.5; done
+sleep 1
 begin plain; word kon; tap space; check "in landscape, kon then Space gives คน" plain "คน" -1,-1
 on settings put system user_rotation 0
 for _ in $(seq 1 20); do d=$(dump); [ "$(kv "$d" keyboard width)" -lt 2000 ] 2>/dev/null && break; sleep 0.5; done
 
-# Leaving the app with a buffer: nothing is committed, no composing text is left behind.
+# Leaving the app with a buffer: the Latin typed stays as plain text, nothing is converted, no
+# composing text is left behind, and nothing is committed twice afterwards.
 begin plain; word kon; on input keyevent KEYCODE_HOME; sleep 1.5; open_activity
 wait_keyboard 1 || true
-check "leaving the app drops the buffer, as on the desktop" plain "" -1,-1
-word kon; tap space; check "and typing after coming back commits once" plain "คน" -1,-1
+check "leaving the app leaves the buffer as the Latin typed, not composing" plain kon -1,-1
+word kon; tap space; check "and typing after coming back commits once" plain "konคน" -1,-1
 
 # Memory: a pick made twice leads after the process is killed and started again.
 begin plain; word kon; d=$(dump); picked=$(row_text "$d" 2)
