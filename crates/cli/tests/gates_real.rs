@@ -90,6 +90,43 @@ fn the_user_cases_not_first_are_exactly_the_listed_ones() {
     assert!(gates.met(), "{}", gates.causes.join("\n"));
 }
 
+/// The completion measure (docs/spec.md, "Evaluation"), as measured on 2026-12-18 with the
+/// default weights, for cases typed one and then two letters short: percent of cases whose
+/// text is the first row, in the first three rows, on the first page. Each ratchet is one
+/// point under.
+const COMPLETION_MEASURED: [[f64; 3]; 2] = [[9.7, 74.8, 80.1], [22.0, 60.8, 64.5]];
+
+#[test]
+fn completions_hold_their_measure_and_push_no_wanted_text_out_of_the_first_three_rows() {
+    let bytes = std::fs::read(lexicon_path()).expect("the lexicon is readable");
+    let engine = Engine::new(&bytes).expect("the lexicon loads");
+    let cases = eval::load(&repo("eval/gold.tsv")).unwrap_or_else(|why| panic!("CAUSE: {why}"));
+    let measure = eval::measure_completions(&engine, &cases);
+    for (cut, ((with, _), measured)) in measure.cut.iter().zip(COMPLETION_MEASURED).enumerate() {
+        let percent = |part: usize| part as f64 * 100.0 / with.cases as f64;
+        let got = [percent(with.first), percent(with.top3), percent(with.page)];
+        for (what, (got, measured)) in ["first row", "first 3 rows", "first page"]
+            .iter()
+            .zip(got.into_iter().zip(measured))
+        {
+            assert!(
+                got >= measured - 1.0,
+                "CAUSE: typed {} letter(s) short, the text is on the {what} {got:.1}% of the time, under the ratchet of {:.1}%",
+                cut + 1,
+                measured - 1.0
+            );
+        }
+    }
+    let lost: Vec<String> = (measure.lost.iter())
+        .map(|case| format!("{} {}", case.latin, case.thai))
+        .collect();
+    assert!(
+        lost.is_empty(),
+        "CAUSE: completions push these out of the first three rows: {}",
+        lost.join(", ")
+    );
+}
+
 /// Commits the row with this text as a session does: the first row teaches nothing, any
 /// other is learned over the first.
 fn pick(engine: &mut Engine, latin: &str, text: &str) {

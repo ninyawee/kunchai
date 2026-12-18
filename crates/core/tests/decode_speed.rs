@@ -50,6 +50,11 @@ struct Timing {
     covered: usize,
 }
 
+/// No word known before the buffer, as a session converts the first one.
+fn left_unknown() -> LeftContext {
+    LeftContext::default()
+}
+
 fn time_buffers(engine: &Engine, buffers: &[String]) -> Timing {
     let left = LeftContext {
         last_word: None,
@@ -141,6 +146,49 @@ fn the_lexicon_loads_and_buffers_convert_within_the_spec() {
         );
     }
 
+    // Buffers that end in the middle of a word, so that the last word is completed: whole
+    // words, then the first two to four letters of another.
+    for (letters, limit) in gates {
+        let mut random = Random(0x3c6e_f372 + letters as u64);
+        let begun: Vec<String> = buffers(&made, letters, 200, 0x510e_527f + letters as u64)
+            .into_iter()
+            .map(|mut buffer| {
+                let next = &made.spellings[random.skewed(8_000, 2.0)];
+                let cut = 2 + random.next() as usize % 3;
+                buffer.truncate(letters - cut.min(next.len()));
+                buffer.push_str(&next[..cut.min(next.len())]);
+                buffer
+            })
+            .collect();
+        let timing = time_buffers(&engine, &begun);
+        let completed = (begun.iter())
+            .filter(|buffer| {
+                !engine
+                    .convert(buffer, &left_unknown())
+                    .completions
+                    .is_empty()
+            })
+            .count();
+        println!(
+            "{letters} letters ending inside a word: median {:?}, worst {:?} ({}), {completed} of {} completed",
+            timing.median,
+            timing.worst,
+            timing.worst_buffer,
+            begun.len()
+        );
+        assert!(
+            completed > begun.len() / 2,
+            "only {completed} of {} buffers that end inside a word were completed",
+            begun.len()
+        );
+        assert!(
+            timing.worst < limit,
+            "{} took {:?}, over the {limit:?} allowed for {letters} letters",
+            timing.worst_buffer,
+            timing.worst
+        );
+    }
+
     // Buffers made to match as much as they can, at the longest a session builds: the
     // commonest syllables over and over, and the letters with the most readings.
     let mut commonest = String::new();
@@ -148,10 +196,18 @@ fn the_lexicon_loads_and_buffers_convert_within_the_spec() {
         commonest.push_str(&made.spellings[commonest.len() % 5]);
     }
     commonest.truncate(MAX_BUFFER);
+    // Some end in letters that begin many words, so that the last word is completed from
+    // as many places as can be.
+    let begun = ["kh", "kr", "s", "th", "pr", "ch"];
     let hard: Vec<String> = ["ka", "a", "kan", "pai", "kra", "o", "ua", "ng", "tang"]
         .iter()
         .map(|part| part.repeat(MAX_BUFFER / part.len()))
         .chain([commonest])
+        .chain(begun.iter().map(|end| {
+            let mut buffer = "kan".repeat(MAX_BUFFER / 3);
+            buffer.truncate(MAX_BUFFER - end.len());
+            buffer + end
+        }))
         .collect();
     let timing = time_buffers(&engine, &hard);
     println!(

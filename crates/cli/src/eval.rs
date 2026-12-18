@@ -529,6 +529,34 @@ mod tests {
     }
 
     #[test]
+    fn a_cut_takes_letters_off_the_end_and_keeps_at_least_three() {
+        assert_eq!(cut_short("sawasdee", 1).as_deref(), Some("sawasde"));
+        assert_eq!(cut_short("sawasdee", 2).as_deref(), Some("sawasd"));
+        assert_eq!(cut_short("man'gai", 3).as_deref(), Some("man"));
+        assert_eq!(cut_short("kon'", 1).as_deref(), None);
+        assert_eq!(cut_short("khon'", 1).as_deref(), Some("kho"));
+        assert_eq!(cut_short("kon", 1), None);
+    }
+
+    #[test]
+    fn an_engine_with_no_completions_loses_nothing_and_gains_nothing() {
+        let measure = measure_completions(
+            &ToyEngine::new(),
+            &cases(&[
+                ("kon", "คน", GateClass::User, Kind::Word),
+                ("narak", "น่ารัก", GateClass::Must, Kind::Word),
+                ("kon narak", "คน น่ารัก", GateClass::Must, Kind::Phrase),
+            ]),
+        );
+        assert_eq!(measure.lost, []);
+        // Only `narak` is one piece, first, and long enough to cut.
+        for (with, without) in measure.cut {
+            assert_eq!(with, without);
+            assert_eq!(with.cases, 1);
+        }
+    }
+
+    #[test]
     fn the_fewest_cases_that_reach_a_percentage() {
         assert_eq!(needed(20, 85), 17);
         assert_eq!(needed(21, 85), 18);
