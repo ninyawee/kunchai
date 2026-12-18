@@ -673,6 +673,23 @@ impl Lexicon {
         range.map(|reading| (self.reading_syls(reading), self.penalties[reading as usize]))
     }
 
+    /// The numbers of a word's readings, for `reading_syls`. Empty for an id this lexicon
+    /// does not have.
+    pub fn reading_numbers(&self, word: WordId) -> core::ops::Range<u32> {
+        let word = word.0 as usize;
+        if word < self.len() {
+            self.reading_start[word]..self.reading_start[word + 1]
+        } else {
+            0..0
+        }
+    }
+
+    /// The penalty of the reading with this number. 0 for a number this lexicon does not
+    /// have.
+    pub fn reading_penalty(&self, reading: u32) -> f32 {
+        self.penalties.get(reading as usize).copied().unwrap_or(0.0)
+    }
+
     /// The number of readings over all words.
     pub fn reading_count(&self) -> usize {
         self.penalties.len()

@@ -123,7 +123,11 @@ impl Convert for Fixed {
                 cost: 1.0,
             })
             .collect();
-        Conversion { full, prefix }
+        Conversion {
+            full,
+            prefix,
+            ..Conversion::default()
+        }
     }
 
     fn learn(
@@ -479,6 +483,7 @@ fn a_prefix_row_that_shares_a_consonant_is_taught_with_the_whole_buffer() {
                 full: vec![],
                 // วา uses "wa"; วัน also uses "wa" but reads "wan", sharing the n of "nee".
                 prefix: vec![row("วา", 2, 2), row("วัน", 2, 3)],
+                ..Conversion::default()
             }
         }
         fn learn(
@@ -873,6 +878,7 @@ fn a_reading_that_claims_no_or_too_many_bytes_uses_the_whole_buffer() {
                         cost: 0.0,
                     }],
                     prefix: vec![],
+                    ..Conversion::default()
                 }
             }
             fn learn(

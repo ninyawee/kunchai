@@ -107,6 +107,18 @@ impl Engine {
         picked: &Candidate,
     ) -> (Standing, Option<Candidate>) {
         let conversion = self.convert(latin, left);
+        if let Some(completion) = completion_in(&conversion, picked) {
+            // A completion is compared with the other completions: it cannot lead the
+            // readings of the whole buffer by its cost, only by being picked twice.
+            let rival = (conversion.completions.iter()).find(|row| row.text != picked.text);
+            let standing = match rival {
+                Some(rival) if completion.cost >= rival.cost => {
+                    Standing::Behind(completion.cost - rival.cost)
+                }
+                _ => Standing::Leads,
+            };
+            return (standing, rival.cloned());
+        }
         let whole =
             picked.words.len() > 1 || picked.latin_len >= latin.trim_end_matches('\'').len();
         let first_word = picked.words.first();
@@ -177,7 +189,7 @@ impl Engine {
     ) {
         let fine = |engine: &Engine| {
             let conversion = engine.convert(latin, left);
-            (conversion.full.first())
+            (conversion.first())
                 .is_none_or(|first| first.text == over.text || first.text == picked.text)
         };
         if fine(self) {
@@ -214,6 +226,15 @@ impl Engine {
             memory: &self.memory,
         }
     }
+}
+
+/// The completion of `conversion` that `picked` is, if it is one: a row with its text among
+/// the completions and not among the readings that spell every letter.
+fn completion_in<'c>(conversion: &'c Conversion, picked: &Candidate) -> Option<&'c Candidate> {
+    if conversion.full.iter().any(|row| row.text == picked.text) {
+        return None;
+    }
+    (conversion.completions.iter()).find(|row| row.text == picked.text)
 }
 
 impl Convert for Engine {
@@ -263,14 +284,17 @@ impl Convert for Engine {
         let readable = whole
             || (picked.words.first())
                 .is_some_and(|word| self.decoder().begins_a_reading(latin, word));
-        if readable && self.behind(latin, left, picked) == Standing::Leads {
+        // A completion that leads the other completions is still counted: picked twice, it
+        // goes before the readings that spell every letter.
+        let completion = completion_in(&self.convert(latin, left), picked).is_some();
+        if readable && !completion && self.behind(latin, left, picked) == Standing::Leads {
             return;
         }
         let own;
         let over = match over {
             Some(over) => Some(over),
             None => {
-                own = self.convert(latin, left).full.into_iter().next();
+                own = self.convert(latin, left).first().cloned();
                 own.as_ref()
             }
         };
