@@ -21,6 +21,11 @@ pub const NO: f32 = f32::INFINITY;
 /// for ยังไง, `sawadee` for สวัสดี. Added to the first of the two syllables.
 pub const SHARED_CONSONANT: f32 = 0.7;
 
+/// Added besides `SHARED_CONSONANT` when a tone digit is typed before the shared consonant
+/// (`wa0nee3` for วันนี้): the digit ends the first syllable's vowel, and the consonant after
+/// it both closes that syllable and starts the next, as it would with no digit there.
+pub const SHARED_ACROSS_A_DIGIT: f32 = 3.0;
+
 /// First consonants: letters, sound, cost.
 ///
 /// Bare `k p t` are either the aspirated or the unaspirated sound at the same cost: nothing

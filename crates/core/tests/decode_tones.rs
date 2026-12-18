@@ -8,7 +8,9 @@ use kit::{Lex, after, convert, first, full, texts};
 use kunchai_core::convert::{Candidate, Convert, LeftContext};
 use kunchai_core::decode::Weights;
 use kunchai_core::engine::Engine;
+use kunchai_core::latin::table::SHARED_ACROSS_A_DIGIT;
 use kunchai_core::phon::Tone;
+use kunchai_core::session::{Key, Session};
 
 fn come_dog_horse() -> Lex {
     Lex::new()
@@ -216,19 +218,105 @@ fn today() -> Lex {
         .word("อี", "i:0", 50)
 }
 
+/// What the cheapest reading of the shared final costs more after a digit than without.
+fn across_a_digit() -> f32 {
+    Weights::default().spelling_weight * SHARED_ACROSS_A_DIGIT
+}
+
 #[test]
-fn a_digit_ends_a_syllable_and_no_final_consonant_is_shared_across_it() {
+fn the_consonant_after_a_digit_can_also_close_the_syllable_the_digit_ends() {
     let engine = today().engine();
     // Without digits, the `n` is the end of one syllable and the start of the next.
     assert_eq!(first(&engine, "wanee"), "วันนี้");
+    // With a digit before it, it is still: the digit is the tone of วัน, the last of นี้.
+    for typed in ["wa0nee3", "wa0nee", "wanee3"] {
+        assert_eq!(first(&engine, typed), "วันนี้", "{typed}");
+    }
+    let plain = cost(&engine, "wanee", "วันนี้");
+    assert!(close(
+        cost(&engine, "wa0nee3", "วันนี้"),
+        plain + across_a_digit()
+    ));
+    assert!(close(
+        cost(&engine, "wa0nee", "วันนี้"),
+        plain + across_a_digit()
+    ));
+    // The digit before the shared final is the first syllable's, the last the second's.
+    let tone_cost = Weights::default().tone_cost;
+    let shared = plain + across_a_digit();
+    assert!(close(cost(&engine, "wa4nee3", "วันนี้"), shared + tone_cost));
+    assert!(close(cost(&engine, "wa0nee4", "วันนี้"), shared + tone_cost));
+    assert!(close(
+        cost(&engine, "wa1nee1", "วันนี้"),
+        shared + 2.0 * tone_cost
+    ));
+    // Written out, the final works as before and costs no sharing.
     assert_eq!(first(&engine, "wan0nee3"), "วันนี้");
+    assert!(cost(&engine, "wan0nee3", "วันนี้") < plain);
     // With a digit after it, the `n` belongs to the first syllable only.
     let split = full(&engine, "wan0ee");
     assert_eq!(split[0], "วันอี");
     assert!(split.iter().all(|text| !text.contains("นี้")), "{split:?}");
-    // No syllable spans a digit: `wa` is no word here, so nothing reads the buffer.
-    assert!(full(&engine, "wa0nee").is_empty());
+    // No vowel or first consonant spans a digit.
     assert!(full(&engine, "w0anee").is_empty());
+    // An apostrophe after the digit says the syllable ends there: `wa` is no word here.
+    assert!(full(&engine, "wa0'nee").is_empty());
+    assert!(full(&engine, "wa'nee").is_empty());
+    // A digit last: the syllable before it ends there, nothing after it to share.
+    assert!(full(&engine, "wa0").is_empty());
+    assert_eq!(first(&engine, "wan0"), "วัน");
+    // The final with nothing after it is not shared yet, as without the digit (`wan`).
+    assert!(full(&engine, "wa0n").is_empty());
+}
+
+#[test]
+fn a_consonant_that_cannot_end_a_syllable_is_not_shared_across_a_digit() {
+    let engine = Lex::new()
+        .word("หมา", "ma:4", 200)
+        .word("ไห", "hay4", 50)
+        .word("ยาย", "ya:y0", 300)
+        .word("หมาย", "ma:y4", 900)
+        .word("ไหม", "may4", 900)
+        .engine();
+    // `h` and `y` spell no final consonant to share: the letters after the digit are the
+    // next syllable alone.
+    assert_eq!(full(&engine, "ma4hai4"), ["หมาไห"]);
+    assert_eq!(full(&engine, "ma4yai0"), ["หมายาย"]);
+    // The glide `y` ends หมาย without a digit, and with one after it.
+    assert_eq!(first(&engine, "mai4"), "ไหม");
+    assert_eq!(first(&engine, "maay4"), "หมาย");
+}
+
+#[test]
+fn two_syllables_in_a_row_may_each_share_the_consonant_after_their_digit() {
+    let engine = Lex::new()
+        .word("สวัสดี", "sa1.wat1.di:0", 400)
+        .word("สับปะรด", "sap1.pa1.rot3", 200)
+        .word("สวะ", "sa1.wa1", 30)
+        .word("ดี", "di:0", 900)
+        .word("ปะ", "pa1", 40)
+        .word("รถ", "rot3", 600)
+        .engine();
+    for (plain, toned) in [("sawadee", "sa1wa1dee0"), ("saparot", "sa1pa1rot3")] {
+        let want = first(&engine, plain);
+        assert_eq!(first(&engine, toned), want, "{toned}");
+        assert!(close(
+            cost(&engine, toned, &want),
+            cost(&engine, plain, &want) + across_a_digit()
+        ));
+    }
+    // สับ shares its `p` after the digit and ปะ nothing: one sharing is paid.
+    assert_eq!(first(&engine, "sa1pa1rot3"), "สับปะรด");
+    // Two in a row in one buffer: วัน and นัก each close with the letter after their digit.
+    let engine = Lex::new()
+        .word("วัน", "wan0", 800)
+        .word("นักกีฬา", "nak3.ki:0.la:0", 300)
+        .engine();
+    let taken_apart = engine
+        .explain("wa0na3kee0la0", &LeftContext::default())
+        .expect("a reading");
+    assert_eq!(taken_apart.text, "วันนักกีฬา");
+    assert!(taken_apart.words.iter().all(|word| word.tone == 0.0));
 }
 
 #[test]
@@ -249,8 +337,13 @@ fn an_explanation_says_where_each_syllable_ends_and_its_tone() {
     let today = engine.explain("wanee", &left).expect("a reading");
     assert!(today.words[0].shares_consonant);
     // The digit of a syllable that shares its final goes before that consonant, where it is
-    // typed (`wa0nee3`), though it then ends the syllable there.
+    // typed (`wa0nee3`).
     assert_eq!(today.words[0].syllable_ends, [2, 5]);
+    let toned = engine.explain("wa0nee3", &left).expect("a reading");
+    assert_eq!(toned.text, "วันนี้");
+    assert!(toned.words[0].shares_consonant);
+    assert_eq!(toned.words[0].syllable_ends, [2, 6]);
+    assert_eq!(toned.words[0].latin, 0..7);
     let today = engine.explain("wannee", &left).expect("a reading");
     assert!(!today.words[0].shares_consonant);
     assert_eq!(today.words[0].syllable_ends, [3, 6]);
@@ -413,4 +506,153 @@ fn a_buffer_of_the_longest_length_may_hold_digits() {
     assert_eq!(convert(&engine, &full_length), Default::default());
     let too_long = "ma4".repeat(22);
     assert_eq!(convert(&engine, &too_long), Default::default());
+}
+
+fn yesterday_today() -> Lex {
+    today()
+        .word("วา", "wa:0", 300)
+        .word("วาน", "wa:n0", 200)
+        .word("หนี", "ni:4", 100)
+}
+
+#[test]
+fn a_word_that_shares_its_final_across_a_digit_is_no_row_of_the_start() {
+    let engine = yesterday_today().engine();
+    let conversion = convert(&engine, "wa0nee3");
+    // In a reading of the whole buffer the words' ranges overlap on the shared letter, as
+    // without the digit; the first takes the digit before it.
+    let words: Vec<_> = (conversion.full.iter())
+        .find(|row| row.words.len() == 2 && row.words[0].text == "วาน")
+        .expect("วานนี้ in two words")
+        .words
+        .iter()
+        .map(|word| word.latin.clone())
+        .collect();
+    assert_eq!(words, [0..4, 3..7]);
+    // Alone, a word that ends in the shared final is not offered: the digit ends its
+    // syllable before the `n`. The rows of the start end at the digit, as before finals were
+    // shared across one, and leave the rest from the letter after it.
+    let starts = texts(&conversion.prefix);
+    for text in ["วัน", "วาน"] {
+        assert!(
+            starts.iter().all(|start| start != text),
+            "{text} in {starts:?}"
+        );
+    }
+    let row = (conversion.prefix.iter())
+        .find(|row| row.text == "วา")
+        .expect("วา is a row of the start");
+    assert_eq!((row.latin_len, row.words[0].latin.clone()), (3, 0..3));
+    assert!(conversion.prefix.iter().all(|row| row.latin_len == 3));
+    // Without the digit the shared final may end a row of the start, as before.
+    let plain = convert(&engine, "wanee");
+    let row = (plain.prefix.iter()).find(|row| row.text == "วาน");
+    assert_eq!(row.map(|row| row.latin_len), Some(2));
+    // With no reading of the whole buffer, neither: `wa0npai` leaves `npai`, which reads
+    // nothing, and วาน would leave the `n` it uses.
+    let stuck = convert(&engine, "wa0npai");
+    assert!(stuck.full.is_empty());
+    assert!(
+        texts(&stuck.prefix).iter().all(|start| start != "วาน"),
+        "{:?}",
+        stuck.prefix
+    );
+
+    // In a session: committing วา leaves `nee3`, read with วา before it.
+    let mut engine = yesterday_today().engine();
+    let mut session = Session::new();
+    for c in "wa0nee3".chars() {
+        session.handle_key(Key::Char(c), &mut engine);
+    }
+    let rows = &session.view().rows;
+    assert!(
+        rows.iter().all(|row| row.text != "วัน" && row.text != "วาน"),
+        "{rows:?}"
+    );
+    let at = (rows.iter())
+        .position(|row| row.text == "วา")
+        .unwrap_or_else(|| panic!("วา is not on the first page: {rows:?}"));
+    session.handle_key(Key::Down, &mut engine);
+    let committed = session.handle_key(Key::Char(char::from(b'1' + at as u8)), &mut engine);
+    assert_eq!(committed.commit.as_deref(), Some("วา"));
+    assert_eq!(session.view().preedit, "nee3");
+    assert_eq!(session.view().rows[0].text, "นี้");
+}
+
+#[test]
+fn a_pick_across_a_digit_is_remembered_as_the_same_pick_without_it() {
+    let picked = |latin: &str| {
+        let mut engine = yesterday_today().engine();
+        pick(&mut engine, latin, "วานนี้");
+        pick(&mut engine, latin, "วานนี้");
+        engine
+    };
+    let toned = picked("wa0nee3");
+    let plain = picked("wanee");
+    // The same entries: the letters, the word before and the word. How much each lifts
+    // depends on how far behind the pick was, which the digits change.
+    let entries = |engine: &Engine| -> Vec<String> {
+        (engine.export_memory().lines())
+            .map(|line| line.split('\t').take(3).collect::<Vec<_>>().join(" "))
+            .collect()
+    };
+    assert_eq!(entries(&toned), ["nee วาน นี้", "wan  วาน"]);
+    assert_eq!(entries(&toned), entries(&plain));
+    // The first word is lifted at most until it leads the one-word readings of its own
+    // letters, which across the digit are the same letters typed alone (`wan0`): it is
+    // lifted as far as without the digit, not left at nothing.
+    let lift = |engine: &Engine| -> u32 {
+        (engine.export_memory().lines())
+            .find(|line| line.starts_with("wan\t"))
+            .and_then(|line| line.split('\t').nth(4))
+            .and_then(|lift| lift.parse().ok())
+            .expect("an entry for wan")
+    };
+    assert!(lift(&plain) > 0);
+    assert_eq!(lift(&toned), lift(&plain));
+    // Both now lead with it, with the digits and without.
+    for engine in [&toned, &plain] {
+        assert_eq!(first(engine, "wanee"), "วานนี้");
+        assert_eq!(first(engine, "wa0nee3"), "วานนี้");
+    }
+}
+
+#[test]
+fn a_buffer_of_the_longest_length_may_share_finals_across_its_digits() {
+    let engine = today().engine();
+    let long = "wa0nee3".repeat(9);
+    assert_eq!(long.len(), 63);
+    assert_eq!(first(&engine, &long), "วันนี้".repeat(9));
+    let full_length = format!("{long}w");
+    assert_eq!(full_length.len(), 64);
+    assert!(kunchai_core::latin::Buffer::parse(&full_length).is_some());
+    assert_eq!(
+        convert(&engine, &format!("{full_length}a")),
+        Default::default()
+    );
+}
+
+#[test]
+fn a_completion_reads_a_final_shared_across_a_digit() {
+    let engine = Lex::new()
+        .word("วันนี้", "wan0.ni:3", 500)
+        .word("วันเกิด", "wan0.koet1", 300)
+        .word("วา", "wa:0", 300)
+        .engine();
+    // `wa0ne`: วัน closes with the `n` after the digit, and `ne` begins นี้.
+    let conversion = convert(&engine, "wa0ne");
+    let rows: Vec<&str> = (conversion.full.iter())
+        .chain(&conversion.completions)
+        .map(|row| row.text.as_str())
+        .collect();
+    assert!(rows.contains(&"วันนี้"), "{rows:?}");
+    // `wa0n`: nothing after the `n` yet to share it with, as `wan` alone shares nothing.
+    let conversion = convert(&engine, "wa0n");
+    assert!(
+        texts(&conversion.completions)
+            .iter()
+            .all(|text| !text.starts_with("วัน"))
+    );
+    // The begun part after the shared final holds no digit.
+    assert!(texts(&convert(&engine, "wa0nee3k").completions).is_empty());
 }

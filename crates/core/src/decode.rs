@@ -366,8 +366,8 @@ pub struct WordCost {
     /// again into the reading's syllables.
     pub syllable_ends: Vec<usize>,
     /// True when a syllable of the word shares its final consonant with what follows it
-    /// (`wanee`). A digit typed after such a syllable ends it before the consonant, so the
-    /// same letters with that digit no longer spell this reading.
+    /// (`wanee`). Its digit is typed before that consonant (`wa0nee3`), which then closes
+    /// the syllable across the digit.
     pub shares_consonant: bool,
     /// The cost of the word given the word before it, from the blended counts.
     pub count: f32,
@@ -444,10 +444,14 @@ impl Decoder<'_> {
         // the whole buffer begins with come after, by their own cost. A word offered at two
         // lengths is offered once, at its better place, except that `STARTS_THE_NEXT_WORD`
         // may move it to the shorter.
+        // A word whose last consonant is typed after a tone digit and shared with the rest
+        // (`wa0nee`, วัน) is no row of the start: the digit ends its syllable before that
+        // consonant, which closes it only inside a reading of what follows.
         let rests = self.rest_costs(&lattice, buffer.len());
         let mut firsts: Vec<(bool, f32, usize, &Edge)> = lattice
             .starting_at(0)
             .iter()
+            .filter(|edge| edge.next == edge.stop || buffer.tone(usize::from(edge.next)).is_none())
             .map(|edge| {
                 let alone = self.added(&lattice, prev, edge);
                 let rest = self.rest_after(&lattice, &rests, buffer.len(), edge);

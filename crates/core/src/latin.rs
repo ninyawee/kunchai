@@ -28,6 +28,8 @@ pub struct Buffer {
     tones: Vec<u8>,
     /// Whether any tone digit was typed.
     toned: bool,
+    /// For each letter: whether an apostrophe was typed between it and the letter before.
+    apostrophes: Vec<bool>,
 }
 
 impl Buffer {
@@ -42,16 +44,19 @@ impl Buffer {
         let mut letters = String::with_capacity(latin.len());
         let mut offsets = Vec::with_capacity(latin.len() + 1);
         let mut forced = Vec::with_capacity(latin.len() + 1);
+        let mut apostrophes = Vec::with_capacity(latin.len());
         let mut tones = Vec::with_capacity(latin.len() + 1);
         tones.push(0u8);
         let mut toned = false;
         // An apostrophe or a tone digit came since the last letter.
         let mut boundary = false;
+        let mut apostrophe = false;
         let mut after_letter = false;
         for (at, byte) in latin.bytes().enumerate() {
             match byte {
                 b'\'' => {
                     boundary = true;
+                    apostrophe = true;
                     after_letter = false;
                 }
                 b'0'..=b'4' if after_letter => {
@@ -66,8 +71,10 @@ impl Buffer {
                     letters.push(byte.to_ascii_lowercase() as char);
                     offsets.push(at);
                     forced.push(boundary);
+                    apostrophes.push(apostrophe);
                     tones.push(0);
                     boundary = false;
+                    apostrophe = false;
                     after_letter = true;
                 }
                 _ => return None,
@@ -88,6 +95,7 @@ impl Buffer {
             limits,
             tones,
             toned,
+            apostrophes,
         })
     }
 
@@ -145,6 +153,17 @@ impl Buffer {
     fn limit(&self, start: usize) -> usize {
         self.limits[start] as usize
     }
+
+    /// When a tone digit ends the syllables that start at `start`, and the next letter
+    /// follows that digit with no apostrophe between: the furthest the final consonant
+    /// typed right after the digit may reach, if it also closes the syllable (`wa0nee`,
+    /// วัน-นี้). `None` when a syllable from `start` ends at an apostrophe or at the end of
+    /// the buffer.
+    fn across(&self, start: usize) -> Option<usize> {
+        let limit = self.limit(start);
+        (limit < self.len() && self.tones[limit] > 0 && !self.apostrophes[limit])
+            .then(|| self.limit(limit))
+    }
 }
 
 /// One syllable the letters from some position could spell.
@@ -154,7 +173,8 @@ pub struct Spelling {
     /// One past the last letter the syllable uses.
     pub stop: u8,
     /// Where the next syllable starts. This is `stop`, unless the final consonant is shared
-    /// with the next syllable (`wanee`): then it is where that consonant starts.
+    /// with the next syllable (`wanee`): then it is where that consonant starts. A tone digit
+    /// typed before a shared consonant (`wa0nee`) is at `next`, and is this syllable's.
     pub next: u8,
     /// From `table`, summed over the syllable's parts.
     pub cost: f32,
@@ -503,6 +523,7 @@ impl SpellingTable {
         }
         let letters = buffer.letters.as_bytes();
         let limit = buffer.limit(start);
+        let across = buffer.across(start);
 
         let mut node = 0;
         let mut at = start;
@@ -520,7 +541,7 @@ impl SpellingTable {
                     self.rimes_from(
                         letters,
                         rime_start,
-                        limit,
+                        (limit, across),
                         onset,
                         glide,
                         cost + glide_cost,
@@ -547,20 +568,23 @@ impl SpellingTable {
     }
 
     /// Adds a syllable for every ending the letters from `start` spell, after the given first
-    /// consonants.
+    /// consonants. The ending stops at `limit`; with `across` (`Buffer::across`), a final
+    /// consonant typed right after the tone digit at `limit` may also close it, where it
+    /// could close it with no digit there, and starts the next syllable too.
     #[allow(clippy::too_many_arguments)]
     fn rimes_from(
         &self,
         letters: &[u8],
         start: usize,
-        limit: usize,
+        (limit, across): (usize, Option<usize>),
         onset: Onset,
         glide: Glide,
         cost: f32,
         out: &mut Vec<Spelling>,
     ) {
+        let end = across.unwrap_or(limit);
         let mut node = 0;
-        for stop in start + 1..=limit {
+        for stop in start + 1..=end {
             match self.rimes.step(node, letters[stop - 1]) {
                 Some(next) => node = next,
                 None => return,
@@ -572,6 +596,21 @@ impl SpellingTable {
                     next: stop as u8,
                     cost: cost + rime.cost,
                 };
+                if stop > limit {
+                    // Past the digit only the final may be, all of it, with the vowel before
+                    // the digit and a letter after the final to share it with.
+                    let shared = usize::from(rime.shared);
+                    if shared > 0 && stop - shared == limit && start < limit && stop < end {
+                        out.push(Spelling {
+                            next: limit as u8,
+                            cost: spelling.cost
+                                + table::SHARED_CONSONANT
+                                + table::SHARED_ACROSS_A_DIGIT,
+                            ..spelling
+                        });
+                    }
+                    continue;
+                }
                 out.push(spelling);
                 if rime.shared > 0 && stop < limit {
                     out.push(Spelling {
@@ -1014,11 +1053,55 @@ mod tests {
                 .map(|s| (s.stop, s.next))
                 .collect()
         };
-        // The final consonant is not shared across a digit, and no syllable spans one.
+        // Typed after the final, the digit leaves it to the first syllable alone.
         assert_eq!(stops("wan0ee", wan), [(3, 3)]);
-        assert_eq!(stops("wa0nee", wan), []);
+        // Typed before it, the final may close the syllable the digit ends and start the
+        // next, as with no digit there, at the cost of sharing it and a little more.
+        assert_eq!(stops("wa0nee", wan), [(3, 2)]);
         assert_eq!(stops("wa0nee", wa), [(2, 2)]);
-        assert!(spell("wa0nee", 0).iter().all(|s| s.stop <= 2));
+        let across = spell("wa0nee", 0);
+        let across = across.iter().find(|s| s.syl == wan).expect("wan");
+        let without = spell("wanee", 0);
+        let without = (without.iter())
+            .find(|s| s.syl == wan && s.next == 2)
+            .expect("wan sharing its n");
+        assert_eq!(across.cost, without.cost + table::SHARED_ACROSS_A_DIGIT);
+        // Nothing but the final goes past the digit: no vowel, no first consonant, and no
+        // syllable whose letters all come after it.
+        assert!(
+            spell("wa0nee", 0)
+                .iter()
+                .all(|s| s.stop <= 2 || s.next == 2)
+        );
+        assert_eq!(stops("w0anee", wan), []);
+        assert_eq!(stops("w0anee", wa), []);
+        // Two letters of a final go past it together (`ya0ngai`, ยัง-ไง).
+        let yang = plain(Onset::Y, Vowel::A, false, Coda::Ng);
+        assert!(
+            spell("ya0ngai", 0)
+                .iter()
+                .any(|s| s.syl == yang && s.stop == 4 && s.next == 2)
+        );
+        // But not one letter of it on each side of the digit (`yan0gai`).
+        assert_eq!(stops("yan0gai", yang), []);
+        assert!(spell("yan0gai", 0).iter().all(|s| s.stop <= 3));
+        // An apostrophe after the digit keeps the final to the next syllable, as one alone.
+        assert_eq!(stops("wa0'nee", wan), []);
+        // A final with nothing after it to share it with, or after it another digit.
+        assert_eq!(stops("wa0n", wan), []);
+        assert_eq!(stops("wa0n3ee", wan), []);
+        assert_eq!(stops("wa0n'ee", wan), []);
+        // A letter that is no final consonant is not shared: `h`, and the glide `y`.
+        assert!(spell("ma4hai", 0).iter().all(|s| s.stop <= 2));
+        assert!(spell("ma4yai", 0).iter().all(|s| s.stop <= 2));
+        // Two in a row: each syllable shares the consonant after its own digit.
+        let nak = plain(Onset::N, Vowel::A, false, Coda::K);
+        assert_eq!(stops("wa0na0kee", wan), [(3, 2)]);
+        assert!(
+            spell("wa0na0kee", 2)
+                .iter()
+                .any(|s| s.syl == nak && (s.stop, s.next) == (5, 4))
+        );
         // Letters with a digit after them are typed in full: they begin nothing.
         let table = SpellingTable::new();
         let toned = Buffer::parse("sawat1d").expect("a tone");
@@ -1028,6 +1111,79 @@ mod tests {
         assert!(table.begun(&ended, 5).is_some());
         assert!(table.begun(&ended, 2).is_none());
         assert!(table.begun(&ended, 4).is_none());
+    }
+
+    /// The syllables of a buffer with digits are those of the same letters with no digit
+    /// (apostrophes kept) that end before the first digit and, where one does, share no
+    /// final across it; and besides, those that share the final typed right after the digit
+    /// with nothing else past it, at `SHARED_ACROSS_A_DIGIT` more. With no digit typed, the
+    /// two lists are one: the digits change nothing else.
+    #[test]
+    fn a_digit_keeps_the_syllables_of_the_same_letters_that_fit_around_it() {
+        const PIECES: &[&str] = &[
+            "wa", "nee", "sa", "pa", "ta", "ya", "kon", "mai", "ng", "ai", "d", "t", "n", "k",
+            "ee", "o", "rot", "dee", "ka", "ra", "kom", "yu", "pe", "m", "s", "lai", "gai", "gan",
+            "tan",
+        ];
+        let table = SpellingTable::new();
+        let (mut toned, mut plain) = (Vec::new(), Vec::new());
+        let mut state = 0x9e37_79b9_7f4a_7c15u64;
+        let mut next = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        let mut crossed = 0;
+        for _ in 0..3_000 {
+            let mut latin = String::new();
+            for _ in 0..1 + next() % 8 {
+                latin.push_str(PIECES[next() as usize % PIECES.len()]);
+                match next() % 6 {
+                    0 | 1 => latin.push(char::from(b'0' + (next() % 5) as u8)),
+                    2 => latin.push('\''),
+                    3 => {
+                        latin.push(char::from(b'0' + (next() % 5) as u8));
+                        latin.push('\'');
+                    }
+                    _ => {}
+                }
+            }
+            let Some(buffer) = Buffer::parse(&latin) else {
+                continue;
+            };
+            let bare: String = latin.chars().filter(|c| !c.is_ascii_digit()).collect();
+            let without = Buffer::parse(&bare).expect("letters and apostrophes");
+            assert_eq!(buffer.letters(), without.letters());
+            for start in 0..buffer.len() {
+                table.syllables(&buffer, start, &mut toned);
+                table.syllables(&without, start, &mut plain);
+                let limit = buffer.limit(start);
+                let across = buffer.across(start);
+                let mut wanted: Vec<Spelling> = Vec::new();
+                for &s in &plain {
+                    let (stop, next) = (usize::from(s.stop), usize::from(s.next));
+                    if stop <= limit && (next == stop || stop < limit) {
+                        wanted.push(s);
+                    } else if across.is_some_and(|end| next == limit && limit < stop && stop < end)
+                    {
+                        wanted.push(Spelling {
+                            cost: s.cost + table::SHARED_ACROSS_A_DIGIT,
+                            ..s
+                        });
+                    }
+                }
+                crossed += toned.iter().filter(|s| usize::from(s.stop) > limit).count();
+                assert_eq!(toned, wanted, "{latin} from {start}");
+                if !buffer.has_tones() {
+                    assert_eq!(toned, plain, "{latin} from {start}");
+                }
+            }
+        }
+        assert!(
+            crossed > 500,
+            "only {crossed} syllables shared a final across a digit"
+        );
     }
 
     #[test]

@@ -228,6 +228,33 @@ impl Engine {
     }
 }
 
+/// The letters the first word of `picked` is typed with alone: its letters in `latin`, except
+/// that a final it shares across a tone digit with what follows (`wa0n` in `wa0nee3`) goes
+/// before that digit (`wan0`), where the digit ends the word when it is typed alone.
+fn typed_alone(latin: &str, picked: &Candidate) -> String {
+    let Some(word) = picked.words.first() else {
+        return String::new();
+    };
+    let typed = latin.get(word.latin.clone()).unwrap_or_default();
+    let shared_from = (picked.words.get(1)).map_or(picked.latin_len, |next| next.latin.start);
+    let digit = shared_from.checked_sub(1).filter(|&digit| {
+        word.latin.start < digit
+            && shared_from < word.latin.end
+            && latin.as_bytes().get(digit).is_some_and(u8::is_ascii_digit)
+    });
+    let moved = digit.and_then(|digit| {
+        Some(
+            [
+                latin.get(word.latin.start..digit)?,
+                latin.get(shared_from..word.latin.end)?,
+                latin.get(digit..shared_from)?,
+            ]
+            .concat(),
+        )
+    });
+    moved.unwrap_or_else(|| typed.to_string())
+}
+
 /// The completion of `conversion` that `picked` is, if it is one: a row with its text among
 /// the completions and not among the readings that spell every letter.
 fn completion_in<'c>(conversion: &'c Conversion, picked: &Candidate) -> Option<&'c Candidate> {
@@ -391,7 +418,8 @@ impl Convert for Engine {
         for key in &new {
             let limit = (limited && Some(key) == first_key.as_ref()).then(|| {
                 let (letters, before, text) = key;
-                self.memory.lift(letters, before, text) + self.own_need(letters, left, text, margin)
+                let alone = typed_alone(latin, picked);
+                self.memory.lift(letters, before, text) + self.own_need(&alone, left, text, margin)
             });
             limits.push(limit);
         }

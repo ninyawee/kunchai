@@ -284,7 +284,7 @@ pub fn tones(measure: &ToneMeasure, out: &mut dyn Write) -> io::Result<()> {
     )?;
     writeln!(
         out,
-        "shared final: the cases whose letters share a final consonant between two syllables, kept apart; a digit after the first syllable's own letters ends it before the consonant"
+        "shared final: the cases whose letters share a final consonant between two syllables, kept apart; the digit goes after the first syllable's own letters, and the consonant after it closes that syllable too"
     )?;
     writeln!(
         out,
