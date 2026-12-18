@@ -35,6 +35,8 @@ data class KeyboardDimens(
     val pageButtonWidth: Float,
     /** The fade at an edge of the strip where a row is cut while it scrolls. */
     val stripFade: Float,
+    /** The mode key in the bar, the strip alone that a hardware keyboard gets. */
+    val barModeWidth: Float,
     /** Icons (Shift, Backspace, Enter, globe), as a square side. */
     val iconSize: Float,
 ) {
@@ -50,6 +52,7 @@ data class KeyboardDimens(
             keyRadius = 7f, letterText = 23f, digitText = 20f, labelText = 15f, hintText = 11f,
             candidateText = 21f, candidateMinText = 15f, candidatePadding = 14f,
             candidateMinWidth = 52f, candidateNumberText = 11f, pageButtonWidth = 40f, stripFade = 28f,
+            barModeWidth = 88f,
             iconSize = 22f,
         )
 
@@ -60,6 +63,7 @@ data class KeyboardDimens(
             keyRadius = 6f, letterText = 19f, digitText = 16f, labelText = 13f, hintText = 9f,
             candidateText = 18f, candidateMinText = 14f, candidatePadding = 14f,
             candidateMinWidth = 52f, candidateNumberText = 10f, pageButtonWidth = 44f, stripFade = 28f,
+            barModeWidth = 88f,
             iconSize = 18f,
         )
 

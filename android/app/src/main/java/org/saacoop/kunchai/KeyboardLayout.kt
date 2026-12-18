@@ -45,6 +45,9 @@ object KeyboardLayout {
 
     private val NUMBER_ROW = chars("1234567890")
 
+    /** The mode key: kunchai or plain Latin. In the bottom row, and alone in the bar. */
+    val MODE = KeySpec("mode", KeyKind.MODE, width = 1.25f)
+
     private fun bottomRow(page: KeyPage, comma: CommaKey) = listOf(
         if (page == KeyPage.LETTERS) {
             KeySpec("symbols", KeyKind.SYMBOLS, width = 1.5f)
@@ -52,7 +55,7 @@ object KeyboardLayout {
             KeySpec("letters", KeyKind.LETTERS, width = 1.5f)
         },
         KeySpec("globe", KeyKind.GLOBE),
-        KeySpec("mode", KeyKind.MODE, width = 1.25f),
+        MODE,
         // A long press on the comma types the apostrophe, kunchai's syllable break.
         KeySpec("comma", KeyKind.CHAR, comma.text, longText = "'"),
         KeySpec("space", KeyKind.SPACE, width = 2.75f),

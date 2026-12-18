@@ -1,7 +1,8 @@
 // The touch keyboard: the candidate strip and the keys, drawn on one Canvas. It shows what the
 // service gives it (the session's last view, the mode, the field) and reports touches as
 // actions; it decides nothing about what a key does to the text. Only the page of keys shown
-// and Shift live here, as they belong to the keys and not to the text.
+// and Shift live here, as they belong to the keys and not to the text. With a hardware
+// keyboard it is the strip alone, a bar: the candidates, or the mode key when there are none.
 package org.saacoop.kunchai
 
 import android.annotation.SuppressLint
@@ -68,7 +69,10 @@ class KeyboardView(
     private val palette = KeyboardPalette.of(resources.configuration)
     private fun dp(v: Float) = v * density
 
-    /** Only the candidate strip, no keys: a hardware keyboard types. */
+    /**
+     * Only the candidate strip, as a bar: a hardware keyboard types. While nothing is composed
+     * the bar holds the mode key, which says which mode the keyboard is in and changes it.
+     */
     var stripOnly = false
         set(value) {
             if (field == value) return
@@ -159,12 +163,24 @@ class KeyboardView(
             next.session?.composing != display.session?.composing
         val commaChanged = next.field.comma != display.field.comma
         display = next
-        if (commaChanged) placeKeys()
+        if (commaChanged || stripOnly) placeKeys()
         layoutStrip(resetScroll = rowsChanged)
         invalidate()
     }
 
     // ---- Size -------------------------------------------------------------------------------
+
+    /**
+     * A view added to a window that is already laid out is not given the window's insets
+     * until they next change: the service makes this view when the keyboard is first shown,
+     * which can be long after its window was made (for another app's field, where a hardware
+     * keyboard typed and nothing was shown). Without them the bar sat under the navigation
+     * bar's buttons.
+     */
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        requestApplyInsets()
+    }
 
     override fun onApplyWindowInsets(insets: WindowInsets): WindowInsets {
         val (l, r, b) = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -205,8 +221,20 @@ class KeyboardView(
     }
 
     private fun placeKeys() {
-        if (stripOnly || width == 0) {
+        if (width == 0) {
             keys = emptyList()
+            return
+        }
+        if (stripOnly) {
+            // The bar: the mode key at its end while there are no candidates to show.
+            val w = dp(dimens.barModeWidth)
+            val right = width - insetRight - dp(dimens.sidePadding)
+            val face = Box(right - w, dp(dimens.gapY) / 2, right, stripHeight - dp(dimens.gapY) / 2)
+            keys = if (composing || display.modeLocked) {
+                emptyList()
+            } else {
+                listOf(PlacedKey(KeyboardLayout.MODE, Box(right - w, 0f, width.toFloat(), stripHeight), face))
+            }
             return
         }
         val inner = (width - insetLeft - insetRight).toFloat()
@@ -302,9 +330,7 @@ class KeyboardView(
 
     override fun onDraw(canvas: Canvas) {
         drawStrip(canvas)
-        if (!stripOnly) {
-            for (k in keys) drawKey(canvas, k, pointers.values.any { it.key === k })
-        }
+        for (k in keys) drawKey(canvas, k, pointers.values.any { it.key === k })
     }
 
     private fun drawStrip(canvas: Canvas) {
@@ -553,11 +579,13 @@ class KeyboardView(
     }
 
     private fun down(id: Int, x: Float, y: Float) {
-        if (y < stripHeight || stripOnly) {
-            if (pointers.values.none { it.inStrip }) pointers[id] = Pointer(id, null, true, x, stripScroll)
+        val key = keys.firstOrNull { it.hit.contains(x, y) }
+        if (key == null) {
+            if ((y < stripHeight || stripOnly) && pointers.values.none { it.inStrip }) {
+                pointers[id] = Pointer(id, null, true, x, stripScroll)
+            }
             return
         }
-        val key = keys.firstOrNull { it.hit.contains(x, y) } ?: return
         // A new finger down types the keys the other fingers still hold, in the order they went
         // down, so fast two-thumb typing loses no key and keeps the order.
         for (p in pointers.values) {

@@ -7,7 +7,8 @@ import java.io.File
 
 /**
  * The bridge end to end on a device, with the real lexicon the APK carries: Kotlin to JNI to
- * the Rust session and back; then the keyboard view's touch handling (KeyboardTouchCases). A bare Instrumentation, so no test library is needed:
+ * the Rust session and back; then the keyboard view's touch handling (KeyboardTouchCases) and
+ * its window insets (KeyboardInsetsCase). A bare Instrumentation, so no test library is needed:
  *
  *     adb shell am instrument -w org.saacoop.kunchai.debug.test/org.saacoop.kunchai.BridgeTest
  *
@@ -261,6 +262,7 @@ class BridgeTest : Instrumentation() {
         }
 
         KeyboardTouchCases(targetContext).run(::case)
+        KeyboardInsetsCase(this).run(::case)
     }
 
     private fun expectThrows(what: String, body: () -> Unit) {

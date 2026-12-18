@@ -30,9 +30,7 @@ class KunchaiIme : InputMethodService(), KeyboardView.Listener {
     /** The hardware keys whose key-down the service took; their key-up is taken too. */
     private val taken = TakenKeys()
     private var reportedDead = false
-    /** The window is wanted for the strip: a composition began with nothing on screen. */
-    private var stripWanted = false
-    /** The window was asked for during this composition; it is asked for once. */
+    /** The window was asked for and has not come since; it is asked for once. */
     private var askedToShow = false
     private var debugReceiver: BroadcastReceiver? = null
 
@@ -82,25 +80,38 @@ class KunchaiIme : InputMethodService(), KeyboardView.Listener {
     /** The app's own field stays in sight in landscape too. */
     override fun onEvaluateFullscreenMode(): Boolean = false
 
-    // ---- With a hardware keyboard: the strip alone --------------------------------------------
+    // ---- With a hardware keyboard: the bar alone ----------------------------------------------
     //
     // With a hardware keyboard attached and "Use on-screen keyboard" off, Android shows no
-    // keyboard. kunchai then shows its one view with the strip only, from the first letter
-    // composed until the window is hidden, so the candidates can be seen. It is the input view
-    // and not InputMethodService's candidates view: a window shown for that one alone is not
-    // put on screen by Android 15 (the request carries no window, and the system pairs it
-    // with one that asked for the keyboard before).
+    // keyboard. In a field that can compose kunchai then shows its one view as a bar: the
+    // candidates while composing, else the mode key, and no other key. The bar comes the way
+    // a touch keyboard does, when the app asks for the keyboard (a tap on the field): on
+    // every Android that request reaches the service. Asking for the window itself is kept
+    // for a field whose app never asked; from Android 16 that request is not passed on while
+    // an earlier one of the app's still stands, so it cannot be the only way.
+    //
+    // The bar is the input view and not InputMethodService's candidates view: a window shown
+    // for that one alone is not put on screen by Android 15 (the request carries no window,
+    // and the system pairs it with one that asked for the keyboard before).
 
     /** Whether Android would show no keys here: a hardware keyboard types. */
     private fun keysSuppressed(): Boolean = !super.onEvaluateInputViewShown()
 
-    override fun onEvaluateInputViewShown(): Boolean = stripWanted || super.onEvaluateInputViewShown()
+    /** Whether the bar alone is this field's keyboard: no keys, and a field that can compose. */
+    private fun barOnly(): Boolean = keysSuppressed() && session != null && !field.plain
+
+    override fun onEvaluateInputViewShown(): Boolean = barOnly() || super.onEvaluateInputViewShown()
 
     override fun onShowInputRequested(flags: Int, configChange: Boolean): Boolean =
-        (stripWanted && keysSuppressed()) || super.onShowInputRequested(flags, configChange)
+        barOnly() || super.onShowInputRequested(flags, configChange)
 
-    /** Asks the system to show this keyboard's window in the field that has focus. */
-    private fun showSelf() {
+    /**
+     * Asks the system for this keyboard's window in the field that has focus, when it is not
+     * on screen: once, until it has been hidden again or a composition has ended.
+     */
+    private fun wantOnScreen() {
+        if (isInputViewShown || askedToShow) return
+        askedToShow = true
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             requestShowSelf(0)
         } else {
@@ -126,8 +137,8 @@ class KunchaiIme : InputMethodService(), KeyboardView.Listener {
         currentInputConnection?.finishComposingText()
         tracker.finish()
         render(session?.view())
-        // The strip alone has nothing to show in a field that composes nothing.
-        if (isInputViewShown && keysSuppressed() && !composes()) requestHideSelf(0)
+        // The bar has nothing to show in a field that can compose nothing.
+        if (isInputViewShown && keysSuppressed() && !barOnly()) requestHideSelf(0)
     }
 
     override fun onStartInputView(info: EditorInfo, restarting: Boolean) {
@@ -147,7 +158,6 @@ class KunchaiIme : InputMethodService(), KeyboardView.Listener {
 
     override fun onWindowHidden() {
         super.onWindowHidden()
-        stripWanted = false
         askedToShow = false
         saveMemory()
     }
@@ -353,6 +363,9 @@ class KunchaiIme : InputMethodService(), KeyboardView.Listener {
     /** Does what [SessionKey.route] says of the key; false when the key is the app's. */
     private fun hardwareKey(event: KeyEvent): Boolean {
         val hard = SessionKey.fromKeyEvent(event)
+        // In plain Latin the bar holds the mode key, the only sign of the mode and the only
+        // way out of it: typing brings it back as a composition does.
+        if (hard?.key?.code == SessionKey.CHAR && barOnly() && !composes()) wantOnScreen()
         return when (val step = SessionKey.route(hard, composes(), field.keyEventsOnly)) {
             HardwareStep.PassOn -> false
             is HardwareStep.Type -> {
@@ -382,18 +395,13 @@ class KunchaiIme : InputMethodService(), KeyboardView.Listener {
 
     /**
      * Shows [view], the session's view after the last call, on the keyboard. A composition
-     * that begins with the window hidden (keys from a hardware keyboard) asks for the window.
+     * with the window hidden (keys from a hardware keyboard) asks for the window: the bar,
+     * or the whole keyboard where Android shows the keys and the user had dismissed them.
      */
     private fun render(view: SessionView?) {
         val d = display(view)
         keyboard?.show(d)
-        if (d.session?.composing != true) {
-            askedToShow = false
-        } else if (!isInputViewShown && !askedToShow) {
-            askedToShow = true
-            stripWanted = true
-            showSelf()
-        }
+        if (d.session?.composing == true) wantOnScreen() else askedToShow = false
     }
 
     // ---- Debug builds: what the emulator tests read -----------------------------------------
