@@ -298,9 +298,9 @@ pub struct ToneMeasure {
     /// Cases not measured: of several pieces.
     pub several_pieces: usize,
     /// Apart from the measured cases: those whose letters share a final consonant between two
-    /// syllables (`sawadee`, สวัส-ดี). A digit typed where the first syllable's own letters
-    /// end ends it there (`sa1wa1dee0`), so its reading cannot be the expected one. Without
-    /// digits, then with every tone typed there.
+    /// syllables (`sawadee`, สวัส-ดี), with the digit typed where the first syllable's own
+    /// letters end, before the shared consonant (`sa1wa1dee0`), which then closes that
+    /// syllable too. Without digits, then with every tone typed there.
     pub shared_plain: RowTally,
     pub shared_every: RowTally,
     /// Those cases, each with what was typed and the rows of its expected text.
@@ -334,7 +334,7 @@ pub struct TonePlaces {
     /// For each syllable, in order: the byte where its digit is typed, and its tone.
     pub places: Vec<(usize, Tone)>,
     /// True when a syllable shares its final consonant with the next: its digit is then
-    /// before that consonant, and with it the letters no longer spell the text.
+    /// before that consonant, which closes the syllable across the digit.
     pub shared: bool,
 }
 

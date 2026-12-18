@@ -164,9 +164,10 @@ const TONES_MEASURED: [[f64; 3]; 3] = [[97.8, 99.8, 99.8], [97.0, 99.8, 99.8], [
 const TONES_MEASURED_CASES: usize = 1220;
 
 /// The one-piece cases whose letters share a final consonant between two syllables, and how
-/// many of them are on the first page with every tone typed, when the measure was set.
+/// many of them are the first row with every tone typed, the digit before the shared
+/// consonant (`wa0nee3`), when the measure was set: all of them.
 const SHARED_CASES: usize = 8;
-const SHARED_ON_THE_PAGE: usize = 0;
+const SHARED_FIRST: usize = 8;
 
 #[test]
 fn typed_tones_hold_their_measure_and_move_no_wanted_text_down() {
@@ -182,9 +183,9 @@ fn typed_tones_hold_their_measure_and_move_no_wanted_text_down() {
         measure.unread,
         measure.too_long
     );
-    // The cases whose letters share a final consonant are kept apart and still counted: a
-    // digit after the first syllable's own letters ends it there, and their text is lost
-    // (docs/spec.md, "Known limits"). If that changes, the limit and these numbers go.
+    // The cases whose letters share a final consonant are kept apart and still counted: the
+    // digit after the first syllable's own letters, and the consonant after it closing that
+    // syllable too, as it does with no digit (docs/spec.md, "Typed Latin to sound").
     assert_eq!(
         (measure.shared_plain.cases, measure.shared.len()),
         (SHARED_CASES, SHARED_CASES),
@@ -192,9 +193,14 @@ fn typed_tones_hold_their_measure_and_move_no_wanted_text_down() {
         measure.shared.len()
     );
     assert!(
-        measure.shared_every.page == SHARED_ON_THE_PAGE,
-        "CAUSE: {} cases with a shared final are on the first page with every tone typed, not {SHARED_ON_THE_PAGE}; update the known limit and this number",
-        measure.shared_every.page
+        measure.shared_every.first >= SHARED_FIRST,
+        "CAUSE: {} cases with a shared final are the first row with every tone typed, under the {SHARED_FIRST} it was set on: {}",
+        measure.shared_every.first,
+        (measure.shared.iter())
+            .filter(|case| case.toned != Some(0))
+            .map(|case| format!("{} {}", case.typed, case.case.thai))
+            .collect::<Vec<_>>()
+            .join(", ")
     );
     let tallies = [measure.every, measure.last, measure.one_wrong];
     for ((name, tally), measured) in ["every tone typed", "the last tone only", "one tone wrong"]
@@ -292,6 +298,12 @@ const MINIMAL_SETS: &[(&str, &[&str])] = &[
     // A final typed in full before its digit, where `sawadee` and `wanee` share it.
     ("sa1wat1dee0", &["สวัสดี"]),
     ("wan0nee3", &["วันนี้"]),
+    // The same final shared, its digit before it: it closes the syllable the digit ends.
+    ("sa1wa1dee0", &["สวัสดี"]),
+    ("wa0nee3", &["วันนี้"]),
+    ("ya0ngai0", &["ยังไง"]),
+    ("ko0nee3", &["คนนี้"]),
+    ("a0nee3", &["อันนี้"]),
 ];
 
 /// Minimal sets the tone cost does not settle yet: a word far commoner than the one typed,
