@@ -100,7 +100,9 @@ struct Key {
     takes: bool,
     /// It also takes the class of a mid consonant. Not before a short i or u: Indic words
     /// like อนุญาต, จริยา and กนิษฐ์ keep the low class (a-nu, ja-ri) far more often than
-    /// they carry it, while native ตลาด, อร่อย, จรวด carry it.
+    /// they carry it, while native ตลาด, อร่อย, จรวด carry it. A tone mark shows the word is
+    /// native, since Indic words carry none, so a marked syllable takes it even then (องุ่น,
+    /// ตลิ่ง).
     takes_mid: bool,
     /// The tone of a word said otherwise than written, known here by its spelling.
     fixed: Option<Tone>,
@@ -1085,7 +1087,7 @@ impl Word {
                 mark,
                 sara_a,
                 takes: is_sonorant(second),
-                takes_mid: is_sonorant(second) && !short_i_or_u,
+                takes_mid: is_sonorant(second) && (!short_i_or_u || mark.is_some()),
                 ..Key::of(chars::class(second))
             };
             return (Key::bare(first), key);
@@ -1101,7 +1103,7 @@ impl Word {
             mark,
             sara_a,
             takes,
-            takes_mid: takes && !short_i_or_u,
+            takes_mid: takes && (!short_i_or_u || mark.is_some()),
             ..Key::of(class)
         };
         (key, key)
@@ -1514,6 +1516,12 @@ mod tests {
             ("หนัก", "low"),
             ("ก็", "falling"),
             ("บ่", "low"),
+            // ◌ะ makes the diphthong short, so the syllable is dead: high + dead = low.
+            ("ผัวะ", "low"),
+            // ฑ said d is read as the mid ด.
+            ("บัณฑิต", "mid low"),
+            // บ่ inside a word keeps its mai ek.
+            ("บ่ได้", "low falling"),
         ];
         for (word, want) in cases {
             assert_eq!(tones(word), want, "{word}");
@@ -1531,6 +1539,9 @@ mod tests {
             ("แมลง", "high mid"),
             // Not before a short i or u after a mid consonant, as in Indic words.
             ("อนุญาต", "low high falling"),
+            // Unless the syllable has a tone mark, which Indic words never have.
+            ("องุ่น", "low low"),
+            ("ตลิ่ง", "low low"),
             // A low consonant sets nothing: ชนิด is cha-nit.
             ("ชนิด", "high high"),
         ];
