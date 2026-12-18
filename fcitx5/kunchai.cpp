@@ -9,11 +9,13 @@
 #include <utility>
 
 #include <fcitx-utils/capabilityflags.h>
+#include <fcitx-utils/handlertable.h>
 #include <fcitx-utils/key.h>
 #include <fcitx-utils/keysym.h>
 #include <fcitx-utils/log.h>
 #include <fcitx-utils/textformatflags.h>
 #include <fcitx-utils/trackableobject.h>
+#include <fcitx-utils/utf8.h>
 #include <fcitx/addonfactory.h>
 #include <fcitx/addoninstance.h>
 #include <fcitx/addonmanager.h>
@@ -122,6 +124,81 @@ uint32_t sessionKey(const fcitx::Key &key, bool shift, uint32_t &codepoint) {
     return KUNCHAI_KEY_OTHER;
 }
 
+// ---- Reading keys by position --------------------------------------------------------------
+//
+// fcitx hands an engine the keysym of the system's keymap. When the XKB group is a
+// non-Latin layout (Thai), the letter keys give Thai keysyms, so kunchai reads the main
+// block of keys by position instead, as US QWERTY. fcitx does not tell an addon which group
+// is active, so the layout is judged from the keys themselves (see LayoutGuess).
+
+// The US QWERTY characters, without and with Shift, of the main block, indexed by XKB
+// keycode (evdev + 8) from kFirstCode. A zero pair is a key outside the printable block.
+constexpr uint32_t kFirstCode = 10;
+constexpr char kUsBlock[][2] = {
+    {'1', '!'}, {'2', '@'}, {'3', '#'}, {'4', '$'}, {'5', '%'}, {'6', '^'},  // 10-15
+    {'7', '&'}, {'8', '*'}, {'9', '('}, {'0', ')'}, {'-', '_'}, {'=', '+'},  // 16-21
+    {0, 0},     {0, 0},                                                      // BackSpace, Tab
+    {'q', 'Q'}, {'w', 'W'}, {'e', 'E'}, {'r', 'R'}, {'t', 'T'}, {'y', 'Y'},  // 24-29
+    {'u', 'U'}, {'i', 'I'}, {'o', 'O'}, {'p', 'P'}, {'[', '{'}, {']', '}'},  // 30-35
+    {0, 0},     {0, 0},                                                      // Return, Control
+    {'a', 'A'}, {'s', 'S'}, {'d', 'D'}, {'f', 'F'}, {'g', 'G'}, {'h', 'H'},  // 38-43
+    {'j', 'J'}, {'k', 'K'}, {'l', 'L'}, {';', ':'}, {'\'', '"'}, {'`', '~'}, // 44-49
+    {0, 0},                                                                  // Shift_L
+    {'\\', '|'},                                                             // 51
+    {'z', 'Z'}, {'x', 'X'}, {'c', 'C'}, {'v', 'V'}, {'b', 'B'}, {'n', 'N'},  // 52-57
+    {'m', 'M'}, {',', '<'}, {'.', '>'}, {'/', '?'},                          // 58-61
+};
+
+// The US character at `code` with these modifiers, or 0 outside the block.
+uint32_t usCharAt(uint32_t code, fcitx::KeyStates held) {
+    if (code < kFirstCode ||
+        code >= kFirstCode + sizeof(kUsBlock) / sizeof(kUsBlock[0])) {
+        return 0;
+    }
+    const char *pair = kUsBlock[code - kFirstCode];
+    bool shifted = held.test(fcitx::KeyState::Shift);
+    if (pair[0] >= 'a' && pair[0] <= 'z' &&
+        held.test(fcitx::KeyState::CapsLock)) {
+        shifted = !shifted;
+    }
+    return static_cast<unsigned char>(pair[shifted ? 1 : 0]);
+}
+
+bool isLatinLetter(uint32_t c) {
+    return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+           (c >= 0xc0 && c <= 0x24f && c != 0xd7 && c != 0xf7) ||
+           (c >= 0x1e00 && c <= 0x1eff);
+}
+
+// A character of a script other than Latin: Greek to Mongolian (Thai is U+0E00-U+0E7F),
+// Greek Extended, Georgian Supplement and Ethiopic Extended, kana to Yi and Vai, and
+// Hangul syllables.
+bool isOtherScript(uint32_t c) {
+    return (c >= 0x370 && c <= 0x1cff) || (c >= 0x1f00 && c <= 0x1fff) ||
+           (c >= 0x2d00 && c <= 0x2dff) || (c >= 0x3040 && c <= 0xa6ff) ||
+           (c >= 0xac00 && c <= 0xd7af);
+}
+
+// Whether the system's layout is a non-Latin one, judged from the last key that told: a key
+// that gives a letter of another script (any Thai character) says yes, a key that gives a
+// Latin letter says no, and digits and punctuation say nothing, since a Thai key can give a
+// slash. It starts at no, which reads every key by keysym as before.
+class LayoutGuess {
+public:
+    void observe(const fcitx::Key &key) {
+        const uint32_t c = fcitx::Key::keySymToUnicode(key.sym());
+        if (isOtherScript(c)) {
+            nonLatin_ = true;
+        } else if (isLatinLetter(c)) {
+            nonLatin_ = false;
+        }
+    }
+    bool nonLatin() const { return nonLatin_; }
+
+private:
+    bool nonLatin_ = false;
+};
+
 struct EngineDeleter {
     void operator()(KunchaiEngine *e) const { kunchai_engine_free(e); }
 };
@@ -151,9 +228,9 @@ private:
     bool composing() const {
         return kunchai_session_is_composing(session_.get());
     }
-    // Runs fcitx's compose handling as the keyboard engine does. Returns true
-    // when compose took the key.
-    bool handleCompose(fcitx::KeyEvent &event);
+    // Runs fcitx's compose handling on `sym` as the keyboard engine does.
+    // Returns true when compose took the key.
+    bool handleCompose(fcitx::KeyEvent &event, fcitx::KeySym sym);
     // Commits what the last session call produced.
     void commitPending();
     void render();
@@ -232,6 +309,18 @@ public:
         }
         instance_->inputContextManager().registerProperty("kunchaiState",
                                                           &factory_);
+        // Every key pressed in any field, whatever the input method, before the engine
+        // sees it. The XKB group belongs to the keyboard, not to a field, so one guess
+        // serves all fields, and what was typed with another input method still counts.
+        // origKey is the key before fcitx's own layout conversion, as the system gave it.
+        layoutWatcher_ = instance_->watchEvent(
+            fcitx::EventType::InputContextKeyEvent,
+            fcitx::EventWatcherPhase::PreInputMethod, [this](fcitx::Event &e) {
+                auto &event = static_cast<fcitx::KeyEvent &>(e);
+                if (!event.isRelease()) {
+                    layout_.observe(event.origKey());
+                }
+            });
     }
 
     void keyEvent(const fcitx::InputMethodEntry & /*entry*/,
@@ -257,6 +346,7 @@ public:
     KunchaiState *state(fcitx::InputContext *ic) {
         return ic->propertyFor(&factory_);
     }
+    bool nonLatinLayout() const { return layout_.nonLatin(); }
 
 private:
     // Cheap when nothing was learned since the last save. A failure is logged
@@ -274,6 +364,9 @@ private:
     // Declared before factory_, so every session is freed before the engine.
     std::unique_ptr<KunchaiEngine, EngineDeleter> core_;
     fcitx::FactoryFor<KunchaiState> factory_;
+    LayoutGuess layout_;
+    std::unique_ptr<fcitx::HandlerTableEntry<fcitx::EventHandler>>
+        layoutWatcher_;
 };
 
 void PageList::send(uint32_t key) {
@@ -286,9 +379,9 @@ void RowWord::select(fcitx::InputContext *ic) const {
     engine_->state(ic)->selectRow(row_);
 }
 
-bool KunchaiState::handleCompose(fcitx::KeyEvent &event) {
+bool KunchaiState::handleCompose(fcitx::KeyEvent &event, fcitx::KeySym sym) {
     const std::optional<std::string> composed =
-        engine_->instance()->processComposeString(ic_, event.key().sym());
+        engine_->instance()->processComposeString(ic_, sym);
     if (!composed) {
         // Inside a compose sequence, or one that was just cancelled.
         event.filterAndAccept();
@@ -318,19 +411,35 @@ void KunchaiState::keyEvent(fcitx::KeyEvent &event) {
     // Enter, Meta, Hyper2) and keeps others (Hyper) on an upper-cased letter.
     const fcitx::KeyStates held = event.rawKey().states();
     const bool chord = held.testAny(kChordStates);
+    // With a non-Latin system layout, a key of the main block is read as the US
+    // QWERTY key at its position. Not with AltGr, which picks the layout's own
+    // third character.
+    uint32_t usChar = 0;
+    if (!chord && !held.test(fcitx::KeyState::Mod5) &&
+        engine_->nonLatinLayout()) {
+        usChar = usCharAt(event.rawKey().code(), held);
+    }
+    const fcitx::Key typed =
+        usChar ? fcitx::Key(fcitx::Key::keySymFromUnicode(usChar)) : key;
     const bool wasComposing = composing();
-    if (!wasComposing && !chord && handleCompose(event)) {
+    if (!wasComposing && !chord && handleCompose(event, typed.sym())) {
         return;
     }
 
     uint32_t codepoint = 0;
     const uint32_t code =
         chord ? KUNCHAI_KEY_CHORD
-              : sessionKey(key, held.test(fcitx::KeyState::Shift), codepoint);
-    const bool consumed =
+              : sessionKey(typed, held.test(fcitx::KeyState::Shift), codepoint);
+    bool consumed =
         kunchai_session_key(session_.get(), engine_->core(), code, codepoint);
     noteIfDead();
     commitPending();
+    if (!consumed && usChar) {
+        // Passed on, the key would reach the application by keycode and be read
+        // in the non-Latin layout, so its US character is committed instead.
+        ic_->commitString(fcitx::utf8::UCS4ToUTF8(usChar));
+        consumed = true;
+    }
     if (consumed) {
         event.filterAndAccept();
     }
