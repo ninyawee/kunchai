@@ -43,9 +43,16 @@ pub(super) fn read_toned(respelling: &str) -> Option<Vec<(Syl, Tone)>> {
 /// The tone of a respelt syllable that reads as `syl`. A respelling writes the consonant
 /// that sets the tone first (after a vowel written before it), or a silent ห with phinthu
 /// before it (หฺนม); the tone mark is the one written, and a macron forces mid.
+///
+/// A part that is just ก็ copies the word as written rather than respelling it, and the word
+/// is said falling, as `g2p` reads it: Wiktionary respells ก็ itself เก้าะ or ก้อ. The rule
+/// for a mid consonant in a dead syllable would give low.
 fn tone_of(part: &str, syl: Syl) -> Tone {
     if part.contains(MACRON) {
         return Tone::Mid;
+    }
+    if part == "ก็" {
+        return Tone::Falling;
     }
     let mark = part.chars().rfind(|&c| chars::is_tone_mark(c));
     let letters: Vec<char> = part
@@ -212,6 +219,7 @@ mod tests {
         assert_eq!(tones("ค̄อฯ"), "mid");
         assert_eq!(tones("กอ ไก่"), "mid low");
         assert_eq!(tones("หา"), "rising");
+        assert_eq!(tones("ก็-ตาม"), "falling mid");
     }
 
     #[test]
