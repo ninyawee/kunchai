@@ -497,6 +497,13 @@ void testLayouts(Instance *instance, Harness &h) {
     FCITX_ASSERT(!h.key(latin(FcitxKey_minus, kCodeSlash)));
     FCITX_ASSERT(!h.key(latin(FcitxKey_parenright, kCodeX, KeyState::Shift)));
     h.assertIdle();
+    // Dvorak's punctuation where US and Thai have none (/ = [ on the [ ] - keys) does not
+    // hide the first Thai-group letter after a switch.
+    FCITX_ASSERT(!h.key(latin(FcitxKey_equal, kCodeLeftBracket + 1)));
+    FCITX_ASSERT(!h.key(latin(FcitxKey_bracketleft, kCodeMinus)));
+    typeKeys(h, {thK});
+    FCITX_ASSERT(h.preedit() == "k") << h.preedit();
+    FCITX_ASSERT(h.key("Escape"));
 
     // Other input methods are not changed: keyboard-us passes the Thai keys on. What was
     // typed there still tells kunchai the layout, so the slash on its 2 key after the

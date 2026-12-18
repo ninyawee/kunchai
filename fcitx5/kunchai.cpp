@@ -284,21 +284,19 @@ enum class KeySource {
     Elsewhere,
 };
 
-// The first and last keycodes from Escape to the slash key: the keys a virtual keyboard's
-// own keymap is seen to reuse.
-constexpr uint32_t kEscapeCode = 9, kSlashCode = 61;
+// The Escape key's keycode, where no layout has a character and wtype puts its first one.
+constexpr uint32_t kEscapeCode = 9;
 
 // The guess, updated on every key press before an engine sees it:
 // - a character of another script says Positional when one of the layouts gives it at that
 //   key, and Elsewhere when none does;
+// - any other character on the Escape key's keycode says Elsewhere;
 // - a Latin letter on a key of the main block, without Shift or Caps Lock, says Latin
 //   (Hebrew gives Latin capitals with Shift);
-// - any other character on a key from Escape to slash says Elsewhere when neither US QWERTY
-//   nor one of the layouts gives it there, and nothing otherwise: a Thai key can give a
-//   slash;
-// - keys with AltGr or a shortcut modifier say nothing (AltGr gives Greek letters on most
-//   European layouts), and so do keys with no character and the keys past slash (Space,
-//   the keypad).
+// - everything else says nothing: digits and punctuation (a Thai key can give a slash, and
+//   QWERTZ, AZERTY and Dvorak put punctuation where neither US QWERTY nor Thai has it),
+//   keys with no character, and keys with AltGr (which gives Greek letters on most European
+//   layouts) or a shortcut modifier.
 class LayoutGuess {
 public:
     void observe(const fcitx::Key &key, const PositionalLayouts &layouts) {
@@ -314,16 +312,13 @@ public:
                                                 : KeySource::Elsewhere;
             return;
         }
-        if (c < 0x20 || c == 0x7f || code < kEscapeCode || code > kSlashCode) {
-            return;
-        }
-        if (isLatinLetter(c) &&
-            !held.testAny(fcitx::KeyStates{fcitx::KeyState::Shift,
-                                           fcitx::KeyState::CapsLock}) &&
-            usCharAt(code, fcitx::KeyStates()) != 0) {
-            now_ = KeySource::Latin;
-        } else if (c != usCharAt(code, held) && !layouts.gives(code, held, c)) {
+        if (code == kEscapeCode && c >= 0x20 && c != 0x7f) {
             now_ = KeySource::Elsewhere;
+        } else if (isLatinLetter(c) &&
+                   !held.testAny(fcitx::KeyStates{fcitx::KeyState::Shift,
+                                                  fcitx::KeyState::CapsLock}) &&
+                   usCharAt(code, fcitx::KeyStates()) != 0) {
+            now_ = KeySource::Latin;
         }
     }
     // The guess before the key being handled, which is the last one observed.
