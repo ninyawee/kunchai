@@ -151,6 +151,23 @@ class SessionKey private constructor(val code: Int, val codepoint: Int) {
             return HardwareKey(typed(own.at(keyCode, metaState)), byPosition = false)
         }
 
+        /**
+         * What the service does with a hardware key ([hard], null for a modifier alone).
+         * [composes]: keys go to the session in this field. [keyEvents]: the editor has no
+         * text model and takes key events, so every key is the app's.
+         *
+         * Where nothing composes (plain Latin, a password, a number) a key read by position
+         * is still typed by the service as its US character: left to the app it would be read
+         * through the keyboard's layout, and a password typed on a keyboard Android gave a
+         * Thai layout would be Thai letters nobody sees. A key of a Latin layout is the app's.
+         */
+        fun route(hard: HardwareKey?, composes: Boolean, keyEvents: Boolean): HardwareStep = when {
+            hard == null || keyEvents -> HardwareStep.PassOn
+            composes -> HardwareStep.ToSession(hard.key, if (hard.byPosition) hard.key.codepoint else 0)
+            hard.byPosition -> HardwareStep.Type(hard.key.codepoint)
+            else -> HardwareStep.PassOn
+        }
+
         /** The key for what a layout gives ([KeyChars.at]): no character and a dead key are [OTHER]. */
         private fun typed(c: Int): SessionKey =
             if (c == 0 || (c and KeyCharacterMap.COMBINING_ACCENT) != 0) OTHER else char(c)
@@ -206,6 +223,41 @@ fun interface KeyChars {
  * the character itself; passed on, the app would read the key through the layout.
  */
 data class HardwareKey(val key: SessionKey, val byPosition: Boolean)
+
+/** What the service does with a hardware key: [SessionKey.route]. */
+sealed interface HardwareStep {
+    /** The key is the app's, as it is. */
+    data object PassOn : HardwareStep
+
+    /**
+     * The session gets [key]. When it does not consume it, the service types [typed] itself;
+     * 0: the key is passed on to the app.
+     */
+    data class ToSession(val key: SessionKey, val typed: Int) : HardwareStep
+
+    /** The service types [codepoint]; the session is not asked. */
+    data class Type(val codepoint: Int) : HardwareStep
+}
+
+/**
+ * The hardware keys that are down and whose key-down the service took: their key-up is taken
+ * too, so the app never gets half a key. It is not emptied when a field starts or restarts:
+ * an app that restarts input because of what a key committed does so between that key going
+ * down and coming up, and a bare Enter key-up moves the focus to the next field. A key that
+ * goes down again replaces what was known of it, so a key-up that never came (the keyboard
+ * went away) cannot take the key-up of a later press.
+ */
+class TakenKeys {
+    private val down = HashSet<Int>()
+
+    /** A key went down; [taken]: the service took it. */
+    fun down(keyCode: Int, taken: Boolean) {
+        if (taken) down.add(keyCode) else down.remove(keyCode)
+    }
+
+    /** A key came up; true when its key-down was taken, so this is taken too. */
+    fun up(keyCode: Int): Boolean = down.remove(keyCode)
+}
 
 /** One row of the candidate strip: its text, and whether it commits the Latin as typed. */
 data class SessionRow(val text: String, val isRaw: Boolean)

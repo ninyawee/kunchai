@@ -27,8 +27,8 @@ class KunchaiIme : InputMethodService(), KeyboardView.Listener {
     /** Plain Latin in this field, by the user's choice (the mode key) or the field's kind. */
     private var latin = false
     private val tracker = EditorTracker()
-    /** Hardware key codes whose key-down the session consumed; their key-up is consumed too. */
-    private val consumedDowns = HashSet<Int>()
+    /** The hardware keys whose key-down the service took; their key-up is taken too. */
+    private val taken = TakenKeys()
     private var reportedDead = false
     /** The window is wanted for the strip: a composition began with nothing on screen. */
     private var stripWanted = false
@@ -116,7 +116,6 @@ class KunchaiIme : InputMethodService(), KeyboardView.Listener {
         super.onStartInput(attribute, restarting)
         field = Field.of(attribute.inputType, attribute.imeOptions)
         latin = field.startsLatin || prefs.getBoolean(PREF_LATIN, false)
-        consumedDowns.clear()
         session?.let {
             it.reset()
             it.setLearning(field.learns)
@@ -337,31 +336,39 @@ class KunchaiIme : InputMethodService(), KeyboardView.Listener {
     // ---- A hardware keyboard ----------------------------------------------------------------
 
     /**
-     * In plain Latin and in password and number fields the key goes to the app as it is, to be
-     * read through the keyboard's own layout. Otherwise it goes to the session, read by
-     * position when that layout is not a Latin one ([SessionKey.hardware]).
+     * A key of a hardware keyboard: to the session where the field composes, read by position
+     * when the keyboard's layout is not a Latin one ([SessionKey.hardware]); where nothing
+     * composes, typed by position on such a layout and otherwise left to the app
+     * ([SessionKey.route]).
      */
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
-        if (keyCode == KeyEvent.KEYCODE_BACK || !composes()) return super.onKeyDown(keyCode, event)
-        val hard = SessionKey.fromKeyEvent(event) ?: return super.onKeyDown(keyCode, event)
-        val s = session ?: return super.onKeyDown(keyCode, event)
-        // A character read by position is typed here when the session passes it on: the app
-        // would read the key event through the keyboard's layout and type that character.
-        val typed = if (hard.byPosition) hard.key.codepoint else 0
-        val view = s.key(hard.key)
-        apply(view, if (typed != 0) ({ typeChar(typed) }) else null)
-        if (!view.consumed && typed == 0) {
-            // The app handles the key itself; where it leaves the cursor is not known.
-            tracker.lose()
-            return super.onKeyDown(keyCode, event)
-        }
-        consumedDowns.add(keyCode)
-        return true
+        val took = keyCode != KeyEvent.KEYCODE_BACK && hardwareKey(event)
+        taken.down(keyCode, took)
+        return took || super.onKeyDown(keyCode, event)
     }
 
-    override fun onKeyUp(keyCode: Int, event: KeyEvent): Boolean {
-        if (consumedDowns.remove(keyCode)) return true
-        return super.onKeyUp(keyCode, event)
+    override fun onKeyUp(keyCode: Int, event: KeyEvent): Boolean =
+        taken.up(keyCode) || super.onKeyUp(keyCode, event)
+
+    /** Does what [SessionKey.route] says of the key; false when the key is the app's. */
+    private fun hardwareKey(event: KeyEvent): Boolean {
+        val hard = SessionKey.fromKeyEvent(event)
+        return when (val step = SessionKey.route(hard, composes(), field.keyEventsOnly)) {
+            HardwareStep.PassOn -> false
+            is HardwareStep.Type -> {
+                if (currentInputConnection == null) return false
+                typeChar(step.codepoint)
+                true
+            }
+            is HardwareStep.ToSession -> {
+                val s = session ?: return false
+                val view = s.key(step.key)
+                apply(view, if (step.typed != 0) ({ typeChar(step.typed) }) else null)
+                // A key the app handles itself: where it leaves the cursor is not known.
+                if (!view.consumed && step.typed == 0) tracker.lose()
+                view.consumed || step.typed != 0
+            }
+        }
     }
 
     // ---- Showing ----------------------------------------------------------------------------

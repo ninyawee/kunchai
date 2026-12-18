@@ -33,9 +33,15 @@ class HardwareKeyTest {
 
     /**
      * A layout from its characters without and with Shift, key by key in [block]'s order. Caps
-     * Lock turns Shift round on the keys in [capsKeys]; the keypad gives digits with Num Lock.
+     * Lock turns Shift round on the keys in [capsKeys]; the keypad gives digits with Num Lock;
+     * with Alt held a key gives its character in [alt], if it has one.
      */
-    private fun layout(plain: String, shifted: String, capsKeys: (Int) -> Boolean): KeyChars {
+    private fun layout(
+        plain: String,
+        shifted: String,
+        alt: Map<Int, Char> = emptyMap(),
+        capsKeys: (Int) -> Boolean,
+    ): KeyChars {
         val base = plain.codePoints().toArray()
         val upper = shifted.codePoints().toArray()
         check(base.size == block.size && upper.size == block.size) { "${base.size} ${upper.size} ${block.size}" }
@@ -44,7 +50,8 @@ class HardwareKeyTest {
             when {
                 keyCode in KeyEvent.KEYCODE_NUMPAD_0..KeyEvent.KEYCODE_NUMPAD_9 ->
                     if (meta and numLock != 0) '0'.code + (keyCode - KeyEvent.KEYCODE_NUMPAD_0) else 0
-                i < 0 || meta and KeyEvent.META_ALT_ON != 0 -> 0
+                i < 0 -> 0
+                meta and KeyEvent.META_ALT_ON != 0 -> alt[keyCode]?.code ?: 0
                 else -> {
                     val up = (meta and KeyEvent.META_SHIFT_ON != 0) != (meta and caps != 0 && capsKeys(keyCode))
                     if (up) upper[i] else base[i]
@@ -55,17 +62,23 @@ class HardwareKeyTest {
 
     private val isLetter = { keyCode: Int -> keyCode in KeyEvent.KEYCODE_A..KeyEvent.KEYCODE_Z }
 
+    /**
+     * US QWERTY as Android's virtual keyboard has it (Virtual.kcm), which gives characters
+     * with Alt too: ç on C and ß on S.
+     */
     private val us = layout(
         "`1234567890-=" + "qwertyuiop[]\\" + "asdfghjkl;'" + "zxcvbnm,./",
         "~!@#$%^&*()_+" + "QWERTYUIOP{}|" + "ASDFGHJKL:\"" + "ZXCVBNM<>?",
-        isLetter,
+        alt = mapOf(KeyEvent.KEYCODE_C to 'ç', KeyEvent.KEYCODE_S to 'ß'),
+        capsKeys = isLetter,
     )
 
     /** Thai Kedmanee (TIS 820-2538): what Android gives a keyboard for a Thai input method. */
     private val kedmanee = layout(
         "_ๅ/-ภถุึคตจขช" + "ๆไำพะัีรนยบลฃ" + "ฟหกดเ้่าสวง" + "ผปแอิืทมใฝ",
         "%+๑๒๓๔ู฿๕๖๗๘๙" + "๐\"ฎฑธํ๊ณฯญฐ,ฅ" + "ฤฆฏโฌ็๋ษศซ." + "()ฉฮฺ์?ฒฬฦ",
-    ) { true }
+        capsKeys = { true },
+    )
 
     /**
      * French AZERTY as Android maps it: the layout moves the key codes, so each letter key
@@ -74,13 +87,13 @@ class HardwareKeyTest {
     private val azerty = layout(
         "²&é\"'(-è_çà)=" + "qwertyuiop^$*" + "asdfghjkl;ù" + "zxcvbnm,:!",
         "²1234567890°+" + "QWERTYUIOP¨£µ" + "ASDFGHJKL.%" + "ZXCVBNM?/§",
-        isLetter,
+        capsKeys = isLetter,
     )
 
     private val russian = layout(
         "ё1234567890-=" + "йцукенгшщзхъ\\" + "фывапролджэ" + "ячсмитьбю.",
         "Ё!\"№;%:?*()_+" + "ЙЦУКЕНГШЩЗХЪ/" + "ФЫВАПРОЛДЖЭ" + "ЯЧСМИТЬБЮ,",
-        isLetter,
+        capsKeys = isLetter,
     )
 
     private fun char(c: Char) = SessionKey.char(c.code)
@@ -111,6 +124,17 @@ class HardwareKeyTest {
         assertFalse(SessionKey.isLatin { _, _ -> 0 })
         // Turkish Q has ı on the I key and is still a Latin layout.
         assertTrue(SessionKey.isLatin { k, m -> if (k == KeyEvent.KEYCODE_I) 'ı'.code else us.at(k, m) })
+    }
+
+    @Test
+    fun aLayoutIsLatinFromHalfOfItsLetterKeys() {
+        // The first [n] letter keys, A onwards, give Latin letters and the others Thai ones.
+        fun mixed(n: Int) = KeyChars { k, m -> if (k < KeyEvent.KEYCODE_A + n) us.at(k, m) else kedmanee.at(k, m) }
+        assertTrue(SessionKey.isLatin(mixed(13)))
+        assertFalse(SessionKey.isLatin(mixed(12)))
+        // A layout that only has a few Latin letters is read by position, the others too.
+        assertEquals(HardwareKey(char('z'), byPosition = true), SessionKey.hardware(KeyEvent.KEYCODE_Z, 0, mixed(12), us))
+        assertEquals(HardwareKey(char('ผ'), byPosition = false), SessionKey.hardware(KeyEvent.KEYCODE_Z, 0, mixed(13), us))
     }
 
     @Test
@@ -191,8 +215,10 @@ class HardwareKeyTest {
     fun modifierAndLockKeysAloneNeverReachTheSession() {
         for (keyCode in listOf(
             KeyEvent.KEYCODE_SHIFT_LEFT, KeyEvent.KEYCODE_SHIFT_RIGHT, KeyEvent.KEYCODE_CTRL_LEFT,
-            KeyEvent.KEYCODE_ALT_LEFT, KeyEvent.KEYCODE_ALT_RIGHT, KeyEvent.KEYCODE_META_LEFT,
-            KeyEvent.KEYCODE_CAPS_LOCK, KeyEvent.KEYCODE_NUM_LOCK, KeyEvent.KEYCODE_FUNCTION,
+            KeyEvent.KEYCODE_CTRL_RIGHT, KeyEvent.KEYCODE_ALT_LEFT, KeyEvent.KEYCODE_ALT_RIGHT,
+            KeyEvent.KEYCODE_META_LEFT, KeyEvent.KEYCODE_META_RIGHT, KeyEvent.KEYCODE_SYM,
+            KeyEvent.KEYCODE_NUM, KeyEvent.KEYCODE_FUNCTION, KeyEvent.KEYCODE_CAPS_LOCK,
+            KeyEvent.KEYCODE_NUM_LOCK, KeyEvent.KEYCODE_SCROLL_LOCK,
         )) {
             assertNull(SessionKey.hardware(keyCode, 0, kedmanee, us))
             assertNull(SessionKey.hardware(keyCode, shift or caps, us, us))
@@ -203,6 +229,18 @@ class HardwareKeyTest {
     fun altGrAndTheKeypadGoByTheLayoutItself() {
         // AltGr picks the layout's own third character: Kedmanee has none on K.
         assertEquals(HardwareKey(SessionKey.OTHER, byPosition = false), SessionKey.hardware(KeyEvent.KEYCODE_K, altGr, kedmanee, us))
+        // Nor on C or S, where the US layout has one with Alt (ç, ß): read by position, AltGr
+        // on a Thai keyboard would type those.
+        assertEquals('ç'.code, us.at(KeyEvent.KEYCODE_C, altGr))
+        for (keyCode in listOf(KeyEvent.KEYCODE_C, KeyEvent.KEYCODE_S)) {
+            assertEquals(HardwareKey(SessionKey.OTHER, byPosition = false), SessionKey.hardware(keyCode, altGr, kedmanee, us))
+            assertEquals(
+                HardwareKey(SessionKey.OTHER, byPosition = false),
+                SessionKey.hardware(keyCode, altGr or shift, kedmanee, us),
+            )
+        }
+        // On the US layout itself AltGr gives what that layout has there.
+        assertEquals(HardwareKey(char('ç'), byPosition = false), SessionKey.hardware(KeyEvent.KEYCODE_C, altGr, us, us))
         // The keypad is no part of the main block: a digit with Num Lock, else no character.
         assertEquals(
             HardwareKey(char('2'), byPosition = false),
@@ -236,6 +274,97 @@ class HardwareKeyTest {
     fun anotherScriptsLayoutIsReadByPositionToo() {
         assertEquals("kon", typed(russian, "kon"))
         assertEquals(HardwareKey(char('k'), byPosition = true), SessionKey.hardware(KeyEvent.KEYCODE_K, 0, russian, us))
+    }
+
+    // ---- What the service does with the key ([SessionKey.route]) ------------------------------
+
+    private fun routed(keyCode: Int, own: KeyChars, composes: Boolean, keyEvents: Boolean = false, meta: Int = 0) =
+        SessionKey.route(SessionKey.hardware(keyCode, meta, own, us), composes, keyEvents)
+
+    @Test
+    fun whereTheFieldComposesEveryKeyGoesToTheSession() {
+        // A key of the keyboard's own layout is passed on when the session does not take it.
+        assertEquals(HardwareStep.ToSession(char('k'), typed = 0), routed(KeyEvent.KEYCODE_K, us, composes = true))
+        assertEquals(HardwareStep.ToSession(SessionKey.SPACE, typed = 0), routed(KeyEvent.KEYCODE_SPACE, kedmanee, composes = true))
+        // A key read by position is typed by the service then: the app would read it as Thai.
+        assertEquals(HardwareStep.ToSession(char('k'), typed = 'k'.code), routed(KeyEvent.KEYCODE_K, kedmanee, composes = true))
+        assertEquals(HardwareStep.ToSession(char('.'), typed = '.'.code), routed(KeyEvent.KEYCODE_PERIOD, kedmanee, composes = true))
+    }
+
+    @Test
+    fun whereNothingComposesAThaiLayoutStillTypesLatin() {
+        // Plain Latin, a password, a number: the keys of the main block are typed by position.
+        assertEquals(HardwareStep.Type('k'.code), routed(KeyEvent.KEYCODE_K, kedmanee, composes = false))
+        assertEquals(HardwareStep.Type('K'.code), routed(KeyEvent.KEYCODE_K, kedmanee, composes = false, meta = shift))
+        // The Thai digit row has no digits: its 1 key gives ๅ.
+        assertEquals('ๅ'.code, kedmanee.at(KeyEvent.KEYCODE_1, 0))
+        assertEquals(HardwareStep.Type('1'.code), routed(KeyEvent.KEYCODE_1, kedmanee, composes = false))
+        assertEquals(HardwareStep.Type('/'.code), routed(KeyEvent.KEYCODE_SLASH, kedmanee, composes = false))
+        assertEquals(HardwareStep.Type('k'.code), routed(KeyEvent.KEYCODE_K, russian, composes = false))
+        // Every other key is the app's: named keys, chords, the keypad, AltGr.
+        for (keyCode in listOf(KeyEvent.KEYCODE_SPACE, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_DEL, KeyEvent.KEYCODE_TAB, KeyEvent.KEYCODE_F5)) {
+            assertEquals(HardwareStep.PassOn, routed(keyCode, kedmanee, composes = false))
+        }
+        assertEquals(HardwareStep.PassOn, routed(KeyEvent.KEYCODE_V, kedmanee, composes = false, meta = KeyEvent.META_CTRL_ON))
+        assertEquals(HardwareStep.PassOn, routed(KeyEvent.KEYCODE_NUMPAD_2, kedmanee, composes = false, meta = numLock))
+        assertEquals(HardwareStep.PassOn, routed(KeyEvent.KEYCODE_C, kedmanee, composes = false, meta = altGr))
+    }
+
+    @Test
+    fun whereNothingComposesALatinLayoutsKeysAreTheApps() {
+        for (own in listOf(us, azerty)) {
+            assertEquals(HardwareStep.PassOn, routed(KeyEvent.KEYCODE_K, own, composes = false))
+            assertEquals(HardwareStep.PassOn, routed(KeyEvent.KEYCODE_1, own, composes = false))
+        }
+    }
+
+    @Test
+    fun anEditorThatTakesKeyEventsGetsEveryKeyAsItIs() {
+        for (composes in listOf(true, false)) {
+            assertEquals(HardwareStep.PassOn, routed(KeyEvent.KEYCODE_K, kedmanee, composes, keyEvents = true))
+            assertEquals(HardwareStep.PassOn, routed(KeyEvent.KEYCODE_K, us, composes, keyEvents = true))
+        }
+    }
+
+    @Test
+    fun aModifierAloneIsTheApps() {
+        assertEquals(HardwareStep.PassOn, routed(KeyEvent.KEYCODE_SHIFT_LEFT, kedmanee, composes = true))
+        assertEquals(HardwareStep.PassOn, routed(KeyEvent.KEYCODE_CAPS_LOCK, kedmanee, composes = false))
+    }
+
+    // ---- Key-up follows key-down ([TakenKeys]) -------------------------------------------------
+
+    @Test
+    fun theKeyUpOfATakenKeyDownIsTakenOnce() {
+        val keys = TakenKeys()
+        keys.down(KeyEvent.KEYCODE_ENTER, taken = true)
+        // Whatever happens in between (the app restarts input, another field takes focus).
+        keys.down(KeyEvent.KEYCODE_K, taken = true)
+        assertTrue(keys.up(KeyEvent.KEYCODE_ENTER))
+        assertTrue(keys.up(KeyEvent.KEYCODE_K))
+        assertFalse(keys.up(KeyEvent.KEYCODE_ENTER))
+    }
+
+    @Test
+    fun theKeyUpOfAKeyDownPassedOnIsPassedOn() {
+        val keys = TakenKeys()
+        keys.down(KeyEvent.KEYCODE_ENTER, taken = false)
+        assertFalse(keys.up(KeyEvent.KEYCODE_ENTER))
+        // A key held and repeating is one key: taken while it composes.
+        keys.down(KeyEvent.KEYCODE_A, taken = true)
+        keys.down(KeyEvent.KEYCODE_A, taken = true)
+        assertTrue(keys.up(KeyEvent.KEYCODE_A))
+        assertFalse(keys.up(KeyEvent.KEYCODE_A))
+    }
+
+    @Test
+    fun aKeyUpThatNeverCameDoesNotTakeALaterOne() {
+        val keys = TakenKeys()
+        // Enter committed a row, and the keyboard went away before the key came up.
+        keys.down(KeyEvent.KEYCODE_ENTER, taken = true)
+        // Later, with no buffer, Enter is the app's: both halves.
+        keys.down(KeyEvent.KEYCODE_ENTER, taken = false)
+        assertFalse(keys.up(KeyEvent.KEYCODE_ENTER))
     }
 
     @Test
