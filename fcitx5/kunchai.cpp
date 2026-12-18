@@ -300,8 +300,10 @@ public:
         virtual_ = false;
         const uint32_t code = key.code();
         const fcitx::KeySym sym = key.sym();
+        // Not Insert: a paste helper sends Shift+Insert there and nothing after it, and a
+        // run left open by it would take the real 1 key, the next keycode, for wtype's.
         const bool startsRun = code == kEscapeCode && sym != FcitxKey_Escape &&
-                               sym != FcitxKey_Caps_Lock;
+                               sym != FcitxKey_Caps_Lock && sym != FcitxKey_Insert;
         if (key.isModifier() && !startsRun) {
             return;
         }

@@ -728,14 +728,21 @@ void testLayouts(Instance *instance, Harness &h) {
         h.expect("1");
         FCITX_ASSERT(h.key(thai(0x0e45, kCode1)));
     }
-    // Every other key there is the first key of a wtype call, whatever it is: a modifier
-    // key (voxtype's wtype -P Shift_L -p Shift_L), Insert with Shift or alone, a letter
-    // with Ctrl, Tab with Alt. The Thai text after it is passed on as sent, also ภ and ถ on
-    // the 4 and 5 keys' keycodes, where Kedmanee has them.
+    // Nor does Insert: Omarchy's emoji picker and clipboard history send Shift+Insert on
+    // keycode 9 and stop, and the 1 key pressed right after a paste is the real keyboard's.
     for (const Key &k :
-         {latin(FcitxKey_Shift_L, 9), latin(FcitxKey_Insert, 9, KeyState::Shift),
-          latin(FcitxKey_Insert, 9), latin(FcitxKey_a, 9, KeyState::Ctrl),
-          latin(FcitxKey_Tab, 9, KeyState::Alt)}) {
+         {latin(FcitxKey_Insert, 9, KeyState::Shift), latin(FcitxKey_Insert, 9)}) {
+        FCITX_ASSERT(!h.key(k)) << k.toString();
+        h.expect("1");
+        FCITX_ASSERT(h.key(thai(0x0e45, kCode1)));
+    }
+    // Every other key there is the first key of a wtype call, whatever it is: a modifier
+    // key (voxtype's wtype -P Shift_L -p Shift_L), a letter with Ctrl, Tab with Alt, Return.
+    // The Thai text after it is passed on as sent, also ภ and ถ on the 4 and 5 keys'
+    // keycodes, where Kedmanee has them.
+    for (const Key &k :
+         {latin(FcitxKey_Shift_L, 9), latin(FcitxKey_a, 9, KeyState::Ctrl),
+          latin(FcitxKey_Tab, 9, KeyState::Alt), latin(FcitxKey_Return, 9)}) {
         FCITX_ASSERT(!h.key(k)) << k.toString();
         passed({{0x0e02, 10}, {0x0e31, 11}, {0x0e1a, 12}, {0x0e20, 13}, {0x0e16, 14}});
         h.expect("2");
@@ -748,10 +755,10 @@ void testLayouts(Instance *instance, Harness &h) {
     passed({{0x0e20, 13}, {0x0e16, 14}});
     h.expect("2");
     FCITX_ASSERT(h.key(th2));
-    // What that costs: Omarchy's emoji picker and clipboard history send Shift+Insert on
-    // keycode 9 and stop, so the 1 key pressed right after a paste is taken for the next
-    // key of that call and gives ๅ. Any other key is read right.
-    FCITX_ASSERT(!h.key(latin(FcitxKey_Insert, 9, KeyState::Shift)));
+    // What a run costs: it has no end in time, so after a call of one key (here Return) the
+    // 1 key, the next keycode, is taken for the next key of that call and gives ๅ. Any
+    // other key is read right.
+    FCITX_ASSERT(!h.key(latin(FcitxKey_Return, 9)));
     FCITX_ASSERT(!h.key(thai(0x0e45, kCode1)));
     typeKeys(h, {thK});
     FCITX_ASSERT(h.preedit() == "k") << h.preedit();
