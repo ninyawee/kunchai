@@ -1,3 +1,5 @@
 [tools]
 worktrunk = "0.85.1"
 cmake = "4.4.5"
+# The Android build (android/): Gradle runs on Java 17.
+java = "temurin-17.0.21+9"
