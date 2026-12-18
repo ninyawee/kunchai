@@ -3,7 +3,9 @@
 //! A Thai syllable, without tone, is an onset, an optional glide (the second consonant of a
 //! cluster), a vowel with a length, and a coda. Thai spelling is turned into these (`thai`),
 //! typed Latin is matched against these (`latin`), and the lexicon stores them (`lexicon`).
-//! Tone is not stored: nobody types it.
+//! A syllable carries no tone and the lexicon stores none. `Tone` names the five tones, and
+//! `thai` works out the tone of each syllable beside it (`thai::parse_ipa_toned`,
+//! `thai::read_respelling_toned`, `thai::g2p_toned`).
 
 use crate::prelude::*;
 use core::fmt;
@@ -140,6 +142,62 @@ sound_enum! {
         Y = "j",
         /// ว, and the glide of เ-า
         W = "w",
+    }
+}
+
+sound_enum! {
+    /// The five tones of Thai, by how the syllable is said, not by the mark it is written with
+    /// (ค่ะ is said falling). The ids are the digits a user types after a syllable. `ipa` gives
+    /// the Chao tone letters of Wiktionary's broad notation.
+    Tone {
+        /// สามัญ
+        Mid = "˧",
+        /// เอก
+        Low = "˨˩",
+        /// โท
+        Falling = "˥˩",
+        /// ตรี
+        High = "˦˥",
+        /// จัตวา
+        Rising = "˩˩˦",
+    }
+}
+
+impl Tone {
+    /// The English name: mid, low, falling, high, rising.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Tone::Mid => "mid",
+            Tone::Low => "low",
+            Tone::Falling => "falling",
+            Tone::High => "high",
+            Tone::Rising => "rising",
+        }
+    }
+
+    /// The Thai name: สามัญ, เอก, โท, ตรี, จัตวา.
+    pub const fn thai_name(self) -> &'static str {
+        match self {
+            Tone::Mid => "สามัญ",
+            Tone::Low => "เอก",
+            Tone::Falling => "โท",
+            Tone::High => "ตรี",
+            Tone::Rising => "จัตวา",
+        }
+    }
+
+    /// Reads the tone letters after a syllable. Besides the broad forms `ipa` gives, the
+    /// narrow notation some Thai-edition entries are typed in writes low ˩, high ˥ and rising
+    /// ˩˥. `None` for anything else, the empty string included.
+    pub fn from_letters(letters: &str) -> Option<Tone> {
+        Some(match letters {
+            "˧" => Tone::Mid,
+            "˨˩" | "˩" => Tone::Low,
+            "˥˩" => Tone::Falling,
+            "˦˥" | "˥" => Tone::High,
+            "˩˩˦" | "˩˥" => Tone::Rising,
+            _ => return None,
+        })
     }
 }
 
@@ -305,6 +363,32 @@ mod tests {
         assert_eq!(Syl::from_bits(12 << 5), None);
         // A short diphthong is not a value `new` can make.
         assert_eq!(Syl::from_bits((Vowel::Ia as u16) << 5), None);
+    }
+
+    #[test]
+    fn tones_have_the_ids_users_type() {
+        let ids: Vec<(u8, &str)> = Tone::ALL.iter().map(|t| (t.id(), t.name())).collect();
+        assert_eq!(
+            ids,
+            [
+                (0, "mid"),
+                (1, "low"),
+                (2, "falling"),
+                (3, "high"),
+                (4, "rising")
+            ]
+        );
+        for &tone in Tone::ALL {
+            assert_eq!(Tone::from_id(tone.id()), Some(tone));
+            assert_eq!(Tone::from_letters(tone.ipa()), Some(tone));
+        }
+        assert_eq!(Tone::from_id(5), None);
+        assert_eq!(Tone::from_letters("˩"), Some(Tone::Low));
+        assert_eq!(Tone::from_letters("˥"), Some(Tone::High));
+        assert_eq!(Tone::from_letters("˩˥"), Some(Tone::Rising));
+        assert_eq!(Tone::from_letters(""), None);
+        assert_eq!(Tone::from_letters("˧˧"), None);
+        assert_eq!(Tone::Falling.thai_name(), "โท");
     }
 
     #[test]
