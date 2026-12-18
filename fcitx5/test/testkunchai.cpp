@@ -458,6 +458,11 @@ void testLayouts(Instance *instance, Harness &h) {
     passed({{0x0e2a, 9}, {0x0e27, 10}, {0x0e31, 11}, {0x0e2a, 9}, {0x0e14, 12},
             {0x0e35, 13}});
     // The first key of the real keyboard after it ends the run and is read by position.
+    h.expect("2");
+    FCITX_ASSERT(h.key(th2));
+    // A new call that starts with the same key as the last one: its next keys are its own.
+    passed({{0x0e2a, 9}, {0x0e27, 10}});
+    passed({{0x0e2a, 9}, {0x0e45, 10}, {'/', 11}});
     typeKeys(h, {thK, thO, thN});
     h.expect("คน");
     FCITX_ASSERT(h.key("space"));

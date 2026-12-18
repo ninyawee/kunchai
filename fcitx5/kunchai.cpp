@@ -1,5 +1,6 @@
 // The kunchai input method for fcitx5. It maps fcitx keys to session keys and renders the
 // session's view; every input decision is made by the Rust session behind kunchai.h.
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -275,20 +276,22 @@ constexpr uint32_t kEscapeCode = 9;
 // keycode up from the Escape key's (9, 10, 11, ...) and a key it has sent before the same
 // keycode again. So a key other than Escape on keycode 9, without a shortcut modifier,
 // starts a run of virtual keys, and the run goes on while each key is either what the run
-// put on that keycode or a new key on the next one. Any other key ends it. Insert does not
-// start a run: Omarchy's emoji picker and clipboard history send Shift+Insert there and
-// stop, and the run would take the 1 key typed next for one of theirs. The keys of a run
-// go by keysym and leave the guess alone.
+// put on that keycode or a new key on the next one. Any other key ends it. A key on keycode
+// 9 that repeats a run's first key may be that run's or the first of a new call, so both
+// runs are kept until a key fits only one. Insert does not start a run: Omarchy's emoji
+// picker and clipboard history send Shift+Insert there and stop, and the run would take
+// the 1 key typed next for one of theirs. The keys of a run go by keysym and leave the
+// guess alone.
 //
 // The other keys set the guess:
-// - a Thai character: read by position from now on when one of the layouts gives it at that
-//   key, not when none does;
+// - a Thai character at a key where one of the layouts gives it: read by position from now
+//   on;
 // - a Latin letter on a key of the main block: not read by position (no Thai layout has
 //   one);
 // - everything else says nothing: digits and punctuation (a Thai key can give a slash, and
 //   QWERTZ, AZERTY and Dvorak put punctuation where neither US QWERTY nor Thai has it),
-//   characters of other scripts, keys with no character, and keys with AltGr (which gives
-//   Greek letters on most European layouts) or a shortcut modifier.
+//   characters of other scripts, Thai elsewhere, keys with no character, and keys with
+//   AltGr (which gives Greek letters on most European layouts) or a shortcut modifier.
 class LayoutGuess {
 public:
     void observe(const fcitx::Key &key, const PositionalLayouts &layouts) {
@@ -302,23 +305,33 @@ public:
             held.testAny(kChordStates) || held.test(fcitx::KeyState::Mod5);
         const uint32_t code = key.code();
         const fcitx::KeySym sym = key.sym();
-        if (code == kEscapeCode && !chord && sym != FcitxKey_Escape &&
-            sym != FcitxKey_Caps_Lock && sym != FcitxKey_Insert) {
-            run_.assign(1, sym);
+        const bool startsRun = code == kEscapeCode && !chord &&
+                               sym != FcitxKey_Escape &&
+                               sym != FcitxKey_Caps_Lock && sym != FcitxKey_Insert;
+        // Keep the runs this key continues, extended by it if it is new, each once.
+        std::vector<Run> kept;
+        for (Run &run : runs_) {
+            if (continues(run, code, sym) &&
+                std::find(kept.begin(), kept.end(), run) == kept.end()) {
+                kept.push_back(std::move(run));
+            }
+        }
+        if (startsRun && std::find(kept.begin(), kept.end(), Run{sym}) == kept.end()) {
+            kept.push_back(Run{sym});
+        }
+        runs_ = std::move(kept);
+        if (!runs_.empty()) {
             virtual_ = true;
             return;
         }
-        if (continuesRun(code, sym)) {
-            virtual_ = true;
-            return;
-        }
-        run_.clear();
         if (chord) {
             return;
         }
         const uint32_t c = fcitx::Key::keySymToUnicode(sym);
         if (isThai(c)) {
-            positional_ = layouts.gives(code, held, c);
+            if (layouts.gives(code, held, c)) {
+                positional_ = true;
+            }
         } else if (isLatinLetter(c) && usCharAt(code, fcitx::KeyStates()) != 0) {
             positional_ = false;
         }
@@ -330,16 +343,19 @@ public:
     bool positionalBefore() const { return positionalBefore_; }
 
 private:
-    bool continuesRun(uint32_t code, fcitx::KeySym sym) {
-        if (run_.empty() || code < kEscapeCode) {
+    // The keysyms of a virtual keyboard's run, by keycode from kEscapeCode.
+    using Run = std::vector<fcitx::KeySym>;
+
+    static bool continues(Run &run, uint32_t code, fcitx::KeySym sym) {
+        if (code < kEscapeCode) {
             return false;
         }
         const size_t i = code - kEscapeCode;
-        if (i < run_.size()) {
-            return run_[i] == sym;
+        if (i < run.size()) {
+            return run[i] == sym;
         }
-        if (i == run_.size()) {
-            run_.push_back(sym);
+        if (i == run.size()) {
+            run.push_back(sym);
             return true;
         }
         return false;
@@ -348,8 +364,8 @@ private:
     bool positional_ = false;
     bool positionalBefore_ = false;
     bool virtual_ = false;
-    // The keysyms of the current virtual run, by keycode from kEscapeCode; empty for none.
-    std::vector<fcitx::KeySym> run_;
+    // The runs the keys so far may belong to; empty when the last key was not virtual.
+    std::vector<Run> runs_;
 };
 
 struct EngineDeleter {
