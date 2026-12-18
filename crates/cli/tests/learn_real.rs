@@ -5,9 +5,9 @@
 //! no file made beforehand. Run with `--nocapture` to see the counts.
 
 use kunchai_cli::eval;
-use kunchai_core::convert::{Candidate, Conversion, Convert};
+use kunchai_core::convert::{Candidate, Conversion, Convert, LeftContext};
 use kunchai_core::engine::Engine;
-use kunchai_core::session::{Key, Session};
+use kunchai_core::session::{self, Key, Session};
 use kunchai_lexgen::{Settings, write_lexicon};
 use std::path::PathBuf;
 use std::sync::OnceLock;
@@ -121,29 +121,33 @@ fn at_a_boundary(letters: &str, at: &[usize], spelling: &str) -> bool {
         .any(|(start, _)| at.contains(&start) && at.contains(&(start + spelling.len())))
 }
 
-/// What a pick was of: a one-word reading of the whole buffer, a reading of several words, or
-/// one word at the start of the buffer.
-const KINDS: [&str; 3] = [
+/// What a pick was of: a one-word reading of the whole buffer, a reading of several words,
+/// one word at the start of the buffer, or a completion (a reading whose last word is not
+/// typed to its end).
+const KINDS: [&str; 4] = [
     "whole buffer, one word",
     "whole buffer, several words",
     "start of the buffer",
+    "completion",
 ];
 
 #[derive(Default)]
 struct Outcome {
     /// Rows picked, of each kind.
-    picked: [usize; 3],
+    picked: [usize; 4],
     /// Rows of the whole buffer that are not first after two picks.
     whole_late: Vec<String>,
+    /// Completions that are not the first row after two picks.
+    completion_late: Vec<String>,
     /// Start rows whose word does not begin the first row after two picks.
     start_late: Vec<String>,
     /// Start rows that are not the first row of their own letters typed alone.
     start_not_own: Vec<String>,
     /// Other pieces whose first row changed, by the kind of pick.
-    moved: [usize; 3],
+    moved: [usize; 4],
     /// Of those, the ones whose first reading holds no taught spelling at its own word
     /// boundaries, by the kind of pick, and some of them.
-    inside: [usize; 3],
+    inside: [usize; 4],
     inside_lines: Vec<String>,
     /// Rows after whose first pick the first row is neither the old first row nor the row.
     third: Vec<String>,
@@ -151,12 +155,13 @@ struct Outcome {
 
 impl Outcome {
     fn add(&mut self, other: Outcome) {
-        for kind in 0..3 {
+        for kind in 0..KINDS.len() {
             self.picked[kind] += other.picked[kind];
             self.moved[kind] += other.moved[kind];
             self.inside[kind] += other.inside[kind];
         }
         self.whole_late.extend(other.whole_late);
+        self.completion_late.extend(other.completion_late);
         self.start_late.extend(other.start_late);
         self.start_not_own.extend(other.start_not_own);
         self.inside_lines.extend(other.inside_lines);
@@ -209,12 +214,20 @@ fn run(
         session.reset();
         let now = engine.convert(piece, &left);
         let first = now.full.first();
+        let completion = fresh.completions.iter().any(|row| row.text == *text);
         let kind = match fresh.full.iter().find(|row| row.text == *text) {
             Some(row) => {
                 if first.is_none_or(|first| first.text != *text) {
                     outcome.whole_late.push(format!("{piece} {text}"));
                 }
                 usize::from(row.words.len() > 1)
+            }
+            None if completion => {
+                let (rows, _) = session::rows(piece, now.clone());
+                if rows[0].text != *text {
+                    outcome.completion_late.push(format!("{piece} {text}"));
+                }
+                3
             }
             None => {
                 let row =
@@ -328,6 +341,11 @@ fn report(prev: Option<&str>, outcome: &Outcome) {
         some(&outcome.whole_late)
     );
     eprintln!(
+        "  completions not first: {}\n    {}",
+        outcome.completion_late.len(),
+        some(&outcome.completion_late)
+    );
+    eprintln!(
         "  start rows not leading: {}\n    {}",
         outcome.start_late.len(),
         some(&outcome.start_late)
@@ -354,16 +372,28 @@ fn report(prev: Option<&str>, outcome: &Outcome) {
 /// whole rows all first, 875 start rows all first for their letters, and 395 other pieces
 /// moved whose first reading held the taught letters inside a word, against about 2,170
 /// before start rows were limited to their own letters. A first pick put a third text first after
-/// 20 picks before, and after none now.
+/// 20 picks before, and after none now. With completions on the first page (2026-12-18):
+/// 3,460 whole rows and 686 completions, all first after two picks, 818 start rows all first
+/// for their letters, and 288 pieces moved with the letters inside a word.
 #[test]
 fn a_first_page_row_picked_twice_is_first_where_it_was_taught_and_moves_little_else() {
     let outcome = measure(None);
     report(None, &outcome);
-    assert!(outcome.picked[0] + outcome.picked[1] > 4000 && outcome.picked[2] > 800);
+    assert!(outcome.picked[0] + outcome.picked[1] > 3000 && outcome.picked[2] > 700);
+    assert!(
+        outcome.picked[3] > 500,
+        "{} completions picked",
+        outcome.picked[3]
+    );
     assert!(
         outcome.whole_late.is_empty(),
         "CAUSE: {} rows of the whole buffer are not first after two picks",
         outcome.whole_late.len()
+    );
+    assert!(
+        outcome.completion_late.is_empty(),
+        "CAUSE: {} completions are not the first row after two picks",
+        outcome.completion_late.len()
     );
     assert!(
         outcome.start_not_own.is_empty(),
@@ -390,7 +420,7 @@ fn a_first_page_row_picked_twice_is_first_where_it_was_taught_and_moves_little_e
 
 /// Ratchets on the counts above, as measured.
 const INSIDE_AFTER_START: usize = 18;
-const INSIDE_ALL: usize = 395;
+const INSIDE_ALL: usize = 288;
 
 /// The same after ไป, for the report: `--ignored --nocapture`. Words picked from the start
 /// of the buffer that begin no reading of it have no lift and so are not first for their
@@ -400,4 +430,57 @@ const INSIDE_ALL: usize = 395;
 fn the_same_after_a_word() {
     let outcome = measure(Some("pai"));
     report(Some("pai"), &outcome);
+}
+
+/// The rows a session shows for `latin` after `left`, the raw Latin row left out.
+fn shown(engine: &Engine, latin: &str, left: &LeftContext) -> Vec<String> {
+    let (rows, raw_at) = session::rows(latin, engine.convert(latin, left));
+    (rows.into_iter().enumerate())
+        .filter(|(at, _)| *at != raw_at)
+        .map(|(_, row)| row.text)
+        .collect()
+}
+
+/// Docs/spec.md, "Learning": a completion picked once leads the other completions of that
+/// buffer after that word, with the first row as it was; picked twice, it is the first row,
+/// even though a reading spells every letter; and the memory that says so is read back.
+#[test]
+fn a_completion_picked_once_leads_the_completions_and_picked_twice_is_first() {
+    for prev in [None, Some("pai")] {
+        let mut engine = engine();
+        let mut session = Session::new();
+        start_after(&mut session, &mut engine, prev);
+        let left = session.left_context().clone();
+        let (latin, first, want) = ("sawas", "สวัสดิ์", "สวัสดิการ");
+        let before = engine.convert(latin, &left);
+        assert_eq!(before.full[0].text, first, "after {prev:?}");
+        assert_ne!(before.completions[0].text, want, "after {prev:?}");
+
+        type_in(&mut session, &mut engine, latin);
+        assert!(pick_by_digit(&mut session, &mut engine, want));
+        let once = engine.convert(latin, &left);
+        assert_eq!(once.completions[0].text, want, "CAUSE: after {prev:?}");
+        assert_eq!(
+            shown(&engine, latin, &left)[0],
+            first,
+            "CAUSE: one pick put the completion first after {prev:?}"
+        );
+
+        start_after(&mut session, &mut engine, prev);
+        type_in(&mut session, &mut engine, latin);
+        assert!(pick_by_digit(&mut session, &mut engine, want));
+        assert_eq!(
+            shown(&engine, latin, &left)[0],
+            want,
+            "CAUSE: two picks did not put the completion first after {prev:?}"
+        );
+        // The full readings are what they were.
+        assert_eq!(engine.convert(latin, &left).full, before.full);
+
+        let memory = engine.export_memory();
+        assert!(memory.lines().all(|line| line.split('\t').count() == 6));
+        let mut restored = Engine::new(lexicon_bytes()).expect("the lexicon loads");
+        restored.import_memory(&memory);
+        assert_eq!(shown(&restored, latin, &left)[0], want, "after {prev:?}");
+    }
 }

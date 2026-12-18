@@ -96,7 +96,12 @@ fn run_command(
             let loaded = load(&engine, &weights, env, streams.err)?;
             repl(loaded.engine.as_ref(), streams)?;
         }
-        Command::Eval { gold, gate, half } => {
+        Command::Eval {
+            gold,
+            gate,
+            half,
+            completions,
+        } => {
             let mut cases = eval::load(&gold).map_err(Failure::Fatal)?;
             if let Some(half) = half {
                 cases.retain(|case| half.holds(case.line));
@@ -113,6 +118,10 @@ fn run_command(
                 loaded.name
             );
             print::report(&heading, &report, &gates, streams.out)?;
+            if completions {
+                let measure = eval::measure_completions(loaded.engine.as_ref(), &cases);
+                print::completions(&measure, streams.out)?;
+            }
             if gate && !gates.met() {
                 streams.out.flush()?;
                 if let Some(why) = &loaded.missing {
@@ -161,6 +170,8 @@ fn weights_with(changes: &[(String, f32)]) -> Result<Weights, String> {
             "end_weight" => &mut weights.end_weight,
             "memory_margin" => &mut weights.memory_margin,
             "memory_once" => &mut weights.memory_once,
+            "complete_cost" => &mut weights.complete_cost,
+            "complete_syllable_cost" => &mut weights.complete_syllable_cost,
             other => return Err(format!("`--weight`: Weights has no field `{other}`")),
         };
         *field = *value;
