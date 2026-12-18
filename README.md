@@ -83,16 +83,25 @@ cargo run --release -p kunchai-cli -- repl --lexicon data/lexicon.bin
 
 ## Android
 
-`android/` is the Android app: a Kotlin input method over the same Rust core, reached through `crates/ffi` and one JNI file. It is being built; for now the app opens the engine and shows the lexicon it loaded, and the keyboard comes next. It asks for no network permission and keeps your memory on the phone.
+`android/` is the Android app: a Kotlin input method over the same Rust core, reached through `crates/ffi` and one JNI file. It is a touch keyboard with a number row (a digit after a syllable is its tone, as on the desktop), the candidates in a strip above the keys, a symbols page, a key that switches to plain Latin and a globe key for your other keyboards, and a setup screen in English or Thai. It asks for no network permission and keeps your memory on the phone. What each key does and what is not there yet are in `docs/spec.md`, "Android shell".
 
 You need the Android SDK with `platforms;android-35`, `build-tools;35.0.0`, `ndk;27.1.12297006` and `cmake;3.22.1` (for the emulator test also `platform-tools`, `emulator`, `cmdline-tools` and `system-images;android-35;google_apis;x86_64`), Java 17 (`mise.toml` pins it), and the Rust targets `aarch64-linux-android` and `x86_64-linux-android` (`rustup target add` them). Gradle finds the SDK through `ANDROID_HOME` or `sdk.dir` in `android/local.properties`, and cargo on the `PATH`, or through `kunchai.cargo=<path>` in `android/local.properties` (not committed).
 
 ```sh
-cd android && ./gradlew assembleDebug lint   # builds cargo's library, the lexicon and the APK
-ops/android-test.sh                          # the same, then the bridge test on a private emulator
+cd android && ./gradlew assembleDebug lint test   # builds cargo's library, the lexicon and the APK; lint; JVM tests
+ops/android-test.sh                               # the same, then the bridge and typing tests on a private emulator
 ```
 
-One Gradle command builds everything: it runs cargo for both Android targets and `kunchai-lexgen` for the lexicon, which the APK carries as a separate file. `ops/android-test.sh` keeps every Android tool private to the checkout (its AVD, adb keys and debug keystore under `target/android-home`, its own adb server on port 5038), boots a headless emulator on port 5584 when none is running, refuses any device that is not that emulator, and prints PASS or FAIL per case.
+To put it on your phone, turn on USB debugging (Settings, About phone, tap Build number seven times, then Developer options), plug the phone in and:
+
+```sh
+adb devices                                                        # the phone should be listed
+adb install -r android/app/build/outputs/apk/debug/app-debug.apk   # the debug build, org.saacoop.kunchai.debug
+```
+
+Then open kunchai on the phone and follow its three steps: turn kunchai on in the system's keyboard list (Android warns that a keyboard can read what you type; kunchai has no internet access), choose it as the keyboard in use, and try it in the field below. The same can be done from the computer with `adb shell ime enable org.saacoop.kunchai.debug/org.saacoop.kunchai.KunchaiIme` and `adb shell ime set` with the same name. The debug build answers a debug broadcast that only adb's shell can send (the tests read the keys' positions with it); there is no release signing set up yet.
+
+One Gradle command builds everything: it runs cargo for both Android targets and `kunchai-lexgen` for the lexicon, which the APK carries as a separate file. `ops/android-test.sh` keeps every Android tool private to the checkout (its AVD, adb keys and debug keystore under `target/android-home`, its own adb server on port 5038), boots a headless emulator on port 5584 when none is running, refuses any device that is not that emulator, and prints PASS or FAIL per case. Its typing cases change the emulator's rotation and dark mode and clear the app's memory.
 
 ## How it is built
 

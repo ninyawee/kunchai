@@ -30,7 +30,11 @@ If your change does not fit a row, stop and ask. Do not make a second place for 
 | The command line | `crates/cli/` | shell |
 | The C ABI, including whether a session learns; where the lexicon is looked for; the user's memory file | `crates/ffi/` (the command line reads the lexicon file it is given itself) | shell |
 | The fcitx5 addon, its `.conf` files and its tests | `fcitx5/` | shell |
-| The Android app: its Gradle build (which runs cargo and `kunchai-lexgen`), the JNI file over the C ABI, the one Kotlin door to it (`Kunchai.kt`), the lexicon's copy on the phone, the keyboard and setup screen, and the bridge test | `android/` | shell |
+| The Android app: its Gradle build (which runs cargo and `kunchai-lexgen`), the JNI file over the C ABI, the one Kotlin door to it (`Kunchai.kt`), the lexicon's copy on the phone | `android/` (`android/app/build.gradle.kts`, `src/main/cpp/`, `Kunchai.kt`, `Lexicon.kt`) | shell |
+| The Android input method service: which field gets what (`Field.kt`), how the editor follows the session and how the editor's own changes are told from the keyboard's (`EditorTracker.kt`), when memory is saved, the hardware keyboard | `android/app/src/main/java/org/saacoop/kunchai/KunchaiIme.kt`, `Field.kt`, `EditorTracker.kt`, `res/xml/method.xml` | shell |
+| The touch keyboard: which key is where (`KeyboardLayout.kt`), every size and colour (`KeyboardStyle.kt`), drawing, touch and the candidate strip (`KeyboardView.kt`) | `android/app/src/main/java/org/saacoop/kunchai/Keyboard*.kt` | shell |
+| The setup screen and the app's words in English and Thai | `android/app/src/main/java/org/saacoop/kunchai/MainActivity.kt`, `MarkdownText.kt`, `android/app/src/main/res/values*/strings.xml` | shell |
+| The Android tests: JVM unit tests, the bridge and multi-touch test, and the debug-only fields and key dump the typing cases use | `android/app/src/test/`, `android/app/src/androidTest/`, `android/app/src/debug/` | shell |
 | Building and testing the Android app on a private emulator | `ops/android-test.sh` | shell |
 | Installing on a machine | `ops/` | shell |
 | The evaluation gates, the completion measure, the tone measure, and the user examples not met yet | `crates/cli/src/eval.rs` | shell |
@@ -50,7 +54,7 @@ If your change does not fit a row, stop and ask. Do not make a second place for 
 |---|---|---|
 | core | `crates/core/` | `cargo test -p kunchai-core`, `cargo build -p kunchai-core --lib --target x86_64-unknown-none` (a target with no standard library), and `cargo build -p kunchai-core --target wasm32-unknown-unknown` |
 | data | `crates/lexgen/`, `data/` | `cargo test -p kunchai-lexgen`, which builds the lexicon twice and compares the bytes (`tests/build.rs`) |
-| shell | `crates/cli/`, `crates/ffi/`, `fcitx5/`, `android/`, `ops/` | `cargo test -p kunchai-cli -p kunchai-ffi`, `ctest --test-dir fcitx5/build`, `./gradlew assembleDebug lint` in `android/`, and, run by hand before a change lands: `ops/test-install.sh <empty dir>` for `ops/` (CI does not run it: it needs an ordinary user, and the addon job runs as root) and `ops/android-test.sh` for `android/` (CI does not run it: it needs the Android SDK and KVM) |
+| shell | `crates/cli/`, `crates/ffi/`, `fcitx5/`, `android/`, `ops/` | `cargo test -p kunchai-cli -p kunchai-ffi`, `ctest --test-dir fcitx5/build`, `./gradlew assembleDebug lint test` in `android/`, and, run by hand before a change lands: `ops/test-install.sh <empty dir>` for `ops/` (CI does not run it: it needs an ordinary user, and the addon job runs as root) and `ops/android-test.sh` for `android/` (CI does not run it: it needs the Android SDK and KVM) |
 | ops | the workspace root, `ci/`, `.github/` | `cargo test -p guard` |
 
 ## Rules
