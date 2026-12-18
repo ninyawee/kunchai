@@ -265,7 +265,12 @@ impl Convert for Engine {
     /// a reading that is neither `over` nor `picked`. No entry is lifted past
     /// `UserMemory::MAX_LIFT`.
     ///
-    /// Without `over`, the engine compares `picked` with its own first reading of `latin`:
+    /// A completion is compared with the other completions of the buffer: it is lifted until
+    /// it leads them, and it is counted even when it does already, since a completion picked
+    /// twice is shown before the readings that spell every letter (`Conversion::completion_first`). A
+    /// row picked over a completion shown first that way is always learned.
+    ///
+    /// Without `over`, the engine compares `picked` with its own first row for `latin`:
     /// a row that already leads teaches nothing, and with no reading at all every word of
     /// `picked` is remembered. A word the lexicon does not have, or whose range does not
     /// lie in `latin`, is not remembered.
@@ -285,9 +290,17 @@ impl Convert for Engine {
             || (picked.words.first())
                 .is_some_and(|word| self.decoder().begins_a_reading(latin, word));
         // A completion that leads the other completions is still counted: picked twice, it
-        // goes before the readings that spell every letter.
-        let completion = completion_in(&self.convert(latin, left), picked).is_some();
-        if readable && !completion && self.behind(latin, left, picked) == Standing::Leads {
+        // goes before the readings that spell every letter. And a reading picked over a
+        // completion that was put first that way is learned whatever its cost, so that the
+        // completion's entries are forgotten.
+        let conversion = self.convert(latin, left);
+        let completion = completion_in(&conversion, picked).is_some();
+        let settled = conversion.completion_first;
+        if readable
+            && !completion
+            && !settled
+            && self.behind(latin, left, picked) == Standing::Leads
+        {
             return;
         }
         let own;

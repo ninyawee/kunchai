@@ -482,5 +482,15 @@ fn a_completion_picked_once_leads_the_completions_and_picked_twice_is_first() {
         let mut restored = Engine::new(lexicon_bytes()).expect("the lexicon loads");
         restored.import_memory(&memory);
         assert_eq!(shown(&restored, latin, &left)[0], want, "after {prev:?}");
+
+        // Picking the old first row once over it puts that back first.
+        start_after(&mut session, &mut engine, prev);
+        type_in(&mut session, &mut engine, latin);
+        assert!(pick_by_digit(&mut session, &mut engine, first));
+        assert_eq!(
+            shown(&engine, latin, &left)[0],
+            first,
+            "CAUSE: a pick over a completion put first did not undo it after {prev:?}"
+        );
     }
 }
