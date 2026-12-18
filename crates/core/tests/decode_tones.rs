@@ -580,7 +580,7 @@ fn a_word_that_shares_its_final_across_a_digit_is_no_row_of_the_start() {
 }
 
 #[test]
-fn a_pick_across_a_digit_is_remembered_as_the_same_pick_without_it() {
+fn a_pick_across_a_digit_is_remembered_as_the_same_pick_with_the_final_written_before_it() {
     let picked = |latin: &str| {
         let mut engine = yesterday_today().engine();
         pick(&mut engine, latin, "วานนี้");
@@ -588,6 +588,7 @@ fn a_pick_across_a_digit_is_remembered_as_the_same_pick_without_it() {
         engine
     };
     let toned = picked("wa0nee3");
+    let written = picked("wan0nee3");
     let plain = picked("wanee");
     // The same entries: the letters, the word before and the word. How much each lifts
     // depends on how far behind the pick was, which the digits change.
@@ -597,10 +598,12 @@ fn a_pick_across_a_digit_is_remembered_as_the_same_pick_without_it() {
             .collect()
     };
     assert_eq!(entries(&toned), ["nee วาน นี้", "wan  วาน"]);
+    assert_eq!(entries(&toned), entries(&written));
     assert_eq!(entries(&toned), entries(&plain));
     // The first word is lifted at most until it leads the one-word readings of its own
     // letters, which across the digit are the same letters typed alone (`wan0`): it is
-    // lifted as far as without the digit, not left at nothing.
+    // lifted as far as with the final written before the digit, not left at nothing. Here
+    // the tone settles nothing among those readings, so that is also as far as without it.
     let lift = |engine: &Engine| -> u32 {
         (engine.export_memory().lines())
             .find(|line| line.starts_with("wan\t"))
@@ -609,12 +612,41 @@ fn a_pick_across_a_digit_is_remembered_as_the_same_pick_without_it() {
             .expect("an entry for wan")
     };
     assert!(lift(&plain) > 0);
+    assert_eq!(lift(&toned), lift(&written));
     assert_eq!(lift(&toned), lift(&plain));
-    // Both now lead with it, with the digits and without.
-    for engine in [&toned, &plain] {
+    // All now lead with it, with the digits and without.
+    for engine in [&toned, &written, &plain] {
         assert_eq!(first(engine, "wanee"), "วานนี้");
         assert_eq!(first(engine, "wa0nee3"), "วานนี้");
     }
+}
+
+#[test]
+fn a_pick_across_a_digit_is_bounded_by_its_first_word_typed_alone_with_the_digit() {
+    // `kan` reads ก้าน first, `kan0` กัน: the tone settles which word leads those letters.
+    let lex = || {
+        Lex::new()
+            .word("ก้าน", "ka:n3", 900)
+            .word("กัน", "kan0", 300)
+            .word("กา", "ka:0", 800)
+            .word("นะ", "na3", 700)
+    };
+    assert_eq!(full(&lex().engine(), "kan")[0], "ก้าน");
+    assert_eq!(full(&lex().engine(), "kan0")[0], "กัน");
+    let lift = |latin: &str| -> u32 {
+        let mut engine = lex().engine();
+        assert_ne!(first(&engine, latin), "กันนะ", "{latin}");
+        pick(&mut engine, latin, "กันนะ");
+        (engine.export_memory().lines())
+            .find(|line| line.starts_with("kan\t"))
+            .and_then(|line| line.split('\t').nth(4))
+            .and_then(|lift| lift.parse().ok())
+            .expect("an entry for kan")
+    };
+    // กัน already leads `kan0`, the letters it is typed with alone across the digit, so the
+    // pick at `ka0na3` lifts it by nothing; the same pick at `kana` must lift it past ก้าน.
+    assert_eq!(lift("ka0na3"), 0);
+    assert!(lift("kana") > 0);
 }
 
 #[test]
