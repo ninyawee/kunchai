@@ -2,8 +2,9 @@
 
 use super::pipeline::{Counts, ExtraRow, Sources, WiktionaryRow};
 use crate::tsv;
+use kunchai_core::phon::Tone;
 
-pub const EXTRA_HEADER: &str = "word\tipa\tformal\tcasual\tnote";
+pub const EXTRA_HEADER: &str = "word\tipa\ttones\tformal\tcasual\tnote";
 const WORDS_HEADER: &str = "word\ttag";
 const WIKTIONARY_HEADER: &str = "word\tedition\tn\trespelling\tipa\ttags";
 const VOLUBILIS_HEADER: &str = "word\trespelling";
@@ -85,8 +86,9 @@ pub fn parse(texts: &Texts) -> Result<Sources, String> {
         sources.extra.push(ExtraRow {
             word: row[0].to_string(),
             ipa: row[1].to_string(),
-            formal: tsv::count("extra.tsv", row[2])?,
-            casual: tsv::count("extra.tsv", row[3])?,
+            tones: tones(row[0], row[2])?,
+            formal: tsv::count("extra.tsv", row[3])?,
+            casual: tsv::count("extra.tsv", row[4])?,
         });
     }
     for row in tsv::parse("wiktionary.tsv", &texts.wiktionary, WIKTIONARY_HEADER)? {
@@ -121,6 +123,22 @@ pub fn parse(texts: &Texts) -> Result<Sources, String> {
     Ok(sources)
 }
 
+/// The `tones` field of an `extra.tsv` row: one digit for each syllable, as they are typed
+/// (`kunchai_core::phon::Tone::id`), or empty.
+fn tones(word: &str, field: &str) -> Result<Vec<Tone>, String> {
+    field
+        .bytes()
+        .map(|digit| {
+            digit
+                .checked_sub(b'0')
+                .and_then(Tone::from_id)
+                .ok_or_else(|| {
+                    format!("extra.tsv: the tones `{field}` of `{word}` are not digits 0 to 4")
+                })
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -129,7 +147,9 @@ mod tests {
         Texts {
             words: "word\ttag\nกค\tabbreviation\nกค\tword\nคน\tword\nไทย\tcountry\nไทย\tword\n"
                 .into(),
-            extra: format!("{EXTRA_HEADER}\nป่ะ\t/paʔ˨˩/\t0\t500\tchat question particle\n"),
+            extra: format!(
+                "{EXTRA_HEADER}\nป่ะ\t/paʔ˨˩/\t\t0\t500\tchat question particle\nแชท\t\t3\t0\t0\tchat, said high\n"
+            ),
             wiktionary: "word\tedition\tn\trespelling\tipa\ttags\nคน\ten\t0\tคน\t/kʰon˧/\t\nคุณ\tth\t1\tคุน-นะ-\t/kʰun˧.na˦˥./\tbound,poetic\n".into(),
             volubilis: "word\trespelling\nอนาคต\tอะ-นา-คด\n".into(),
             tnc_unigram: "word\tcount\n\t5\n#candidates\t77\nคน\t10\n".into(),
@@ -146,6 +166,8 @@ mod tests {
         assert_eq!(sources.abbreviations.iter().collect::<Vec<_>>(), ["กค"]);
         assert_eq!(sources.extra[0].word, "ป่ะ");
         assert_eq!(sources.extra[0].casual, 500);
+        assert!(sources.extra[0].tones.is_empty());
+        assert_eq!(sources.extra[1].tones, [Tone::High]);
         assert_eq!(sources.wiktionary[1].tags, ["bound", "poetic"]);
         assert_eq!(sources.wiktionary[0].ipa, "/kʰon˧/");
         assert_eq!(sources.volubilis[0].1, "อะ-นา-คด");
@@ -175,5 +197,10 @@ mod tests {
         let mut bad = texts();
         bad.extra = "word\tipa\n".into();
         assert!(parse(&bad).unwrap_err().contains("extra.tsv"));
+        for tones in ["5", "3a", " 3"] {
+            let mut bad = texts();
+            bad.extra = format!("{EXTRA_HEADER}\nแชท\t\t{tones}\t0\t0\tchat\n");
+            assert!(parse(&bad).unwrap_err().contains("the tones"), "{tones}");
+        }
     }
 }

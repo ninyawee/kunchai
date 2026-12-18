@@ -24,7 +24,7 @@ If your change does not fit a row, stop and ask. Do not make a second place for 
 | The snapshots themselves | `data/sources/` | data |
 | Where each snapshot came from, its date, hash and licence | `data/SOURCES.md` | data |
 | The licence of the data and who must be credited | `data/LICENSE`, `data/ATTRIBUTION.md` | data |
-| Words and readings written by hand | `data/sources/extra.tsv` | data |
+| Words, readings and tones written by hand | `data/sources/extra.tsv` | data |
 | What a right answer is | `eval/gold.tsv` | Ben, or an agent that has not seen the decoder's output for the case |
 | How the evaluation set is laid out and who may change it | `eval/README.md` | Ben, through a pull request |
 | The command line | `crates/cli/` | shell |

@@ -42,7 +42,9 @@
 //! respelling, read by the rules of the script; else the word's own spelling, read by those
 //! rules (`g2p_toned`). A reading composed from dictionary words takes their tones. When two
 //! rows say the same syllables with other tones (เขา rising, and high as it is said in
-//! speech), the reading is given to the sink once for each.
+//! speech), the reading is given to the sink once for each. Last, tones written by hand in
+//! `extra.tsv` (a loan said high where its letters say falling) replace those of every reading
+//! of their word with as many syllables.
 //!
 //! Everything is visited in sorted order, so the same sources give the same calls to the sink.
 
@@ -101,11 +103,14 @@ pub struct WiktionaryRow {
     pub tags: Vec<String>,
 }
 
-/// One row of `extra.tsv`. An empty `ipa` means "read it by rule".
+/// One row of `extra.tsv`. An empty `ipa` means "read it by rule". `tones`, when not empty,
+/// are the tones the word is said with, written by hand for a word whose spelling says other
+/// tones (a loan from English, said high where its letters say low or falling).
 #[derive(Clone, Debug, Default)]
 pub struct ExtraRow {
     pub word: String,
     pub ipa: String,
+    pub tones: Vec<Tone>,
     pub formal: u64,
     pub casual: u64,
 }
@@ -204,6 +209,9 @@ impl Source {
 /// Where the tones of a reading came from, best first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ToneSource {
+    /// Tones written by hand in `extra.tsv` for a word whose spelling says other tones. They
+    /// replace the tones of every reading of the word with as many syllables.
+    ExtraTones,
     /// The tone letters of the Wiktionary IPA the syllables were read from.
     WiktionaryIpa,
     /// The tone letters of an IPA written by hand in `extra.tsv`.
@@ -224,6 +232,7 @@ pub enum ToneSource {
 impl ToneSource {
     pub fn name(self) -> &'static str {
         match self {
+            ToneSource::ExtraTones => "extra.tsv tones, written by hand",
             ToneSource::WiktionaryIpa => "Wiktionary IPA",
             ToneSource::ExtraIpa => "extra.tsv IPA",
             ToneSource::WiktionaryRespelling => "a Wiktionary respelling, by rule",
@@ -747,6 +756,7 @@ pub fn run(
     let mut report = Report::default();
 
     let mut extra: BTreeMap<&str, (u64, u64, Vec<&str>)> = BTreeMap::new();
+    let mut said: BTreeMap<&str, &[Tone]> = BTreeMap::new();
     for row in &sources.extra {
         if !crate::tsv::is_thai_word(&row.word) {
             return Err(format!(
@@ -759,6 +769,9 @@ pub fn run(
         entry.1 += row.casual;
         if !row.ipa.is_empty() {
             entry.2.push(&row.ipa);
+        }
+        if !row.tones.is_empty() && said.insert(&row.word, &row.tones).is_some() {
+            return Err(format!("extra.tsv: `{}` is given tones twice", row.word));
         }
     }
 
@@ -962,6 +975,30 @@ pub fn run(
                 source.insert(word, from);
             }
             None => report.dropped.push((word.to_string(), 0, 0)),
+        }
+    }
+
+    // Tones written by hand replace those of every reading with as many syllables. They come
+    // last and change no reading, so no other word is read differently for them.
+    for (&word, &tones) in &said {
+        let entry = lexicon.get_mut(word).ok_or_else(|| {
+            format!("extra.tsv: `{word}` is given tones but is not in the lexicon")
+        })?;
+        let mut fitted = false;
+        for (reading, tonings) in entry.readings.iter().zip(entry.tones.iter_mut()) {
+            if reading.syls.len() == tones.len() {
+                *tonings = vec![Toned {
+                    tones: tones.to_vec(),
+                    from: ToneSource::ExtraTones,
+                }];
+                fitted = true;
+            }
+        }
+        if !fitted {
+            return Err(format!(
+                "extra.tsv: `{word}` is given {} tones, and no reading of it has as many syllables",
+                tones.len()
+            ));
         }
     }
 

@@ -376,18 +376,21 @@ fn extra_readings_join_the_dictionary_and_stand_alone() {
                 ipa: "/ma/".into(),
                 formal: 0,
                 casual: 5,
+                ..ExtraRow::default()
             },
             ExtraRow {
                 word: "ป่ะ".into(),
                 ipa: "/pa/".into(),
                 formal: 1,
                 casual: 50,
+                ..ExtraRow::default()
             },
             ExtraRow {
                 word: "มั้ย".into(),
                 ipa: String::new(),
                 formal: 0,
                 casual: 9,
+                ..ExtraRow::default()
             },
         ],
         ..Sources::default()
@@ -408,6 +411,7 @@ fn extra_readings_join_the_dictionary_and_stand_alone() {
             ipa: "/?/".into(),
             formal: 0,
             casual: 0,
+            ..ExtraRow::default()
         }],
         ..Sources::default()
     };
@@ -520,6 +524,44 @@ fn tones_come_from_the_best_source_that_has_them() {
     assert_eq!(from(ToneSource::Unknown), 1);
     assert_eq!(report.tone_variants, 0);
     assert!(report.render(0).contains("tones from Wiktionary IPA: 1\n"));
+}
+
+#[test]
+fn tones_written_by_hand_replace_the_spellings_and_change_no_reading() {
+    let base = Sources {
+        words: words(&["ผลิต", "มา"]),
+        wiktionary: vec![wikt("มา", "", "/maa4/", &[])],
+        ..Sources::default()
+    };
+    let (plain, _) = build(&base);
+    let mut said = base.clone();
+    said.extra = vec![ExtraRow {
+        word: "ผลิต".into(),
+        tones: vec![Tone::High, Tone::Falling],
+        ..ExtraRow::default()
+    }];
+    let (sink, report) = build(&said);
+    // Every reading with two syllables takes them; the others keep the rules' tones.
+    assert_eq!(
+        sink.toned_of("ผลิต"),
+        ["pa.lit:32", "lit:0", "pa.la.lit:000"]
+    );
+    // The readings, their penalties and every other word are as without the row.
+    assert_eq!(sink.readings_of("ผลิต"), plain.readings_of("ผลิต"));
+    assert_eq!(sink.toned_of("มา"), plain.toned_of("มา"));
+    assert_eq!(report.tones_by_source[&ToneSource::ExtraTones], 1);
+    // Tones that fit no reading, or a word that is not in the lexicon, are refused.
+    for (word, tones) in [("ผลิต", vec![Tone::High; 4]), ("ไม่มี", vec![Tone::High])]
+    {
+        let mut bad = base.clone();
+        bad.extra = vec![ExtraRow {
+            word: word.into(),
+            tones,
+            ..ExtraRow::default()
+        }];
+        let refused = run(&bad, &TOY, &Settings::default(), &mut Recorder::default());
+        assert!(refused.is_err(), "{word}");
+    }
 }
 
 #[test]
