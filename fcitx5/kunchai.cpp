@@ -699,7 +699,13 @@ void KunchaiState::render() {
             engine_, ic_, kunchai_session_has_prev_page(s),
             kunchai_session_has_next_page(s));
         list->setPageSize(KUNCHAI_PAGE_SIZE);
-        list->setSelectionKey(selectionKeys());
+        // Number the rows only while a digit picks one; while typing a digit
+        // is a tone. Empty labels keep the rows aligned and clickable.
+        if (kunchai_session_is_choosing(s)) {
+            list->setSelectionKey(selectionKeys());
+        } else {
+            list->setLabels();
+        }
         const size_t rows = kunchai_session_row_count(s);
         for (size_t row = 0; row < rows; row++) {
             list->append<RowWord>(engine_,

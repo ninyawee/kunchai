@@ -86,6 +86,31 @@ public:
         return texts;
     }
 
+    // The label fcitx shows beside each row of the page.
+    std::vector<std::string> labels() {
+        std::vector<std::string> texts;
+        if (auto list = ic_->inputPanel().candidateList()) {
+            for (int i = 0; i < list->size(); i++) {
+                texts.push_back(list->label(i).toString());
+            }
+        }
+        return texts;
+    }
+
+    // True when there are rows and none has a label.
+    bool unnumbered() {
+        const auto shown = labels();
+        if (shown.empty()) {
+            return false;
+        }
+        for (const auto &label : shown) {
+            if (!label.empty()) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     int cursor() {
         auto list = ic_->inputPanel().candidateList();
         FCITX_ASSERT(list);
@@ -279,7 +304,8 @@ void testKeys(Harness &h) {
     // A mouse click on a row commits it.
     auto list = ic->inputPanel().candidateList();
     FCITX_ASSERT(list && list->size() == 4);
-    FCITX_ASSERT(list->label(0).toString() == "1. ") << list->label(0).toString();
+    // While typing the rows have no numbers (see testLabels).
+    FCITX_ASSERT(list->label(0).toString().empty()) << list->label(0).toString();
     FCITX_ASSERT(!list->toPageable()->hasPrev());
     FCITX_ASSERT(!list->toPageable()->hasNext());
     h.expect("ค้น");
@@ -295,6 +321,93 @@ void testKeys(Harness &h) {
     FCITX_ASSERT(!h.key("Return"));
     FCITX_ASSERT(!h.key("BackSpace"));
     FCITX_ASSERT(!h.key("apostrophe"));
+    h.assertIdle();
+}
+
+// The rows are numbered only while a digit picks one: from the first key that
+// moves the highlight until the buffer changes. While typing, when a digit is a
+// tone, they have no labels.
+void testLabels(Harness &h) {
+    auto *ic = h.ic();
+    ic->setCapabilityFlags(kWayland);
+    const Rows none{"", "", "", ""};
+    const Rows numbered{"1. ", "2. ", "3. ", "4. "};
+
+    h.type("kon");
+    FCITX_ASSERT(h.labels() == none) << h.labels();
+    FCITX_ASSERT((h.rows() == Rows{"คน", "ก้น", "ค้น", "kon"}));
+    FCITX_ASSERT(h.key("2"));
+    FCITX_ASSERT(h.preedit() == "kon2") << h.preedit();
+    FCITX_ASSERT(h.labels() == none) << h.labels();
+    FCITX_ASSERT(h.key("BackSpace"));
+
+    // Each key that moves the highlight numbers the rows; a letter, an
+    // apostrophe and Backspace take the numbers away again.
+    for (const char *mover : {"Down", "Up", "Tab", "Shift+Tab", "Page_Down",
+                              "Page_Up", "KP_Down", "KP_Page_Down"}) {
+        FCITX_ASSERT(h.key(mover)) << mover;
+        FCITX_ASSERT(h.labels() == numbered) << mover << ": " << h.labels();
+        // Keys that neither move the highlight nor edit the buffer keep them.
+        FCITX_ASSERT(h.key("Left"));
+        FCITX_ASSERT(h.labels() == numbered) << mover << ", then Left";
+        FCITX_ASSERT(h.key("BackSpace"));
+        FCITX_ASSERT(h.preedit() == "ko") << h.preedit();
+        FCITX_ASSERT(h.unnumbered())
+            << mover << ", then BackSpace: " << h.labels();
+        h.type("n");
+    }
+    for (const char *edit : {"g", "apostrophe"}) {
+        FCITX_ASSERT(h.key("Down"));
+        FCITX_ASSERT(h.key(edit)) << edit;
+        FCITX_ASSERT(h.unnumbered()) << edit << ": " << h.labels();
+        FCITX_ASSERT(h.key("BackSpace"));
+    }
+    FCITX_ASSERT(h.preedit() == "kon") << h.preedit();
+
+    // Rows without labels are still clicked as before.
+    auto list = ic->inputPanel().candidateList();
+    FCITX_ASSERT(list && list->size() == 4);
+    h.expect("ก้น");
+    list->candidate(1).select(ic);
+    h.assertIdle();
+    list.reset();
+
+    // A pick that leaves letters composing goes back to typing: by digit and
+    // by a click on a numbered row.
+    h.type("kraikin");
+    FCITX_ASSERT(h.key("Down"));
+    FCITX_ASSERT((h.labels() == Rows{"1. ", "2. ", "3. ", "4. "}));
+    h.expect("ใคร");
+    FCITX_ASSERT(h.key("2"));
+    FCITX_ASSERT(h.preedit() == "kin") << h.preedit();
+    FCITX_ASSERT(h.unnumbered()) << h.labels();
+    FCITX_ASSERT(h.key("Escape"));
+    h.assertIdle();
+    h.type("kraikin");
+    FCITX_ASSERT(h.key("Down"));
+    list = ic->inputPanel().candidateList();
+    h.expect("ใคร");
+    list->candidate(1).select(ic);
+    list.reset();
+    FCITX_ASSERT(h.preedit() == "kin") << h.preedit();
+    FCITX_ASSERT(h.unnumbered()) << h.labels();
+    FCITX_ASSERT(h.key("Escape"));
+    h.assertIdle();
+
+    // Focus loss and a client reset drop the numbers with the buffer.
+    h.type("kon");
+    FCITX_ASSERT(h.key("Down"));
+    ic->focusOut();
+    h.assertIdle();
+    ic->focusIn();
+    h.type("kon");
+    FCITX_ASSERT(h.labels() == none) << h.labels();
+    FCITX_ASSERT(h.key("Down"));
+    ic->reset();
+    h.assertIdle();
+    h.type("kon");
+    FCITX_ASSERT(h.labels() == none) << h.labels();
+    FCITX_ASSERT(h.key("Escape"));
     h.assertIdle();
 }
 
@@ -807,6 +920,7 @@ void scheduleTest(Instance *instance, bool noLayouts) {
             testNoLayouts(h);
         } else {
             testKeys(h);
+            testLabels(h);
             testFocusAndReset(instance, h);
             testCompose(h);
             testLayouts(instance, h);
