@@ -117,6 +117,22 @@ fn check(session: &Session, step: usize) {
     let view = session.view();
     assert!(view.preedit.is_ascii(), "step {step}: preedit not ASCII");
     assert!(view.preedit.len() <= 64, "step {step}: preedit too long");
+    // A digit in the buffer is a tone: 0 to 4, right after a letter.
+    let typed = view.preedit.as_bytes();
+    for (at, byte) in typed.iter().enumerate() {
+        if byte.is_ascii_digit() {
+            assert!(matches!(byte, b'0'..=b'4'), "step {step}: {}", view.preedit);
+            assert!(
+                at > 0 && typed[at - 1].is_ascii_alphabetic(),
+                "step {step}: a digit not after a letter in {}",
+                view.preedit
+            );
+        }
+    }
+    assert!(
+        session.is_composing() || !session.is_choosing(),
+        "step {step}: choosing with nothing to choose from"
+    );
     if session.is_composing() {
         assert!(!view.rows.is_empty(), "step {step}: composing with no rows");
         assert!(view.rows.len() <= PAGE_SIZE, "step {step}: page too long");
@@ -151,6 +167,9 @@ struct Reached {
     commits: usize,
     later_pages: usize,
     longest_preedit: usize,
+    /// Steps after which the buffer held a tone digit, and after which digits picked rows.
+    toned: usize,
+    choosing: usize,
 }
 
 fn run(engine: &mut dyn Convert, seed: u64, steps: usize) -> Reached {
@@ -180,6 +199,8 @@ fn run(engine: &mut dyn Convert, seed: u64, steps: usize) -> Reached {
         let view = session.view();
         reached.later_pages += usize::from(view.has_prev_page);
         reached.longest_preedit = reached.longest_preedit.max(view.preedit.len());
+        reached.toned += usize::from(view.preedit.bytes().any(|byte| byte.is_ascii_digit()));
+        reached.choosing += usize::from(session.is_choosing());
     }
     reached
 }
@@ -188,6 +209,8 @@ fn run(engine: &mut dyn Convert, seed: u64, steps: usize) -> Reached {
 fn random_keys_against_the_toy_engine() {
     let reached = run(&mut ToyEngine::new(), 0x9E37_79B9_7F4A_7C15, 25_000);
     assert!(reached.commits > 1_000, "{reached:?}");
+    assert!(reached.toned > 100, "{reached:?}");
+    assert!(reached.choosing > 100, "{reached:?}");
 }
 
 #[test]
@@ -196,4 +219,6 @@ fn random_keys_against_an_engine_with_many_pages() {
     assert!(reached.commits > 1_000, "{reached:?}");
     assert!(reached.later_pages > 100, "{reached:?}");
     assert!(reached.longest_preedit >= 10, "{reached:?}");
+    assert!(reached.toned > 100, "{reached:?}");
+    assert!(reached.choosing > 100, "{reached:?}");
 }

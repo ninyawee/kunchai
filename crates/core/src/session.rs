@@ -4,6 +4,11 @@
 //! A `Session` belongs to one text field. It holds the Latin buffer, the candidates the engine
 //! offered for it, the highlighted row and the left context. The engine is passed in with each
 //! call, so many sessions can share one engine.
+//!
+//! While composing, a session is typing or choosing. It is typing until a key moves the
+//! highlight: a digit `0` to `4` right after a letter is then the tone of the syllable that
+//! ends there, and goes into the buffer. From then on it is choosing, until the buffer changes:
+//! a digit `1` to `6` then commits that row of the page.
 
 use crate::convert::{Candidate, Conversion, Convert, LeftContext, MAX_BUFFER};
 use crate::prelude::*;
@@ -84,7 +89,8 @@ pub struct View {
 /// One text field's composition. See the module note.
 #[derive(Clone, Debug, Default)]
 pub struct Session {
-    /// The Latin typed so far: ASCII letters and apostrophes, at most [`MAX_BUFFER`] bytes.
+    /// The Latin typed so far: ASCII letters, apostrophes and tone digits (`0` to `4`, each
+    /// right after a letter), at most [`MAX_BUFFER`] bytes. It never starts with a digit.
     buffer: String,
     /// Every row, in display order; the raw Latin row has an empty `words` and is marked by
     /// `raw_at`. Pages are consecutive runs of [`PAGE_SIZE`] rows.
@@ -93,6 +99,9 @@ pub struct Session {
     raw_at: usize,
     /// The highlighted row, as an index into `rows`.
     cursor: usize,
+    /// True once a key has moved the highlight, until the buffer changes: see the module
+    /// note.
+    choosing: bool,
     /// What was committed just before the buffer.
     left: LeftContext,
 }
@@ -108,6 +117,12 @@ impl Session {
         !self.buffer.is_empty()
     }
 
+    /// True while a digit `1` to `6` commits a row: a key has moved the highlight since the
+    /// buffer last changed. False while a digit is a tone, and when not composing.
+    pub fn is_choosing(&self) -> bool {
+        self.choosing
+    }
+
     /// The left context the next conversion will be given.
     pub fn left_context(&self) -> &LeftContext {
         &self.left
@@ -119,6 +134,7 @@ impl Session {
         self.rows.clear();
         self.raw_at = 0;
         self.cursor = 0;
+        self.choosing = false;
         self.left = LeftContext::default();
     }
 
@@ -204,9 +220,16 @@ impl Session {
                 let text = self.commit_row(self.raw_at, engine);
                 consumed(Some(text))
             }
-            Key::Char(c @ '1'..='6') => {
+            Key::Char(c @ '1'..='6') if self.choosing => {
                 let row_on_page = c as usize - '1' as usize;
                 consumed(self.select(row_on_page, engine))
+            }
+            Key::Char(c @ '0'..='4') if !self.choosing && self.ends_in_a_letter() => {
+                if self.buffer.len() < MAX_BUFFER {
+                    self.buffer.push(c);
+                    self.refresh(engine);
+                }
+                consumed(None)
             }
             Key::Backspace => {
                 self.buffer.pop();
@@ -220,10 +243,12 @@ impl Session {
             }
             Key::Down | Key::Tab => {
                 self.cursor = (self.cursor + 1) % self.rows.len();
+                self.choosing = true;
                 consumed(None)
             }
             Key::Up | Key::ShiftTab => {
                 self.cursor = (self.cursor + self.rows.len() - 1) % self.rows.len();
+                self.choosing = true;
                 consumed(None)
             }
             Key::PageDown => {
@@ -231,12 +256,14 @@ impl Session {
                 if next < self.rows.len() {
                     self.cursor = next;
                 }
+                self.choosing = true;
                 consumed(None)
             }
             Key::PageUp => {
                 if self.page_start() > 0 {
                     self.cursor = self.page_start() - PAGE_SIZE;
                 }
+                self.choosing = true;
                 consumed(None)
             }
             Key::Left | Key::Right | Key::Home | Key::End | Key::Delete => consumed(None),
@@ -256,13 +283,19 @@ impl Session {
         }
     }
 
+    /// Whether the last character of the buffer is a letter: a tone digit can follow it.
+    fn ends_in_a_letter(&self) -> bool {
+        (self.buffer.as_bytes().last()).is_some_and(u8::is_ascii_alphabetic)
+    }
+
     /// The index in `rows` of the first row of the current page.
     fn page_start(&self) -> usize {
         self.cursor / PAGE_SIZE * PAGE_SIZE
     }
 
     /// Commits `rows[at]` and returns its text. A row that uses part of the buffer leaves the
-    /// rest composing, converted with the committed word as left context.
+    /// rest composing, converted with the committed word as left context. The row takes the
+    /// tone digits and apostrophes after its letters with it: the rest starts with a letter.
     ///
     /// The engine is told (`learn`) only when the row is not the first: the user then chose
     /// it over the engine's first reading. Accepting the first row teaches nothing, and the
@@ -288,17 +321,19 @@ impl Session {
                 last_word: Some(last_word.clone()),
                 at_start: false,
             };
-            let rest = self.buffer[used..].trim_start_matches('\'').to_string();
+            let between = |c: char| c == '\'' || c.is_ascii_digit();
+            let rest = self.buffer[used..].trim_start_matches(between).to_string();
             self.buffer = rest;
         }
         self.refresh(engine);
         row.text
     }
 
-    /// Converts the buffer again and puts the highlight on the first row. Clears the rows
-    /// when the buffer is empty.
+    /// Converts the buffer again and puts the highlight on the first row, so the session is
+    /// typing again. Clears the rows when the buffer is empty.
     fn refresh(&mut self, engine: &mut dyn Convert) {
         self.cursor = 0;
+        self.choosing = false;
         self.rows.clear();
         self.raw_at = 0;
         if self.buffer.is_empty() {
