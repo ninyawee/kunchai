@@ -315,20 +315,34 @@ fn the_lexicon_loads_and_buffers_convert_within_the_spec() {
     );
 
     // The same kind of buffer with digits: a tone after every syllable, right or wrong, and
-    // a single digit at the end of a buffer that is otherwise as hard as it gets.
-    let toned_hard: Vec<String> = ["ka1", "a0", "kan2", "pai3", "kra4", "o1", "tang0"]
-        .iter()
-        .map(|part| part.repeat(MAX_BUFFER / part.len()))
-        .chain(["ka", "a", "kan", "ng"].iter().map(|part| {
-            let mut buffer = part.repeat(MAX_BUFFER / part.len());
-            buffer.truncate(MAX_BUFFER - 1);
-            let letter = buffer
-                .trim_end_matches(|c: char| !c.is_ascii_alphabetic())
-                .len();
-            buffer.truncate(letter);
-            buffer + "2"
-        }))
-        .collect();
+    // a single digit at the end of a buffer that is otherwise as hard as it gets. An open
+    // syllable before each digit and a consonant after it, which may close it too
+    // (`wa0na0ka0`, `sa1wa1dee0`), reads the most syllables across the digits.
+    let toned_hard: Vec<String> = [
+        "ka1",
+        "a0",
+        "kan2",
+        "pai3",
+        "kra4",
+        "o1",
+        "tang0",
+        "wa0na0ka0",
+        "ma0nee3",
+        "sa1wa1dee0",
+        "ta0ngo0",
+    ]
+    .iter()
+    .map(|part| part.repeat(MAX_BUFFER / part.len()))
+    .chain(["ka", "a", "kan", "ng"].iter().map(|part| {
+        let mut buffer = part.repeat(MAX_BUFFER / part.len());
+        buffer.truncate(MAX_BUFFER - 1);
+        let letter = buffer
+            .trim_end_matches(|c: char| !c.is_ascii_alphabetic())
+            .len();
+        buffer.truncate(letter);
+        buffer + "2"
+    }))
+    .collect();
     let timing = time_buffers(&engine, &toned_hard);
     println!(
         "{MAX_BUFFER} characters with tone digits, worst cases: median {:?}, worst {:?} ({})",
