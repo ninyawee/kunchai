@@ -46,7 +46,7 @@ When the first candidate is wrong, pick the right one. kunchai remembers the pic
 
 The last candidate on the first page is always the Latin as typed. A candidate that covers only the start of what you typed commits that word and keeps the rest.
 
-Words you have started but not finished are offered completed: `sawasd` offers สวัสดี, `kobk` ขอบคุณ. When what you typed already spells a reading in full, that reading stays first and the completions come after it, unless you picked the same completion there twice.
+Words you have started but not finished are offered completed: `sawasd` offers สวัสดี, `kobk` ขอบคุณ. When what you typed already spells a reading in full, that reading stays first and the completions come after it, unless you picked the same completion there, after the same word, twice.
 
 ## How good it is
 
