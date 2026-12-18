@@ -923,6 +923,43 @@ mod tests {
     }
 
     #[test]
+    fn a_tone_id_above_the_last_tone_is_refused() {
+        // Two files that differ only in the tone of one syllable: the first byte that differs
+        // is that tone.
+        let one = |tone: Tone| {
+            let kon = syl(Onset::Kh, Vowel::O, false, Coda::N);
+            let mut builder = LexiconBuilder::new();
+            builder.set_totals(10, 10);
+            let reading = TonedReading {
+                syls: vec![kon],
+                tones: vec![tone],
+                penalty: 0.0,
+            };
+            builder.add_word("คน", 9, 9, &[reading]);
+            builder.build()
+        };
+        let (mid, rising) = (one(Tone::Mid), one(Tone::Rising));
+        let body = mid.len() - 8;
+        let at = (0..body)
+            .find(|&at| mid[at] != rising[at])
+            .expect("the tone is stored");
+        assert_eq!((mid[at], rising[at]), (Tone::Mid.id(), Tone::Rising.id()));
+        assert!(Lexicon::from_bytes(&rising).is_ok());
+        for id in [Tone::COUNT as u8, 0x7f, 0xff] {
+            let mut bytes = mid.clone();
+            bytes[at] = id;
+            reseal(&mut bytes);
+            assert_eq!(
+                Lexicon::from_bytes(&bytes).err(),
+                Some(LexiconError::Corrupt(
+                    "a syllable has a tone that does not exist".into()
+                )),
+                "tone id {id}"
+            );
+        }
+    }
+
+    #[test]
     fn a_sealed_file_cut_anywhere_is_refused() {
         let good = sample();
         for length in MAGIC.len() + 4..good.len() - 8 {
