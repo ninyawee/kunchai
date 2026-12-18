@@ -22,7 +22,6 @@ class KunchaiIme : InputMethodService(), KeyboardView.Listener {
     private var engine: KunchaiEngine? = null
     private var session: KunchaiSession? = null
     private var keyboard: KeyboardView? = null
-    private var strip: KeyboardView? = null
 
     private var field = Field.NONE
     /** Plain Latin in this field, by the user's choice (the mode key) or the field's kind. */
@@ -31,7 +30,10 @@ class KunchaiIme : InputMethodService(), KeyboardView.Listener {
     /** Hardware key codes whose key-down the session consumed; their key-up is consumed too. */
     private val consumedDowns = HashSet<Int>()
     private var reportedDead = false
-    private var candidatesShown = false
+    /** The window is wanted for the strip: a composition began with nothing on screen. */
+    private var stripWanted = false
+    /** The window was asked for during this composition; it is asked for once. */
+    private var askedToShow = false
     private var debugReceiver: BroadcastReceiver? = null
 
     private val prefs by lazy { getSharedPreferences(PREFS, Context.MODE_PRIVATE) }
@@ -72,22 +74,41 @@ class KunchaiIme : InputMethodService(), KeyboardView.Listener {
     override fun onCreateInputView(): View =
         KeyboardView(this, this).also {
             keyboard = it
+            it.stripOnly = keysSuppressed()
             it.startField(field)
             it.show(display(session?.view()))
         }
 
-    /** The strip alone, shown above a hardware keyboard while composing. */
-    override fun onCreateCandidatesView(): View =
-        KeyboardView(this, this, stripOnly = true).also {
-            strip = it
-            it.show(display(session?.view()))
-        }
-
-    /** The hidden strip takes no room (the default, INVISIBLE, would push the keys down). */
-    override fun getCandidatesHiddenVisibility(): Int = View.GONE
-
     /** The app's own field stays in sight in landscape too. */
     override fun onEvaluateFullscreenMode(): Boolean = false
+
+    // ---- With a hardware keyboard: the strip alone --------------------------------------------
+    //
+    // With a hardware keyboard attached and "Use on-screen keyboard" off, Android shows no
+    // keyboard. kunchai then shows its one view with the strip only, from the first letter
+    // composed until the window is hidden, so the candidates can be seen. It is the input view
+    // and not InputMethodService's candidates view: a window shown for that one alone is not
+    // put on screen by Android 15 (the request carries no window, and the system pairs it
+    // with one that asked for the keyboard before).
+
+    /** Whether Android would show no keys here: a hardware keyboard types. */
+    private fun keysSuppressed(): Boolean = !super.onEvaluateInputViewShown()
+
+    override fun onEvaluateInputViewShown(): Boolean = stripWanted || super.onEvaluateInputViewShown()
+
+    override fun onShowInputRequested(flags: Int, configChange: Boolean): Boolean =
+        (stripWanted && keysSuppressed()) || super.onShowInputRequested(flags, configChange)
+
+    /** Asks the system to show this keyboard's window in the field that has focus. */
+    private fun showSelf() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            requestShowSelf(0)
+        } else {
+            val token = window.window?.attributes?.token ?: return
+            @Suppress("DEPRECATION")
+            inputMethodManager().showSoftInputFromInputMethod(token, 0)
+        }
+    }
 
     // ---- A field starts and ends ------------------------------------------------------------
 
@@ -106,10 +127,13 @@ class KunchaiIme : InputMethodService(), KeyboardView.Listener {
         currentInputConnection?.finishComposingText()
         tracker.finish()
         render(session?.view())
+        // The strip alone has nothing to show in a field that composes nothing.
+        if (isInputViewShown && keysSuppressed() && !composes()) requestHideSelf(0)
     }
 
     override fun onStartInputView(info: EditorInfo, restarting: Boolean) {
         super.onStartInputView(info, restarting)
+        keyboard?.stripOnly = keysSuppressed()
         keyboard?.startField(field)
         render(session?.view())
     }
@@ -124,6 +148,8 @@ class KunchaiIme : InputMethodService(), KeyboardView.Listener {
 
     override fun onWindowHidden() {
         super.onWindowHidden()
+        stripWanted = false
+        askedToShow = false
         saveMemory()
     }
 
@@ -347,17 +373,19 @@ class KunchaiIme : InputMethodService(), KeyboardView.Listener {
         field = field,
     )
 
-    /** Shows [view], the session's view after the last call, on the keyboard and the strip. */
+    /**
+     * Shows [view], the session's view after the last call, on the keyboard. A composition
+     * that begins with the window hidden (keys from a hardware keyboard) asks for the window.
+     */
     private fun render(view: SessionView?) {
         val d = display(view)
         keyboard?.show(d)
-        strip?.show(d)
-        // The strip alone shows only while composing with no keyboard on screen (a hardware
-        // keyboard). Asked only on a change: hiding it can hide the whole window.
-        val wanted = !isInputViewShown && d.session?.composing == true
-        if (wanted != candidatesShown) {
-            candidatesShown = wanted
-            setCandidatesViewShown(wanted)
+        if (d.session?.composing != true) {
+            askedToShow = false
+        } else if (!isInputViewShown && !askedToShow) {
+            askedToShow = true
+            stripWanted = true
+            showSelf()
         }
     }
 
@@ -368,6 +396,7 @@ class KunchaiIme : InputMethodService(), KeyboardView.Listener {
             override fun onReceive(context: Context, intent: Intent) {
                 val out = StringBuilder()
                 out.append("ime\tshown=").append(if (isInputViewShown) 1 else 0)
+                    .append("\tsuppressed=").append(if (keysSuppressed()) 1 else 0)
                     .append("\tcomposes=").append(if (composes()) 1 else 0)
                     .append("\tlatin=").append(if (latin) 1 else 0)
                     .append("\tplain=").append(if (field.plain) 1 else 0)

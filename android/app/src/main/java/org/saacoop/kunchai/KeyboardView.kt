@@ -31,8 +31,6 @@ import kotlin.math.max
 class KeyboardView(
     context: Context,
     private val listener: Listener,
-    /** Only the candidate strip: shown above a hardware keyboard. */
-    private val stripOnly: Boolean = false,
 ) : View(context) {
 
     /** What a touch asks for. The service decides what it does. */
@@ -69,6 +67,18 @@ class KeyboardView(
     private val dimens = KeyboardDimens.of(resources.configuration)
     private val palette = KeyboardPalette.of(resources.configuration)
     private fun dp(v: Float) = v * density
+
+    /** Only the candidate strip, no keys: a hardware keyboard types. */
+    var stripOnly = false
+        set(value) {
+            if (field == value) return
+            field = value
+            for (p in pointers.values) stopTimers(p)
+            pointers.clear()
+            placeKeys()
+            requestLayout()
+            invalidate()
+        }
 
     private var display = Display(null, true, false, Field.NONE)
     private var page = KeyPage.LETTERS
@@ -185,8 +195,7 @@ class KeyboardView(
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         val width = MeasureSpec.getSize(widthMeasureSpec)
-        val height = dp(if (stripOnly) dimens.stripHeight else dimens.totalHeight).toInt() +
-            (if (stripOnly) 0 else insetBottom)
+        val height = dp(if (stripOnly) dimens.stripHeight else dimens.totalHeight).toInt() + insetBottom
         setMeasuredDimension(width, height)
     }
 
@@ -726,7 +735,9 @@ class KeyboardView(
             .append("\tkunchai=").append(if (display.kunchai) 1 else 0)
             .append("\tplain=").append(if (display.field.plain) 1 else 0)
             .append("\tattached=").append(if (isAttachedToWindow && isShown) 1 else 0)
+            .append("\tkeys=").append(if (stripOnly) 0 else 1)
             .append("\twidth=").append(width).append("\theight=").append(height)
+            .append("\ttop=").append(loc[1])
             .append("\tinsetBottom=").append(insetBottom).append("\t").append(insetsReport).append('\n')
         for (k in keys) {
             out.append("key\t").append(k.spec.id).append('\t')
