@@ -175,3 +175,30 @@ fn no_input_panics_or_runs_away() {
         "one call took {longest:?} on {slowest:?}"
     );
 }
+
+/// The toned readers give what the plain ones give, with one tone per syllable, for any
+/// string.
+#[test]
+fn toned_readers_agree_with_the_plain_ones() {
+    use kunchai_core::thai::{g2p_toned, parse_ipa_toned, read_respelling_toned};
+    let mut rng = Lcg(0x746F_6E65_7321);
+    for case in 0..20_000 {
+        let text = string(&mut rng, case);
+        let k = [0, 1, 3, 16, usize::MAX][rng.below(5)];
+
+        let toned = parse_ipa_toned(&text);
+        let plain = toned.map(|t| t.into_iter().map(|(syl, _)| syl).collect::<Vec<_>>());
+        assert_eq!(plain, parse_ipa(&text), "{text:?}");
+
+        let toned = read_respelling_toned(&text);
+        let plain = toned.map(|t| t.into_iter().map(|(syl, _)| syl).collect::<Vec<_>>());
+        assert_eq!(plain, read_respelling(&text), "{text:?}");
+
+        let toned = g2p_toned(&text, k);
+        for (reading, tones) in &toned {
+            assert_eq!(reading.syls.len(), tones.len(), "{text:?}");
+        }
+        let plain: Vec<_> = toned.into_iter().map(|(reading, _)| reading).collect();
+        assert_eq!(plain, g2p(&text, k), "{text:?}");
+    }
+}
