@@ -254,6 +254,58 @@ fn a_local_venv_or_editor_lock_is_not_a_link_in_the_tree() {
     std::fs::remove_dir_all(&root).unwrap();
 }
 
+#[cfg(unix)]
+#[test]
+fn the_android_build_output_is_skipped_and_its_sources_are_not() {
+    use std::os::unix::fs::symlink;
+    let root = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("guard-android");
+    let _ = std::fs::remove_dir_all(&root);
+    for dir in [
+        "android/.gradle/8.11.1",
+        "android/.kotlin/sessions",
+        "android/build",
+        "android/app/build/intermediates",
+        "android/app/.cxx/Debug/x/arm64-v8a/.cmake",
+        "android/app/src/main/cpp",
+    ] {
+        std::fs::create_dir_all(root.join(dir)).unwrap();
+    }
+    std::fs::write(root.join("Cargo.toml"), "[workspace]\n").unwrap();
+    // FP-7: what Gradle, the Kotlin daemon and the NDK's CMake leave behind, all git-ignored:
+    // links, and a directory named like a CMake file.
+    symlink(
+        "/usr/bin/cmake",
+        root.join("android/app/.cxx/Debug/x/cmake"),
+    )
+    .unwrap();
+    symlink("../..", root.join("android/app/build/intermediates/up")).unwrap();
+    symlink("/tmp", root.join("android/.gradle/8.11.1/tmp")).unwrap();
+    passes(
+        guard::check_no_symlinks(&guard::symlinks_at(&root)),
+        "the Android build output",
+    );
+    let tree = guard::tree_at(&root);
+    assert!(
+        !tree.iter().any(|path| path.contains(".cxx")
+            || path.contains(".gradle/")
+            || path.contains(".kotlin/")
+            || path.contains("/build/")),
+        "{tree:?}"
+    );
+    // R1-2: the app's own sources are still read, and a link there still refused.
+    symlink(
+        "../../../../../crates",
+        root.join("android/app/src/main/cpp/crates"),
+    )
+    .unwrap();
+    assert_eq!(
+        guard::symlinks_at(&root),
+        ["android/app/src/main/cpp/crates"],
+        "a link in the app's sources"
+    );
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
 #[test]
 fn no_crate_may_export_a_macro() {
     // R1-1: a macro that wraps `unsafe` for its caller.
@@ -841,6 +893,39 @@ fn a_build_file_or_mise_that_picks_a_toolchain_is_refused() {
                 "fcitx5/CMakeLists.txt",
                 TOOLCHAIN,
                 &format!("{cmake}{line}\n"),
+            ),
+            line,
+        );
+    }
+    // The Android app's build script runs cargo too, and goes through the same rule.
+    for (path, wanted) in [
+        ("fcitx5/CMakeLists.txt", true),
+        ("android/app/src/main/cpp/CMakeLists.txt", true),
+        ("fcitx5/cmake/Rust.cmake", true),
+        ("android/app/build.gradle.kts", true),
+        ("android/settings.gradle.kts", true),
+        ("android/app/src/main/cpp/kunchai_jni.cpp", false),
+        ("android/gradle/libs.versions.toml", false),
+    ] {
+        assert_eq!(guard::is_build_file(path), wanted, "{path}");
+    }
+    let gradle = "arguments.set(listOf(\"build\", \"--release\", \"--locked\", \"-p\", \"kunchai-ffi\", \"--target\", triple))\n";
+    passes(
+        guard::check_build_file("android/app/build.gradle.kts", TOOLCHAIN, gradle),
+        gradle,
+    );
+    for line in [
+        "environment(\"RUSTUP_TOOLCHAIN\", \"nightly\")",
+        "environment[\"RUSTUP_TOOLCHAIN\"] = \"nightly\"",
+        "environment( \"CARGO_BUILD_RUSTC\" , \"/opt/rustc\")",
+        "commandLine(\"cargo\", \"+nightly\", \"build\")",
+        "executable = \"/opt/nightly/bin/cargo\"",
+    ] {
+        refused(
+            guard::check_build_file(
+                "android/app/build.gradle.kts",
+                TOOLCHAIN,
+                &format!("{gradle}{line}\n"),
             ),
             line,
         );

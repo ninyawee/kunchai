@@ -1273,7 +1273,8 @@ fn toolchain_values(code: &str) -> Vec<String> {
     values
 }
 
-/// The names set on a line: `NAME=...` (shell) and `NAME: ...` (YAML key).
+/// The names set on a line: `NAME=...` (shell), `NAME: ...` (YAML key), and
+/// `(NAME, ...)` or `[NAME] = ...` (a Gradle script's `environment`).
 fn assigned_names(code: &str) -> Vec<String> {
     let chars: Vec<char> = code.chars().collect();
     let mut names = Vec::new();
@@ -1289,9 +1290,20 @@ fn assigned_names(code: &str) -> Vec<String> {
             while chars.get(next) == Some(&' ') {
                 next += 1;
             }
-            if !after_dash
-                && matches!(chars.get(next), Some('=' | ':'))
-                && !matches!(chars.get(next + 1), Some(':' | '='))
+            let mut before = start;
+            while before > 0 && chars[before - 1] == ' ' {
+                before -= 1;
+            }
+            let opened = before.checked_sub(1).map(|at| chars[at]);
+            // A Gradle script sets a variable as `environment("NAME", value)` or
+            // `environment["NAME"] = value`; quotes are already gone here.
+            let called = opened == Some('(') && chars.get(next) == Some(&',');
+            let indexed = opened == Some('[') && chars.get(next) == Some(&']');
+            if called
+                || indexed
+                || (!after_dash
+                    && matches!(chars.get(next), Some('=' | ':'))
+                    && !matches!(chars.get(next + 1), Some(':' | '=')))
             {
                 names.push(chars[start..at].iter().collect());
             }
@@ -1354,6 +1366,9 @@ fn line_offence(line: &str, channel: &str) -> Option<String> {
         if is_separator(&c.to_string()) {
             spaced.push(' ');
             spaced.push(c);
+            spaced.push(' ');
+        } else if c == ',' {
+            // Arguments in a list, as a Gradle script gives a command: `cargo, +nightly`.
             spaced.push(' ');
         } else {
             spaced.push(c);
@@ -2463,8 +2478,27 @@ pub fn check_data_layout(data: &[String], sources: &[(String, bool)]) -> Result<
 
 // ---- Reading the tree --------------------------------------------------------------------
 
-/// Directories, relative to the root, that hold build output and no source of ours.
-pub const SKIPPED: &[&str] = &["target", "fcitx5/build", ".git"];
+/// Directories, relative to the root, that hold build output and no source of ours: cargo's,
+/// the addon's CMake build, git's, and the Android build's (Gradle's caches and outputs, the
+/// Kotlin daemon's, and CMake's `.cxx`).
+pub const SKIPPED: &[&str] = &[
+    "target",
+    "fcitx5/build",
+    ".git",
+    "android/.gradle",
+    "android/.kotlin",
+    "android/build",
+    "android/app/build",
+    "android/app/.cxx",
+];
+
+/// Whether a file of the tree is a build file that can run a Rust tool, and so goes through
+/// [`check_build_file`]: a CMake file, which cmake runs, or a Gradle build script, which runs
+/// cargo for the Android app.
+pub fn is_build_file(path: &str) -> bool {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    name == "CMakeLists.txt" || name.ends_with(".cmake") || name.ends_with(".gradle.kts")
+}
 
 /// Directories, by name, that a tool outside Rust makes and git ignores (a Python venv, npm's
 /// packages). They are skipped outside a crate only: no crate, workspace member or path

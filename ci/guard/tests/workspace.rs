@@ -113,7 +113,7 @@ fn ci_installs_the_pinned_toolchain() {
         ".github/workflows/ci.yml",
     )));
     for path in guard::tree() {
-        if path.ends_with("CMakeLists.txt") || path.ends_with(".cmake") {
+        if guard::is_build_file(&path) {
             pass(guard::check_build_file(&path, &toolchain, &read(&path)));
         }
     }
