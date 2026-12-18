@@ -494,6 +494,9 @@ void testLayouts(Instance *instance, Harness &h) {
         FCITX_ASSERT(!h.key(k)) << k.toString();
     }
     h.assertIdle();
+    // A Cyrillic letter says the layout is not Thai, as a Latin letter does: the Russian
+    // Shift+2 `"`, which Pattachote also has there, is passed on as it is.
+    FCITX_ASSERT(!h.key(latin(FcitxKey_quotedbl, kCode2, KeyState::Shift)));
 
     // A layout set on kunchai's item: fcitx converts the key itself (the Thai key at the US
     // v position is Dvorak k), and kunchai takes it as it is.

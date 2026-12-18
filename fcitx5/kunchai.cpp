@@ -173,13 +173,14 @@ uint32_t usCharAt(uint32_t code, fcitx::KeyStates held) {
     return static_cast<unsigned char>(pair[shifted ? 1 : 0]);
 }
 
-bool isLatinLetter(uint32_t c) {
-    return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
-           (c >= 0xc0 && c <= 0x24f && c != 0xd7 && c != 0xf7) ||
-           (c >= 0x1e00 && c <= 0x1eff);
-}
-
 bool isThai(uint32_t c) { return c >= 0xe00 && c <= 0xe7f; }
+
+// A character no Thai layout has anywhere on the main block: an ASCII letter, or anything
+// beyond ASCII that is not Thai (Latin letters with marks, Cyrillic, Greek, ß, §).
+bool isNeverThaiLayout(uint32_t c) {
+    return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+           (c >= 0x80 && !isThai(c));
+}
 
 // The XKB layouts whose keys kunchai reads by position: Thai Kedmanee, Pattachote and
 // TIS-820.2538. Keys of any other layout go by keysym, as they always did.
@@ -286,12 +287,12 @@ constexpr uint32_t kEscapeCode = 9;
 // The other keys set the guess:
 // - a Thai character at a key where one of the layouts gives it: read by position from now
 //   on;
-// - a Latin letter on a key of the main block: not read by position (no Thai layout has
-//   one);
-// - everything else says nothing: digits and punctuation (a Thai key can give a slash, and
-//   QWERTZ, AZERTY and Dvorak put punctuation where neither US QWERTY nor Thai has it),
-//   characters of other scripts, Thai elsewhere, keys with no character, and keys with
-//   AltGr (which gives Greek letters on most European layouts) or a shortcut modifier.
+// - a letter of any other script, or any other character beyond ASCII, on a key of the
+//   main block: not read by position (no Thai layout has one there);
+// - everything else says nothing: ASCII digits and punctuation (a Thai key can give a
+//   slash, and QWERTZ, AZERTY and Dvorak put punctuation where neither US QWERTY nor Thai
+//   has it), Thai elsewhere, keys with no character, and keys with AltGr (which gives
+//   Greek letters on most European layouts) or a shortcut modifier.
 class LayoutGuess {
 public:
     void observe(const fcitx::Key &key, const PositionalLayouts &layouts) {
@@ -332,7 +333,7 @@ public:
             if (layouts.gives(code, held, c)) {
                 positional_ = true;
             }
-        } else if (isLatinLetter(c) && usCharAt(code, fcitx::KeyStates()) != 0) {
+        } else if (isNeverThaiLayout(c) && usCharAt(code, fcitx::KeyStates()) != 0) {
             positional_ = false;
         }
     }
