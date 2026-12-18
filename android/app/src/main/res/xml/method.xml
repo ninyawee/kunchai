@@ -1,7 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- The input method: one subtype, Thai typed as romanized Latin (so it is ASCII capable).
-     The settings entry opens the setup screen. -->
+     The settings entry opens the setup screen.
+     The two physicalKeyboardHint attributes (Android 14 and later) ask for a US English layout
+     on a hardware keyboard. Without them Android gives the keyboard a Thai layout, because
+     the subtype's language is Thai, and offers no Latin one. -->
 <input-method xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools"
     android:settingsActivity="org.saacoop.kunchai.MainActivity"
     android:supportsSwitchingToNextInputMethod="true">
     <subtype
@@ -10,5 +14,8 @@
         android:imeSubtypeMode="keyboard"
         android:isAsciiCapable="true"
         android:label="@string/subtype_thai"
-        android:languageTag="th-TH" />
+        android:languageTag="th-TH"
+        android:physicalKeyboardHintLanguageTag="en-US"
+        android:physicalKeyboardHintLayoutType="qwerty"
+        tools:targetApi="34" />
 </input-method>

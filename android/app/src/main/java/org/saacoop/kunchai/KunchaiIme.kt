@@ -10,6 +10,7 @@ import android.content.IntentFilter
 import android.inputmethodservice.InputMethodService
 import android.os.Build
 import android.util.Log
+import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.View
 import android.view.inputmethod.EditorInfo
@@ -309,13 +310,21 @@ class KunchaiIme : InputMethodService(), KeyboardView.Listener {
 
     // ---- A hardware keyboard ----------------------------------------------------------------
 
+    /**
+     * In plain Latin and in password and number fields the key goes to the app as it is, to be
+     * read through the keyboard's own layout. Otherwise it goes to the session, read by
+     * position when that layout is not a Latin one ([SessionKey.hardware]).
+     */
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
         if (keyCode == KeyEvent.KEYCODE_BACK || !composes()) return super.onKeyDown(keyCode, event)
-        val key = SessionKey.fromKeyEvent(event) ?: return super.onKeyDown(keyCode, event)
+        val hard = SessionKey.fromKeyEvent(event) ?: return super.onKeyDown(keyCode, event)
         val s = session ?: return super.onKeyDown(keyCode, event)
-        val view = s.key(key)
-        apply(view, null)
-        if (!view.consumed) {
+        // A character read by position is typed here when the session passes it on: the app
+        // would read the key event through the keyboard's layout and type that character.
+        val typed = if (hard.byPosition) hard.key.codepoint else 0
+        val view = s.key(hard.key)
+        apply(view, if (typed != 0) ({ typeChar(typed) }) else null)
+        if (!view.consumed && typed == 0) {
             // The app handles the key itself; where it leaves the cursor is not known.
             tracker.lose()
             return super.onKeyDown(keyCode, event)
@@ -365,6 +374,7 @@ class KunchaiIme : InputMethodService(), KeyboardView.Listener {
                     .append("\tlearns=").append(if (field.learns) 1 else 0)
                     .append("\tenter=").append(field.enterAction)
                     .append('\n')
+                describeKeyboards(out)
                 keyboard?.let { out.append(it.describe()) }
                 resultData = out.toString()
             }
@@ -373,6 +383,25 @@ class KunchaiIme : InputMethodService(), KeyboardView.Listener {
             this, receiver, IntentFilter(DEBUG_DUMP), "android.permission.DUMP", null, ContextCompat.RECEIVER_EXPORTED,
         )
         debugReceiver = receiver
+    }
+
+    /**
+     * One line per hardware keyboard with letter keys: `hardware id external latin k name`,
+     * where `latin` is [SessionKey.isLatin] of its layout and `k` is what its K key gives (6b
+     * for k; e32 on Thai Kedmanee).
+     */
+    private fun describeKeyboards(out: StringBuilder) {
+        for (id in InputDevice.getDeviceIds()) {
+            val device = InputDevice.getDevice(id) ?: continue
+            if (device.isVirtual || device.keyboardType != InputDevice.KEYBOARD_TYPE_ALPHABETIC) continue
+            val map = device.keyCharacterMap
+            val external = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && device.isExternal
+            out.append("hardware\tid=").append(id)
+                .append("\texternal=").append(if (external) 1 else 0)
+                .append("\tlatin=").append(if (SessionKey.isLatin(map::get)) 1 else 0)
+                .append("\tk=").append(Integer.toHexString(map.get(KeyEvent.KEYCODE_K, 0)))
+                .append("\tname=").append(device.name).append('\n')
+        }
     }
 
     private companion object {

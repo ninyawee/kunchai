@@ -3,6 +3,7 @@
 // keys in and the session's state out. See docs/spec.md, "Android shell".
 package org.saacoop.kunchai
 
+import android.view.KeyCharacterMap
 import android.view.KeyEvent
 import java.io.File
 
@@ -12,7 +13,8 @@ class KunchaiStateException(message: String) : IllegalStateException(message)
 /**
  * A key as kunchai_session_key takes it: a code of kunchai.h (KUNCHAI_KEY_*) and, for [CHAR],
  * the character's code point. Every key the keyboard or a hardware keyboard sends is made
- * here, so the mapping lives in one place.
+ * here, so the mapping lives in one place. The mapping itself ([char], [hardware]) is pure
+ * Kotlin over ints, so the unit tests run it on the JVM.
  */
 class SessionKey private constructor(val code: Int, val codepoint: Int) {
     override fun equals(other: Any?) =
@@ -85,41 +87,125 @@ class SessionKey private constructor(val code: Int, val codepoint: Int) {
         }
 
         /**
-         * The session key for a key pressed on a hardware keyboard, mapped as fcitx5/kunchai.cpp
-         * maps fcitx keys; null for a modifier key alone, which the session never sees.
-         * Ctrl, Alt (left) and Meta make a chord; Shift, Caps Lock and AltGr (right Alt) only
-         * choose the character.
+         * The session key for a key pressed on a hardware keyboard; null for a modifier or
+         * lock key alone, which the session never sees. The characters come from the
+         * keyboard's own layout and, for [hardware]'s reading by position, from the virtual
+         * keyboard's, which is US QWERTY on every device.
          */
-        fun fromKeyEvent(event: KeyEvent): SessionKey? {
-            val keyCode = event.keyCode
-            if (KeyEvent.isModifierKey(keyCode)) return null
-            val chord = event.isCtrlPressed || event.isMetaPressed ||
-                (event.metaState and KeyEvent.META_ALT_LEFT_ON) != 0
-            if (chord) return CHORD
-            val shift = event.isShiftPressed
-            when (keyCode) {
-                KeyEvent.KEYCODE_SPACE -> return SPACE
-                KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER ->
-                    return if (shift) SHIFT_ENTER else ENTER
-                KeyEvent.KEYCODE_DEL -> return BACKSPACE
-                KeyEvent.KEYCODE_ESCAPE -> return ESCAPE
-                KeyEvent.KEYCODE_TAB -> return if (shift) SHIFT_TAB else TAB
-                KeyEvent.KEYCODE_DPAD_UP -> return UP
-                KeyEvent.KEYCODE_DPAD_DOWN -> return DOWN
-                KeyEvent.KEYCODE_DPAD_LEFT -> return LEFT
-                KeyEvent.KEYCODE_DPAD_RIGHT -> return RIGHT
-                KeyEvent.KEYCODE_MOVE_HOME -> return HOME
-                KeyEvent.KEYCODE_MOVE_END -> return END
-                KeyEvent.KEYCODE_FORWARD_DEL -> return DELETE
-                KeyEvent.KEYCODE_PAGE_UP -> return PAGE_UP
-                KeyEvent.KEYCODE_PAGE_DOWN -> return PAGE_DOWN
+        fun fromKeyEvent(event: KeyEvent): HardwareKey? {
+            val own = try {
+                event.keyCharacterMap
+            } catch (e: RuntimeException) {
+                // The keyboard went away between the key and this call.
+                return hardware(event.keyCode, event.metaState, { _, _ -> 0 }, null)
             }
-            val c = event.getUnicodeChar(event.metaState)
-            if (c == 0 || (c and android.view.KeyCharacterMap.COMBINING_ACCENT) != 0) return OTHER
-            return char(c)
+            val us = try {
+                KeyCharacterMap.load(KeyCharacterMap.VIRTUAL_KEYBOARD)
+            } catch (e: RuntimeException) {
+                null
+            }
+            return hardware(event.keyCode, event.metaState, own::get, us?.let { KeyChars(it::get) })
         }
+
+        /**
+         * A hardware key, mapped as fcitx5/kunchai.cpp maps fcitx keys. Ctrl, Alt (left) and
+         * Meta make a chord; Shift, Caps Lock and AltGr (right Alt) only choose the character.
+         * [own] is the keyboard's layout and [us] the US one (null: not known).
+         *
+         * When [own] is not a Latin layout (Thai Kedmanee, which Android gives a keyboard for
+         * a Thai input method, or any other whose letter keys do not give Latin letters), a
+         * key of the main block is read by position, as the US key in its place: letters
+         * compose, the digit keys are digits and every other key is its US character, with
+         * Shift and Caps Lock. Not with AltGr, which picks the layout's own third character,
+         * and not outside the main block (the keypad). A key of a Latin layout (QWERTY,
+         * AZERTY, Dvorak) is the character that layout gives, as its user means it.
+         */
+        fun hardware(keyCode: Int, metaState: Int, own: KeyChars, us: KeyChars?): HardwareKey? {
+            if (keyCode in ALONE) return null
+            val chord = metaState and (KeyEvent.META_CTRL_ON or KeyEvent.META_META_ON or KeyEvent.META_ALT_LEFT_ON) != 0
+            if (chord) return HardwareKey(CHORD, byPosition = false)
+            val shift = metaState and KeyEvent.META_SHIFT_ON != 0
+            val named = when (keyCode) {
+                KeyEvent.KEYCODE_SPACE -> SPACE
+                KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER -> if (shift) SHIFT_ENTER else ENTER
+                KeyEvent.KEYCODE_DEL -> BACKSPACE
+                KeyEvent.KEYCODE_ESCAPE -> ESCAPE
+                KeyEvent.KEYCODE_TAB -> if (shift) SHIFT_TAB else TAB
+                KeyEvent.KEYCODE_DPAD_UP -> UP
+                KeyEvent.KEYCODE_DPAD_DOWN -> DOWN
+                KeyEvent.KEYCODE_DPAD_LEFT -> LEFT
+                KeyEvent.KEYCODE_DPAD_RIGHT -> RIGHT
+                KeyEvent.KEYCODE_MOVE_HOME -> HOME
+                KeyEvent.KEYCODE_MOVE_END -> END
+                KeyEvent.KEYCODE_FORWARD_DEL -> DELETE
+                KeyEvent.KEYCODE_PAGE_UP -> PAGE_UP
+                KeyEvent.KEYCODE_PAGE_DOWN -> PAGE_DOWN
+                else -> null
+            }
+            if (named != null) return HardwareKey(named, byPosition = false)
+            val altGr = metaState and KeyEvent.META_ALT_RIGHT_ON != 0
+            if (us != null && !altGr && isMainBlock(keyCode) && !isLatin(own)) {
+                val key = typed(us.at(keyCode, metaState))
+                if (key.code == CHAR) return HardwareKey(key, byPosition = true)
+            }
+            return HardwareKey(typed(own.at(keyCode, metaState)), byPosition = false)
+        }
+
+        /** The key for what a layout gives ([KeyChars.at]): no character and a dead key are [OTHER]. */
+        private fun typed(c: Int): SessionKey =
+            if (c == 0 || (c and KeyCharacterMap.COMBINING_ACCENT) != 0) OTHER else char(c)
+
+        /**
+         * Whether [layout] types Latin letters: at least half of its 26 letter keys give an
+         * ASCII letter without Shift. A Latin layout with letters of its own (Turkish ı) still
+         * does; Thai, Cyrillic, Greek, Arabic and Hebrew layouts give none.
+         */
+        fun isLatin(layout: KeyChars): Boolean {
+            var latin = 0
+            for (k in KeyEvent.KEYCODE_A..KeyEvent.KEYCODE_Z) {
+                val c = layout.at(k, 0)
+                if (c in 'a'.code..'z'.code || c in 'A'.code..'Z'.code) latin++
+            }
+            return latin >= 13
+        }
+
+        /** The printable block of a keyboard, from the backtick and digit row to the slash key. */
+        private fun isMainBlock(keyCode: Int): Boolean = when (keyCode) {
+            in KeyEvent.KEYCODE_A..KeyEvent.KEYCODE_Z, in KeyEvent.KEYCODE_0..KeyEvent.KEYCODE_9,
+            KeyEvent.KEYCODE_GRAVE, KeyEvent.KEYCODE_MINUS, KeyEvent.KEYCODE_EQUALS,
+            KeyEvent.KEYCODE_LEFT_BRACKET, KeyEvent.KEYCODE_RIGHT_BRACKET, KeyEvent.KEYCODE_BACKSLASH,
+            KeyEvent.KEYCODE_SEMICOLON, KeyEvent.KEYCODE_APOSTROPHE,
+            KeyEvent.KEYCODE_COMMA, KeyEvent.KEYCODE_PERIOD, KeyEvent.KEYCODE_SLASH,
+            -> true
+            else -> false
+        }
+
+        /** The keys that only change what other keys give: KeyEvent.isModifierKey's, and the locks. */
+        private val ALONE = setOf(
+            KeyEvent.KEYCODE_SHIFT_LEFT, KeyEvent.KEYCODE_SHIFT_RIGHT,
+            KeyEvent.KEYCODE_ALT_LEFT, KeyEvent.KEYCODE_ALT_RIGHT,
+            KeyEvent.KEYCODE_CTRL_LEFT, KeyEvent.KEYCODE_CTRL_RIGHT,
+            KeyEvent.KEYCODE_META_LEFT, KeyEvent.KEYCODE_META_RIGHT,
+            KeyEvent.KEYCODE_SYM, KeyEvent.KEYCODE_NUM, KeyEvent.KEYCODE_FUNCTION,
+            KeyEvent.KEYCODE_CAPS_LOCK, KeyEvent.KEYCODE_NUM_LOCK, KeyEvent.KEYCODE_SCROLL_LOCK,
+        )
     }
 }
+
+/**
+ * The character a keyboard layout gives at a key code with a meta state, as
+ * KeyCharacterMap.get does: 0 for none, and KeyCharacterMap.COMBINING_ACCENT set for a dead key.
+ */
+fun interface KeyChars {
+    fun at(keyCode: Int, metaState: Int): Int
+}
+
+/**
+ * A hardware key for the session. [byPosition]: its character was read by position and not
+ * from the keyboard's layout, so when the session does not consume the key the service types
+ * the character itself; passed on, the app would read the key through the layout.
+ */
+data class HardwareKey(val key: SessionKey, val byPosition: Boolean)
 
 /** One row of the candidate strip: its text, and whether it commits the Latin as typed. */
 data class SessionRow(val text: String, val isRaw: Boolean)
