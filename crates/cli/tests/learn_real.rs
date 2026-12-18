@@ -6,6 +6,7 @@
 
 use kunchai_cli::eval;
 use kunchai_core::convert::{Candidate, Conversion, Convert, LeftContext};
+use kunchai_core::decode::Weights;
 use kunchai_core::engine::Engine;
 use kunchai_core::session::{self, Key, Session};
 use kunchai_lexgen::{Settings, write_lexicon};
@@ -374,14 +375,17 @@ fn report(prev: Option<&str>, outcome: &Outcome) {
 /// before start rows were limited to their own letters. A first pick put a third text first after
 /// 20 picks before, and after none now. With completions on the first page (2026-12-18):
 /// 3,460 whole rows and 686 completions, all first after two picks, 818 start rows all first
-/// for their letters, and 288 pieces moved with the letters inside a word.
+/// for their letters, and 288 pieces moved with the letters inside a word. With completions
+/// dearer and their picks kept apart from readings (2026-12-18): 3,647 whole rows and 499
+/// completions, all first after two picks, 818 start rows all first for their letters, and
+/// 305 pieces moved with the letters inside a word (more whole rows are on the first page).
 #[test]
 fn a_first_page_row_picked_twice_is_first_where_it_was_taught_and_moves_little_else() {
     let outcome = measure(None);
     report(None, &outcome);
     assert!(outcome.picked[0] + outcome.picked[1] > 3000 && outcome.picked[2] > 700);
     assert!(
-        outcome.picked[3] > 500,
+        outcome.picked[3] > 400,
         "{} completions picked",
         outcome.picked[3]
     );
@@ -420,7 +424,7 @@ fn a_first_page_row_picked_twice_is_first_where_it_was_taught_and_moves_little_e
 
 /// Ratchets on the counts above, as measured.
 const INSIDE_AFTER_START: usize = 18;
-const INSIDE_ALL: usize = 288;
+const INSIDE_ALL: usize = 305;
 
 /// The same after ไป, for the report: `--ignored --nocapture`. Words picked from the start
 /// of the buffer that begin no reading of it have no lift and so are not first for their
@@ -494,3 +498,191 @@ fn a_completion_picked_once_leads_the_completions_and_picked_twice_is_first() {
         );
     }
 }
+
+/// The engine with completions turned off.
+fn engine_without_completions() -> Engine {
+    let weights = Weights {
+        complete_cost: f32::INFINITY,
+        ..Weights::default()
+    };
+    Engine::with_weights(lexicon_bytes(), weights).expect("the lexicon loads")
+}
+
+/// Types `latin` after `prev` and commits the row with this text.
+fn pick_after(engine: &mut Engine, prev: Option<&str>, latin: &str, text: &str) {
+    let mut session = Session::new();
+    start_after(&mut session, engine, prev);
+    type_in(&mut session, engine, latin);
+    assert!(
+        pick_by_digit(&mut session, engine, text),
+        "`{latin}` after {prev:?} does not offer {text}"
+    );
+}
+
+fn left_after(engine: &mut Engine, prev: Option<&str>) -> LeftContext {
+    let mut session = Session::new();
+    start_after(&mut session, engine, prev);
+    session.left_context().clone()
+}
+
+/// Docs/spec.md, "Learning": an entry whose letters spell its word to the end is a pick of
+/// an ordinary reading. Picked twice, such a word never puts a completion first, in the
+/// buffer it was picked in or in a longer one: with completions on, the first row of every
+/// longer buffer is the first reading it has with them off, and both engines remember the
+/// same.
+#[test]
+fn readings_picked_twice_never_put_a_completion_first() {
+    let left = LeftContext::default();
+    let mut on = engine();
+    let mut off = engine_without_completions();
+    let mut tried = 0;
+    for piece in gold_pieces() {
+        on.import_memory("");
+        off.import_memory("");
+        let conversion = off.convert(&piece, &left);
+        let Some(best) = conversion.full.first().filter(|best| best.words.len() > 1) else {
+            continue;
+        };
+        let last = best.words.last().expect("several words");
+        let letters = piece[last.latin.clone()].to_string();
+        let alone = off.convert(&letters, &left);
+        let Some(other) = alone.full.get(1) else {
+            continue;
+        };
+        for engine in [&mut on, &mut off] {
+            for _ in 0..2 {
+                pick_after(engine, None, &letters, &other.text);
+            }
+        }
+        assert_eq!(on.export_memory(), off.export_memory(), "{piece}");
+        tried += 1;
+        for latin in [letters.as_str(), piece.as_str()] {
+            let with = on.convert(latin, &left);
+            let without = off.convert(latin, &left);
+            assert!(
+                !with.completion_first,
+                "CAUSE: {} picked twice for `{letters}` put the completion {:?} first in `{latin}`",
+                other.text,
+                with.completions.first().map(|row| &row.text)
+            );
+            assert_eq!(
+                with.first().map(|row| &row.text),
+                without.full.first().map(|row| &row.text),
+                "`{latin}` after {} was picked for `{letters}`",
+                other.text
+            );
+        }
+    }
+    assert!(tried > 300, "{tried} pieces tried");
+}
+
+/// Docs/spec.md, "Learning": a completion picked twice is first only for the same letters
+/// after the same word. Picked with no word before, it is not first after another word or
+/// in a longer buffer, and where it is first, one pick of the reading that led puts that
+/// reading back.
+#[test]
+fn a_completion_settled_with_no_word_before_is_first_only_there() {
+    let mut engine = engine();
+    for _ in 0..2 {
+        pick_after(&mut engine, None, "sawas", "สวัสดี");
+    }
+    let none = left_after(&mut engine, None);
+    assert_eq!(shown(&engine, "sawas", &none)[0], "สวัสดี");
+    let pai = left_after(&mut engine, Some("pai"));
+    assert_eq!(
+        shown(&engine, "sawas", &pai)[0],
+        "สวัสดิ์",
+        "CAUSE: a completion settled with no word before is first after ไป"
+    );
+    // After ไป the reading leads with no pick at all, and picks of it there teach nothing
+    // that touches the entry with no word before.
+    assert!(!engine.convert("sawas", &pai).completion_first);
+
+    let mut engine = self::engine();
+    let before = engine.convert("chanko", &none);
+    for _ in 0..2 {
+        pick_after(&mut engine, None, "ko", "ของ");
+    }
+    assert_eq!(shown(&engine, "ko", &none)[0], "ของ");
+    for (latin, prev) in [("chanko", None), ("ko", Some("chan")), ("paiko", None)] {
+        let left = left_after(&mut engine, prev);
+        let now = engine.convert(latin, &left);
+        assert!(
+            !now.completion_first,
+            "CAUSE: ของ settled on `ko` alone leads `{latin}` after {prev:?}"
+        );
+    }
+    assert_eq!(shown(&engine, "chanko", &none)[0], before.full[0].text);
+
+    // Undone where it was settled: the reading that led, picked once, leads again.
+    pick_after(&mut engine, None, "ko", "ก็");
+    assert_eq!(shown(&engine, "ko", &none)[0], "ก็");
+    assert!(!engine.convert("ko", &none).completion_first);
+}
+
+/// Docs/spec.md, "Learning": a completion picked over a reading that spells every letter
+/// does not replace it. The user's favourite for those letters stays, and stays first; the
+/// completion leads the other completions after one pick.
+#[test]
+fn a_completion_pick_keeps_the_favourite_reading() {
+    let mut engine = engine();
+    let none = left_after(&mut engine, None);
+    for _ in 0..2 {
+        pick_after(&mut engine, None, "ko", "ขอ");
+    }
+    assert_eq!(shown(&engine, "ko", &none)[0], "ขอ");
+    let before = engine.convert("ko", &none);
+    let want = (before.completions.iter())
+        .map(|row| row.text.clone())
+        .nth(2)
+        .expect("three completions");
+    pick_after(&mut engine, None, "ko", &want);
+    let after = engine.convert("ko", &none);
+    assert_eq!(
+        after.full, before.full,
+        "CAUSE: a completion pick changed the readings"
+    );
+    assert_eq!(shown(&engine, "ko", &none)[0], "ขอ");
+    assert_eq!(
+        after.completions[0].text, want,
+        "CAUSE: one pick did not put the completion ahead of the others"
+    );
+    assert!(engine.export_memory().contains("ko\t\tขอ\t2\t"));
+
+    // After a word: the favourite is still put first there.
+    let mut engine = self::engine();
+    for _ in 0..2 {
+        pick_after(&mut engine, None, "ab", "อับ");
+    }
+    let pai = left_after(&mut engine, Some("pai"));
+    assert_eq!(shown(&engine, "ab", &pai)[0], "อับ");
+    let completion = (engine.convert("ab", &pai).completions.first())
+        .map(|row| row.text.clone())
+        .expect("a completion");
+    let full = engine.convert("ab", &pai).full;
+    pick_after(&mut engine, Some("pai"), "ab", &completion);
+    assert_eq!(
+        engine.convert("ab", &pai).full,
+        full,
+        "CAUSE: picking {completion} after ไป changed the readings of `ab` there"
+    );
+    assert_eq!(shown(&engine, "ab", &pai)[0], "อับ");
+}
+
+/// Docs/spec.md, "Learning": with no reading of every letter the completions lead, and one
+/// pick of another completion puts it first.
+#[test]
+fn with_no_reading_one_pick_puts_a_completion_first() {
+    let mut engine = engine();
+    let none = left_after(&mut engine, None);
+    let rows = shown(&engine, "sawasd", &none);
+    assert_eq!(rows[0], "สวัสดี");
+    let want = rows[1].clone();
+    pick_after(&mut engine, None, "sawasd", &want);
+    assert_eq!(
+        shown(&engine, "sawasd", &none)[0],
+        want,
+        "CAUSE: one pick did not put {want} first"
+    );
+}
+

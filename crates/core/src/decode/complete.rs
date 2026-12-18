@@ -103,10 +103,12 @@ impl Decoder<'_> {
             // A word the user picked for these letters is offered whenever they begin it,
             // however unlikely it is on its own.
             let typed = &buffer.letters()[usize::from(start)..];
+            let mut held: Vec<u32> = Vec::new();
             for pick in self.memory.picks(typed) {
                 let Some(word) = self.lexicon.find(&pick.text) else {
                     continue;
                 };
+                held.push(word.0);
                 for reading in self.lexicon.reading_numbers(word) {
                     let syls = self.lexicon.reading_syls(reading);
                     for place in same_start {
@@ -131,6 +133,12 @@ impl Decoder<'_> {
                 }
             }
 
+            // A word these letters already spell to its end is a reading, not a completion.
+            let spelled = lattice.starting_at(usize::from(start));
+            found.retain(|edge| {
+                !(spelled.iter())
+                    .any(|whole| whole.word == edge.word && usize::from(whole.stop) == letters)
+            });
             // One edge for each word: its cheapest way.
             found.sort_unstable_by(|a, b| {
                 (a.word.cmp(&b.word))
@@ -139,7 +147,7 @@ impl Decoder<'_> {
             });
             found.dedup_by_key(|edge| edge.word);
             self.remember(buffer, &mut found, &mut lattice.lifts);
-            let remembered = |edge: &Edge| edge.memory > 0.0 || edge.lifts.0 < edge.lifts.1;
+            let remembered = |edge: &Edge| held.contains(&edge.word);
             let likeliest = |edge: &Edge| self.costs.alone(edge.word) + edge.fixed;
             found.sort_by(|a, b| {
                 (remembered(b).cmp(&remembered(a)))

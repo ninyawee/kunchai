@@ -494,8 +494,10 @@ impl Decoder<'_> {
     }
 
     /// Lists first the completion whose last word was picked at least twice for its letters
-    /// after the word before it (or after any word), and marks it to go before the readings
-    /// of the whole buffer: the user chose it there over them twice.
+    /// after the same word before it, and marks it to go before the readings of the whole
+    /// buffer: the user chose it there over them twice. Only an entry whose letters do not
+    /// spell its word to the end counts: one whose letters do is a pick of an ordinary
+    /// reading, and it says nothing about completing.
     fn put_settled_first(&self, latin: &str, left: &LeftContext, conversion: &mut Conversion) {
         let first_before = self.word_before_text(left);
         let settled = conversion.completions.iter().position(|completion| {
@@ -509,15 +511,26 @@ impl Decoder<'_> {
                 0 | 1 => first_before.as_str(),
                 more => completion.words[more - 2].text.as_str(),
             };
-            [before, ""]
-                .iter()
-                .any(|before| self.memory.count(letters, before, &last.text) >= 2)
+            self.memory.count(letters, before, &last.text) >= 2 && !self.spells(letters, &last.text)
         });
         if let Some(at) = settled {
             let completion = conversion.completions.remove(at);
             conversion.completions.insert(0, completion);
             conversion.completion_first = true;
         }
+    }
+
+    /// Whether `letters`, typed alone, spell the word `text` to its end, as one word.
+    fn spells(&self, letters: &str, text: &str) -> bool {
+        let Some(buffer) = Buffer::parse(letters).filter(|buffer| !buffer.is_empty()) else {
+            return false;
+        };
+        let Some(word) = self.lexicon.find(text) else {
+            return false;
+        };
+        let lattice = self.lattice(&buffer, false);
+        (lattice.starting_at(0).iter())
+            .any(|edge| edge.word == word.0 && usize::from(edge.stop) == buffer.len())
     }
 
     /// Whether some reading of the whole of `latin` begins with `word`, on the same letters.
@@ -685,18 +698,14 @@ impl Decoder<'_> {
     }
 
     /// Lists first the word the user settled on for exactly these letters, if the buffer can
-    /// spell it: see `UserMemory::favourite`. A pick made after the very word the buffer
-    /// follows overrides it: the user chose that word in this context.
+    /// spell it: see `UserMemory::favourite`. A pick of a word the buffer spells, made after
+    /// the very word the buffer follows, overrides it: the user chose that word in this
+    /// context. A pick of a word the letters only begin (a completion) does not: it says
+    /// nothing about the readings that spell every letter.
     fn put_favourite_first(&self, buffer: &Buffer, prev: u32, full: &mut Vec<Candidate>) {
         let picks = self.memory.picks(buffer.letters());
         if picks.is_empty() {
             return;
-        }
-        if prev != NO_CONTEXT && prev != self.lexicon.boundary() {
-            let before = self.lexicon.text(WordId(prev));
-            if picks.iter().any(|pick| pick.before == before) {
-                return;
-            }
         }
         let mut uncapped = None;
         let mut spelled = |text: &str| -> Option<Candidate> {
@@ -708,6 +717,12 @@ impl Decoder<'_> {
             let &(cost, _, last) = found.ends.first()?;
             Some(self.candidate(buffer, lattice, &found.path(last), cost))
         };
+        if prev != NO_CONTEXT && prev != self.lexicon.boundary() {
+            let before = self.lexicon.text(WordId(prev));
+            if (picks.iter()).any(|pick| pick.before == before && spelled(&pick.text).is_some()) {
+                return;
+            }
+        }
         let mut readings: Vec<(String, Candidate)> = Vec::new();
         let favourite = self
             .memory

@@ -265,10 +265,12 @@ impl Convert for Engine {
     /// a reading that is neither `over` nor `picked`. No entry is lifted past
     /// `UserMemory::MAX_LIFT`.
     ///
-    /// A completion is compared with the other completions of the buffer: it is lifted until
-    /// it leads them, and it is counted even when it does already, since a completion picked
-    /// twice is shown before the readings that spell every letter (`Conversion::completion_first`). A
-    /// row picked over a completion shown first that way is always learned.
+    /// A completion is compared with the other completions of the buffer: it is lifted the
+    /// whole way at once until it leads them, and it is counted even when it does already,
+    /// since a completion picked twice is shown before the readings that spell every letter
+    /// (`Conversion::completion_first`). Picked over a reading that spells every letter, it
+    /// replaces nothing: that reading's words are not forgotten. A row picked over a
+    /// completion shown first that way is always learned.
     ///
     /// Without `over`, the engine compares `picked` with its own first row for `latin`:
     /// a row that already leads teaches nothing, and with no reading at all every word of
@@ -330,7 +332,11 @@ impl Convert for Engine {
         let over_keys = over.map(keys).unwrap_or_default();
         let covered = picked.words.iter().map(|word| word.latin.end).max();
         let covered = covered.unwrap_or(picked.latin_len);
-        if let Some(over) = over {
+        // A completion picked over a reading that spells every letter does not replace it:
+        // that reading's words are not forgotten.
+        let replaces =
+            !completion || over.is_none_or(|over| completion_in(&conversion, over).is_some());
+        if let Some(over) = over.filter(|_| replaces) {
             for (word, key) in over.words.iter().zip(&over_keys) {
                 let Some((letters, before, text)) = key else {
                     continue;
@@ -404,7 +410,9 @@ impl Convert for Engine {
             // A first pick moves part of the way while the engine's own choice still leads.
             let over_leads =
                 (rival.as_ref().zip(over)).is_some_and(|(rival, over)| rival.text == over.text);
-            if fresh && over_leads {
+            // A completion is lifted the whole way at once: it leads only the other
+            // completions, never a reading that spells every letter.
+            if fresh && over_leads && !completion {
                 if round > 0 {
                     break;
                 }

@@ -152,3 +152,87 @@ fn one_letter_is_not_completed() {
         assert!(last.latin.len() >= 2, "CAUSE: `kok` gives {completion:?}");
     }
 }
+
+/// Every piece of `eval/gold.tsv`, as typed and one to three letters short.
+fn gold_buffers() -> Vec<String> {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let text = std::fs::read_to_string(root.join("eval/gold.tsv")).expect("eval/gold.tsv");
+    let mut buffers: Vec<String> = (text.lines().skip(1))
+        .filter_map(|line| line.split('\t').next())
+        .flat_map(|latin| latin.split(' ').map(str::to_string).collect::<Vec<_>>())
+        .filter(|piece| !piece.is_empty())
+        .flat_map(|piece| {
+            (0..4)
+                .filter(|cut| piece.len() > cut + 1)
+                .map(|cut| piece[..piece.len() - cut].to_string())
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    buffers.sort();
+    buffers.dedup();
+    buffers
+}
+
+/// Docs/spec.md, "Decoder": the last word of a completion is not typed to its end. Letters
+/// that spell it in full make it a reading, even where a longer spelling of its last
+/// syllable exists (`nee` of `neeh`, `ka` of `kah`): no completed word is a one-word reading
+/// of its own letters typed alone.
+#[test]
+fn a_completed_word_is_never_spelled_to_its_end_by_its_letters() {
+    let engine = engine();
+    let left = LeftContext::default();
+    let mut seen = 0;
+    for latin in gold_buffers() {
+        for completion in engine.convert(&latin, &left).completions {
+            let last = completion.words.last().expect("a completion has words");
+            let letters = &latin[last.latin.clone()];
+            let alone = engine.convert(letters, &left);
+            let read = (alone.full.iter().chain(&alone.prefix)).any(|row| {
+                row.words.len() == 1 && row.text == last.text && row.latin_len == letters.len()
+            });
+            assert!(
+                !read,
+                "CAUSE: `{letters}` spells {} in full, yet `{latin}` offers {} as a completion",
+                last.text, completion.text
+            );
+            seen += 1;
+        }
+    }
+    assert!(seen > 5000, "{seen} completions looked at");
+    // `nee` spells นี่, and `annee` reads it, not completes it.
+    let conversion = engine.convert("annee", &left);
+    assert!(conversion.completions.iter().all(|row| row.text != "อั้นนี่"));
+}
+
+
+/// Docs/spec.md, "Decoder": a word the user's memory holds for the letters is completed
+/// even when it is not among the likeliest words that begin with them.
+#[test]
+fn a_remembered_word_is_completed_however_unlikely() {
+    let mut engine = engine();
+    let left = LeftContext::default();
+    let rare = "ขนมครก";
+    assert!(
+        (engine.convert("kh", &left).completions.iter()).all(|row| row.text != rare),
+        "pick a rarer word for this test"
+    );
+    engine.import_memory(&format!("kh\t\t{rare}\t1\t1600\t1\n"));
+    assert!(
+        (engine.convert("kh", &left).completions.iter()).any(|row| row.text == rare),
+        "CAUSE: the remembered {rare} is not completed from `kh`"
+    );
+}
+
+/// Docs/spec.md, "Learning": `antar` only begins the word อันตรา, though it spells อัน ตรา,
+/// which joined is the same text. Picked twice, that text is the first row: as the reading
+/// the favourite puts first, so it is not offered again as a completion.
+#[test]
+fn a_completion_whose_text_the_letters_spell_as_other_words_is_first_after_two_picks() {
+    let mut engine = engine();
+    let left = LeftContext::default();
+    assert!((engine.convert("antar", &left).completions.iter()).any(|row| row.text == "อันตรา"));
+    engine.import_memory("antar\t\tอันตรา\t2\t0\t1\n");
+    let rows = shown(&engine, "antar");
+    assert_eq!(rows[0], "อันตรา", "CAUSE: {rows:?}");
+    assert_eq!(rows.iter().filter(|row| *row == "อันตรา").count(), 1);
+}

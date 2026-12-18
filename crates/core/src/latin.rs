@@ -207,6 +207,9 @@ pub struct Begun {
     /// No letters: any syllable at all.
     any: bool,
     parts: Vec<BegunPart>,
+    /// The syllables the letters spell in full, in ascending order: they are typed, not
+    /// begun, even where a longer spelling of them exists (`nee` of `neeh`).
+    whole: Vec<Syl>,
 }
 
 /// One way the letters begin a syllable: its first consonant, its second (any, when not
@@ -227,6 +230,9 @@ impl Begun {
     pub fn cost(&self, table: &SpellingTable, syl: Syl) -> Option<f32> {
         if self.any {
             return Some(0.0);
+        }
+        if self.whole.binary_search(&syl).is_ok() {
+            return None;
         }
         let ending = rime_key(syl.vowel(), syl.is_long(), syl.coda());
         self.parts
@@ -363,9 +369,18 @@ impl SpellingTable {
             return Some(Begun {
                 any: true,
                 parts: Vec::new(),
+                whole: Vec::new(),
             });
         }
         let typed = &buffer.letters.as_bytes()[start..end];
+        let mut spelled = Vec::new();
+        self.syllables(buffer, start, &mut spelled);
+        let mut whole: Vec<Syl> = (spelled.iter())
+            .filter(|spelling| usize::from(spelling.stop) == end && spelling.next == spelling.stop)
+            .map(|spelling| spelling.syl)
+            .collect();
+        whole.sort_unstable();
+        whole.dedup();
         let mut parts = Vec::new();
         // The letters are all or the start of a first consonant: any second and any ending.
         if let Some(node) = self.onsets.walk(typed) {
@@ -415,7 +430,11 @@ impl SpellingTable {
                 }
             }
         }
-        (!parts.is_empty()).then_some(Begun { any: false, parts })
+        (!parts.is_empty()).then_some(Begun {
+            any: false,
+            parts,
+            whole,
+        })
     }
 
     /// Fills `out` with every syllable the letters from `start` could spell, in ascending
@@ -860,6 +879,16 @@ mod tests {
         // An ending must still be able to follow what is typed of it.
         let dok = plain(Onset::D, Vowel::O, false, Coda::K);
         assert_eq!(begins("adoo", 1, dok), None);
+        // Letters that spell a syllable in full do not begin it, though a longer spelling
+        // of it exists (`neeh`, `kah`); they still begin a longer syllable.
+        let nee = plain(Onset::N, Vowel::I, true, Coda::None);
+        assert_eq!(begins("nee", 0, nee), None);
+        assert_eq!(
+            begins("ka", 0, plain(Onset::K, Vowel::A, false, Coda::None)),
+            None
+        );
+        assert!(begins("ka", 0, plain(Onset::K, Vowel::A, false, Coda::N)).is_some());
+        assert!(begins("khu", 0, khun).is_some());
         // Too many letters, or an apostrophe among them.
         let table = SpellingTable::new();
         let long = Buffer::parse("abcdefgh").expect("letters");
