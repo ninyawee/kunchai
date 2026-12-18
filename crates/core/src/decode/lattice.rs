@@ -100,8 +100,9 @@ pub(crate) struct Begun {
     pub depth: u8,
     /// The summed spelling cost of those syllables, unweighted.
     pub spelling: f32,
-    /// The tones typed after those syllables.
-    pub typed: Typed,
+    /// The tones typed after those syllables, as a place in `Lattice::typed`: 0 when none
+    /// was typed, as in every buffer without digits.
+    pub typed: u32,
 }
 
 /// Every edge of a word spelled in full, ordered by `start`, then the completions, which
@@ -112,6 +113,8 @@ pub(crate) struct Lattice {
     pub whole: usize,
     /// The places walks reached near the end of the buffer, for completions.
     pub begun: Vec<Begun>,
+    /// The different tones typed before those places, each once; the first is none typed.
+    pub typed: Vec<Typed>,
     /// The user's memory for one word after another: the word before, and how much the
     /// edge is made cheaper after it. Edges point into this with `Edge::lifts`.
     pub lifts: Vec<(u32, f32)>,
@@ -192,6 +195,8 @@ struct Walk<'a> {
     found: Vec<Edge>,
     /// The places reached within [`MAX_BEGUN`] letters of the end, for completions.
     begun: Vec<Begun>,
+    /// `Lattice::typed`, which the places point into.
+    typed: &'a mut Vec<Typed>,
 }
 
 impl Walk<'_> {
@@ -202,6 +207,16 @@ impl Walk<'_> {
         let letters = self.spellings.len();
         let next_at = usize::from(next);
         if letters - next_at <= MAX_BEGUN && letters - usize::from(self.start) >= COMPLETION_TYPED {
+            let typed = match typed.is_empty() {
+                true => 0,
+                false => match self.typed.iter().rposition(|known| *known == typed) {
+                    Some(at) => at as u32,
+                    None => {
+                        self.typed.push(typed);
+                        (self.typed.len() - 1) as u32
+                    }
+                },
+            };
             self.begun.push(Begun {
                 node,
                 start: self.start,
@@ -292,6 +307,7 @@ impl Decoder<'_> {
             edges: Vec::new(),
             whole: 0,
             begun: Vec::new(),
+            typed: Vec::from([Typed::default()]),
             lifts: Vec::new(),
             first: Vec::with_capacity(letters + 2),
         };
@@ -312,6 +328,7 @@ impl Decoder<'_> {
                 steps: 0,
                 found: Vec::new(),
                 begun: Vec::new(),
+                typed: &mut lattice.typed,
             };
             let root = self.lexicon.sounds().root();
             walk.reached(root, start as u8, 0.0, 0, Typed::default());

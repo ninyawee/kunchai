@@ -87,6 +87,7 @@ impl Decoder<'_> {
                 let Some(begins) = beginning(place.next) else {
                     continue;
                 };
+                let typed = lattice.typed[place.typed as usize];
                 let children = sounds.children(place.node);
                 // Children are in order of syllable, and so of first consonant: only the
                 // stretches of the first consonants the letters could begin are tried.
@@ -114,7 +115,7 @@ impl Decoder<'_> {
                             sounding.penalty,
                             place.spelling + partial,
                             syllables - usize::from(place.depth),
-                            self.fewest_misses(sounding.word, sounding.reading, place.typed),
+                            self.fewest_misses(sounding.word, sounding.reading, typed),
                         );
                     }
                 }
@@ -147,7 +148,8 @@ impl Decoder<'_> {
                             self.lexicon.reading_penalty(reading),
                             place.spelling + partial,
                             syls.len() - depth,
-                            (place.typed).misses(self.lexicon.reading_tones(reading)),
+                            lattice.typed[place.typed as usize]
+                                .misses(self.lexicon.reading_tones(reading)),
                         );
                     }
                 }
