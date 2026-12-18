@@ -11,3 +11,11 @@ __pycache__/
 *.py[cod]
 .venv/
 .ipynb_checkpoints/
+
+# The Android build (android/): Gradle's and CMake's output, and the machine's own settings
+/android/.gradle/
+/android/.kotlin/
+/android/build/
+/android/app/build/
+/android/app/.cxx/
+/android/local.properties
