@@ -6,8 +6,10 @@ use std::collections::HashSet;
 use std::fs;
 use std::path::Path;
 
-use kunchai_core::phon::{Syl, show};
-use kunchai_core::thai::{g2p, parse_ipa, read_respelling};
+use kunchai_core::phon::{Syl, Tone, show};
+use kunchai_core::thai::{
+    g2p, g2p_toned, parse_ipa, parse_ipa_toned, read_respelling, read_respelling_toned,
+};
 
 /// One row of `data/sources/wiktionary.tsv`.
 struct Row {
@@ -376,4 +378,265 @@ fn everyday_words_are_read_right_first() {
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// Rows whose readable IPA leaves a syllable without a tone, by reason. None does now; a
+/// row that starts to must be listed here with its reason.
+const TONELESS_IPA: &[(&str, &[RowKey])] = &[];
+
+#[test]
+fn every_readable_transcription_gives_every_tone() {
+    let rows = rows();
+    let excluded: HashSet<RowKey> = TONELESS_IPA
+        .iter()
+        .flat_map(|(_, list)| list.iter().copied())
+        .collect();
+    let (mut transcriptions, mut syllables) = (0, 0);
+    let mut by_tone = [0usize; 5];
+    let mut toneless: HashSet<(&str, &str, u32)> = HashSet::new();
+    let mut surprises = Vec::new();
+    for row in &rows {
+        let Some(toned) = parse_ipa_toned(&row.ipa) else {
+            continue;
+        };
+        transcriptions += 1;
+        syllables += toned.len();
+        for (_, tone) in &toned {
+            if let Some(tone) = tone {
+                by_tone[tone.id() as usize] += 1;
+            }
+        }
+        if toned.iter().any(|(_, tone)| tone.is_none()) {
+            let key = (row.word.as_str(), row.edition.as_str(), row.n);
+            toneless.insert(key);
+            if !excluded.contains(&key) {
+                surprises.push(format!(
+                    "{} {} {} {}",
+                    row.word, row.edition, row.n, row.ipa
+                ));
+            }
+        }
+    }
+    let counts: Vec<String> = Tone::ALL
+        .iter()
+        .map(|&t| format!("{} {}", t.name(), by_tone[t.id() as usize]))
+        .collect();
+    println!(
+        "parse_ipa_toned: {transcriptions} transcriptions, {syllables} syllables ({}), \
+         {} transcriptions with a toneless syllable",
+        counts.join(", "),
+        toneless.len()
+    );
+    assert!(
+        surprises.is_empty(),
+        "toneless and not listed: {surprises:#?}"
+    );
+    let stale: Vec<_> = excluded.difference(&toneless).collect();
+    assert!(stale.is_empty(), "listed but toned or gone: {stale:?}");
+    assert!(
+        transcriptions > 47_000,
+        "only {transcriptions} transcriptions"
+    );
+}
+
+/// The tones of a reading, as the digits a user types: `13` for low then high.
+fn digits(tones: &[Tone]) -> String {
+    tones.iter().map(|t| char::from(b'0' + t.id())).collect()
+}
+
+/// Rule tone against IPA tone, counted per syllable, and whole words.
+#[derive(Default)]
+struct Confusion {
+    /// `table[rule][ipa]`, by tone id.
+    table: [[usize; 5]; 5],
+    words: usize,
+    words_right: usize,
+}
+
+impl Confusion {
+    /// Adds one word; true when every syllable agrees.
+    fn add(&mut self, rule: &[Tone], ipa: &[Tone]) -> bool {
+        assert_eq!(rule.len(), ipa.len());
+        for (r, i) in rule.iter().zip(ipa) {
+            self.table[r.id() as usize][i.id() as usize] += 1;
+        }
+        let right = rule == ipa;
+        self.words += 1;
+        self.words_right += usize::from(right);
+        right
+    }
+
+    fn words_percent(&self) -> f64 {
+        percent(self.words_right, self.words)
+    }
+
+    fn syllables_percent(&self) -> f64 {
+        let all: usize = self.table.iter().flatten().sum();
+        percent((0..5).map(|t| self.table[t][t]).sum(), all)
+    }
+
+    /// Of the syllables the IPA gives `tone`, the share the rules give it too.
+    fn recall(&self, tone: Tone) -> f64 {
+        let t = tone.id() as usize;
+        let whole: usize = (0..5).map(|r| self.table[r][t]).sum();
+        percent(self.table[t][t], whole)
+    }
+
+    fn print(&self, name: &str) {
+        println!(
+            "{name}: {} words, every tone right {} ({:.3}%); syllables right {:.3}%",
+            self.words,
+            self.words_right,
+            self.words_percent(),
+            self.syllables_percent(),
+        );
+        println!("  rule \\ IPA      mid     low falling    high  rising");
+        for &rule in Tone::ALL {
+            let row = self.table[rule.id() as usize];
+            println!(
+                "  {:<9} {:>7} {:>7} {:>7} {:>7} {:>7}",
+                rule.name(),
+                row[0],
+                row[1],
+                row[2],
+                row[3],
+                row[4]
+            );
+        }
+        let recall: Vec<String> = Tone::ALL
+            .iter()
+            .map(|&t| format!("{} {:.2}%", t.name(), self.recall(t)))
+            .collect();
+        println!("  right, by IPA tone: {}", recall.join(", "));
+    }
+}
+
+/// The syllables and tones of a transcription, when every syllable has a tone.
+fn ipa_tones(ipa: &str) -> Option<(Vec<Syl>, Vec<Tone>)> {
+    let toned = parse_ipa_toned(ipa)?;
+    let tones = toned
+        .iter()
+        .map(|(_, tone)| *tone)
+        .collect::<Option<Vec<_>>>()?;
+    Some((toned.into_iter().map(|(syl, _)| syl).collect(), tones))
+}
+
+/// One point under what the respelling rules measure: 47,217 of 47,219 words (99.996%).
+/// Both misses are data errors: ฮึย, respelt with no tone mark but transcribed high, and
+/// ก็ตาม, transcribed low where ก็ is said falling (Wiktionary respells ก็ เก้าะ or ก้อ).
+const GATE_RESPELLING_TONE_WORDS: f64 = 98.99;
+
+#[test]
+fn respelling_tones_agree_with_ipa() {
+    let rows = rows();
+    let mut score = Confusion::default();
+    let mut wrong = Vec::new();
+    for row in &rows {
+        if row.respelling.is_empty() || row.has_tag("approximate") {
+            continue;
+        }
+        let Some((syls, tones)) = ipa_tones(&row.ipa) else {
+            continue;
+        };
+        let Some(toned) = read_respelling_toned(&row.respelling) else {
+            continue;
+        };
+        let (rule_syls, rule_tones): (Vec<Syl>, Vec<Tone>) = toned.into_iter().unzip();
+        if rule_syls != syls {
+            continue;
+        }
+        if !score.add(&rule_tones, &tones) {
+            wrong.push(format!(
+                "{} {} {}: rule {}, IPA {}",
+                row.word,
+                row.respelling,
+                row.ipa,
+                digits(&rule_tones),
+                digits(&tones)
+            ));
+        }
+    }
+    score.print("read_respelling_toned against IPA, rows whose syllables agree");
+    println!("  disagreements: {wrong:#?}");
+    assert!(score.words > 47_000, "only {} rows to compare", score.words);
+    assert!(
+        score.words_percent() >= GATE_RESPELLING_TONE_WORDS,
+        "{:.3}% of words have every tone right, under {GATE_RESPELLING_TONE_WORDS}%",
+        score.words_percent()
+    );
+}
+
+/// One point under what the spelling rules measure on the rows where `g2p`'s first reading
+/// has the IPA's syllables: words with every tone right 96.49%, syllables 98.38%, and by the
+/// IPA's tone mid 99.72%, low 98.38%, falling 95.83%, high 96.12%, rising 99.99%. Most
+/// misses are loan words, said with other tones than their spelling gives (วีซ่า, เมตร).
+/// With vowel length ignored in the match, as the other g2p gates do, 95.66% of words.
+const GATE_G2P_TONE_WORDS: f64 = 95.49;
+const GATE_G2P_TONE_SYLLABLES: f64 = 97.38;
+const GATE_G2P_TONE_BY_TONE: [f64; 5] = [98.72, 97.38, 94.83, 95.12, 98.99];
+
+#[test]
+fn g2p_tones_agree_with_ipa() {
+    let rows = rows();
+    let english_words: HashSet<&str> = rows
+        .iter()
+        .filter(|row| row.edition == "en")
+        .map(|row| row.word.as_str())
+        .collect();
+    let mut score = Confusion::default();
+    let mut lengthless = Confusion::default();
+    let mut other_syllables = 0;
+    for row in rows
+        .iter()
+        .filter(|row| row.n == 0 && !row.has_tag("bound"))
+    {
+        if row.edition != "en" && english_words.contains(row.word.as_str()) {
+            continue;
+        }
+        let Some((syls, tones)) = ipa_tones(&row.ipa) else {
+            continue;
+        };
+        let Some((first, rule_tones)) = g2p_toned(&row.word, 1).into_iter().next() else {
+            continue;
+        };
+        if loose(&first.syls) == loose(&syls) {
+            lengthless.add(&rule_tones, &tones);
+        }
+        if first.syls != syls {
+            other_syllables += 1;
+            continue;
+        }
+        score.add(&rule_tones, &tones);
+    }
+    score.print("g2p_toned first reading against IPA, rows whose syllables agree");
+    println!("  left out: {other_syllables} rows whose first reading has other syllables");
+    // Not gated: the other g2p gates ignore vowel length, and a wrong length flips falling
+    // and high on an unmarked dead low-class syllable (เพชร read pʰeːt), so this is the
+    // figure to set beside theirs.
+    lengthless.print("the same with vowel length ignored in the match");
+    assert!(score.words > 28_000, "only {} rows to compare", score.words);
+    let mut failed = Vec::new();
+    if score.words_percent() < GATE_G2P_TONE_WORDS {
+        failed.push(format!(
+            "words: {:.2}% under {GATE_G2P_TONE_WORDS}%",
+            score.words_percent()
+        ));
+    }
+    if score.syllables_percent() < GATE_G2P_TONE_SYLLABLES {
+        failed.push(format!(
+            "syllables: {:.2}% under {GATE_G2P_TONE_SYLLABLES}%",
+            score.syllables_percent()
+        ));
+    }
+    for &tone in Tone::ALL {
+        let gate = GATE_G2P_TONE_BY_TONE[tone.id() as usize];
+        if score.recall(tone) < gate {
+            failed.push(format!(
+                "{}: {:.2}% under {gate}%",
+                tone.name(),
+                score.recall(tone)
+            ));
+        }
+    }
+    assert!(failed.is_empty(), "{failed:#?}");
 }
