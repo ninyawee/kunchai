@@ -598,6 +598,18 @@ fn a_pick_across_a_digit_is_remembered_as_the_same_pick_without_it() {
     };
     assert_eq!(entries(&toned), ["nee วาน นี้", "wan  วาน"]);
     assert_eq!(entries(&toned), entries(&plain));
+    // The first word is lifted at most until it leads the one-word readings of its own
+    // letters, which across the digit are the same letters typed alone (`wan0`): it is
+    // lifted as far as without the digit, not left at nothing.
+    let lift = |engine: &Engine| -> u32 {
+        (engine.export_memory().lines())
+            .find(|line| line.starts_with("wan\t"))
+            .and_then(|line| line.split('\t').nth(4))
+            .and_then(|lift| lift.parse().ok())
+            .expect("an entry for wan")
+    };
+    assert!(lift(&plain) > 0);
+    assert_eq!(lift(&toned), lift(&plain));
     // Both now lead with it, with the digits and without.
     for engine in [&toned, &plain] {
         assert_eq!(first(engine, "wanee"), "วานนี้");
