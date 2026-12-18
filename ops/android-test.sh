@@ -91,8 +91,14 @@ qemu=$("$adb" -s "$serial" shell getprop ro.boot.qemu | tr -d '\r')
 
 # ---- Install ----------------------------------------------------------------------------------
 echo "== install"
-"$adb" -s "$serial" install -r -t "$apk" >/dev/null || fail "installing $apk failed."
-"$adb" -s "$serial" install -r -t "$test_apk" >/dev/null || fail "installing $test_apk failed."
+# Another checkout signs with another debug key; on this emulator the old install just goes.
+install() {
+    "$adb" -s "$serial" install -r -t "$2" >/dev/null 2>&1 && return
+    "$adb" -s "$serial" uninstall "$1" >/dev/null 2>&1 || true
+    "$adb" -s "$serial" install -t "$2" >/dev/null || fail "installing $2 failed."
+}
+install "$app" "$apk"
+install "$app.test" "$test_apk"
 
 # ---- The bridge test --------------------------------------------------------------------------
 echo "== bridge test (Kotlin, JNI and the Rust session, with the real lexicon)"
