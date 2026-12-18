@@ -247,6 +247,40 @@ fn typed_tones_hold_their_measure_and_move_no_wanted_text_down() {
     }
 }
 
+/// Tries of the tone measure, a tone typed wrong, where a word that shares its final across
+/// a digit once came in above the text and pushed it down: the buffer, the text, and its row
+/// before finals were shared across digits. `ma0nee4` is the measure's own try; มัน of
+/// มันหนี stood above มานี as a row of the start and put it off the first page.
+const SHARED_ACROSS_PUSHED: &[(&str, &str, usize)] = &[
+    ("ma0nee4", "มานี", 5),
+    ("ma0nee2", "มานี", 8),
+    ("ma0nee3", "มานี", 9),
+    ("mua2kuen2", "เมื่อคืน", 16),
+    ("yoo1nai0", "อยู่ไหน", 16),
+    ("doo0nang0kan0", "ดูหนังกัน", 11),
+    ("doo0nang4kan2", "ดูหนังกัน", 11),
+];
+
+#[test]
+fn a_final_shared_across_a_digit_pushes_no_text_of_the_tone_measure_down() {
+    let bytes = std::fs::read(lexicon_path()).expect("the lexicon is readable");
+    let engine = Engine::new(&bytes).expect("the lexicon loads");
+    let left = LeftContext::default();
+    let lower: Vec<String> = (SHARED_ACROSS_PUSHED.iter())
+        .filter_map(|&(latin, text, row)| {
+            let (rows, _) = session::rows(latin, engine.convert(latin, &left));
+            let at = rows.iter().position(|candidate| candidate.text == text);
+            (at.is_none_or(|at| at + 1 > row))
+                .then(|| format!("{latin} {text}: row {:?}, was {row}", at.map(|at| at + 1)))
+        })
+        .collect();
+    assert!(
+        lower.is_empty(),
+        "CAUSE: a final shared across a digit pushes these texts down: {}",
+        lower.join(", ")
+    );
+}
+
 /// Minimal sets: words typed with the same letters and told apart by tone alone. For each
 /// buffer, the words that must be on the first page with only words of the typed tone above
 /// them: the first row is then always a word said with that tone.
