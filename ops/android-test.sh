@@ -3,12 +3,16 @@
 #
 #   ops/android-test.sh            build, boot the emulator if needed, install, test
 #   ops/android-test.sh --keep     the same, and leave the emulator running afterwards
+#   ops/android-test.sh --offline  the same, with Gradle kept off the network
 #
 # The tests: the bridge test (Kotlin, JNI and the Rust session with the real lexicon, and the
 # keyboard view's multi-touch handling), then typing cases on the keyboard itself (it is enabled
 # and selected with `ime`; keys are tapped at the rectangles the debug build reports, and a
-# debug-only activity reports what its fields hold), then the setup screen. The typing cases
-# change the emulator's settings (rotation, dark mode) and delete the app's memory.tsv.
+# debug-only activity reports what its fields hold), then the same from a hardware keyboard (two
+# external keyboards made with `uinput`, one left with the layout Android gives it and one set
+# to Thai Kedmanee, typed on with the on-screen keyboard hidden), then the setup screen. The
+# typing cases change the emulator's settings (rotation, dark mode, "Use on-screen keyboard"),
+# give the second keyboard its layout and delete the app's memory.tsv.
 #
 # Every Android tool is kept private to this checkout: the AVD, adb's keys and the debug
 # keystore live under target/android-home, adb talks to its own server on port 5038, and the
@@ -24,10 +28,12 @@
 set -euo pipefail
 
 keep=false
+gradle_flags=(--console=plain)
 for arg in "$@"; do
     case "$arg" in
         --keep) keep=true ;;
-        *) echo "usage: $0 [--keep]" >&2; exit 2 ;;
+        --offline) gradle_flags+=(--offline) ;;
+        *) echo "usage: $0 [--keep] [--offline]" >&2; exit 2 ;;
     esac
 done
 
@@ -55,7 +61,7 @@ fail() { echo "CAUSE: $*" >&2; exit 1; }
 
 # ---- Build ------------------------------------------------------------------------------------
 echo "== build"
-(cd "$repo/android" && ./gradlew --console=plain assembleDebug assembleDebugAndroidTest) \
+(cd "$repo/android" && ./gradlew "${gradle_flags[@]}" assembleDebug assembleDebugAndroidTest) \
     || fail "the Gradle build failed (android/)."
 apk="$repo/android/app/build/outputs/apk/debug/app-debug.apk"
 test_apk="$repo/android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk"
@@ -76,7 +82,16 @@ if ! "$adb" devices | grep -q "^$serial[[:space:]]"; then
         -no-snapshot-save -gpu swiftshader_indirect >"$ANDROID_USER_HOME/emulator.log" 2>&1 &
     started=true
 fi
+hk_pid=""
+hk_dir=""
 stop() {
+    # The hardware keyboards go with the uinput command that made them.
+    if [ -n "$hk_pid" ]; then
+        exec {hk}>&- 2>/dev/null || true
+        kill "$hk_pid" 2>/dev/null || true
+        "$adb" -s "$serial" shell settings put secure show_ime_with_hard_keyboard 1 >/dev/null 2>&1 || true
+    fi
+    [ -n "$hk_dir" ] && rm -rf "$hk_dir"
     if [ "$started" = true ] && [ "$keep" = false ]; then
         "$adb" -s "$serial" emu kill >/dev/null 2>&1 || true
     fi
@@ -205,6 +220,8 @@ open_activity() {
 
 on ime enable "$ime" >/dev/null 2>&1 || { sleep 2; on ime enable "$ime" >/dev/null; }
 on ime set "$ime" >/dev/null
+# The emulator has a keyboard of its own, so the touch keyboard shows only with this on.
+on settings put secure show_ime_with_hard_keyboard 1
 on settings put system accelerometer_rotation 0
 on settings put system user_rotation 0
 on cmd uimode night no >/dev/null
@@ -274,7 +291,154 @@ begin plain; word kon; tap space; word kon; fields --ei select 0 >/dev/null; sle
 check "moving the cursor resets the session where the text was left" plain "หมาคนkon" -1,-1
 
 begin plain; on input keyevent KEYCODE_K KEYCODE_O KEYCODE_N KEYCODE_SPACE
-check "a hardware keyboard goes through the same session" plain "คน" -1,-1
+check "key events from adb (the virtual keyboard) go through the same session" plain "คน" -1,-1
+
+# ---- A hardware keyboard ----------------------------------------------------------------------
+# Two real input devices, external and with letter keys, made by Android's `uinput` command for
+# as long as it runs: `input keyevent` above types from the virtual keyboard, which always has
+# the US layout and never hides the touch keyboard. The first keeps the layout Android gives it
+# for kunchai's subtype; the second is given Thai Kedmanee, which is what Android gave every
+# keyboard before the subtype asked for a Latin one, and still gives on a phone that has not
+# restarted since kunchai was updated.
+hk_us="kunchai test keyboard"
+hk_thai="kunchai Thai test keyboard"
+kedmanee="com.android.inputdevices/com.android.inputdevices.InputDeviceReceiver/keyboard_layout_thai_kedmanee"
+hk_dir=$(mktemp -d "$ANDROID_USER_HOME/hardware-keyboard.XXXXXX")
+mkfifo "$hk_dir/in"
+exec {hk}<>"$hk_dir/in"
+"$adb" -s "$serial" shell -T uinput - <"$hk_dir/in" >"$hk_dir/log" 2>&1 {hk}>&- &
+hk_pid=$!
+hk_register() {
+    printf '{"id": %s, "command": "register", "name": "%s", "vid": 4660, "pid": %s, "bus": "bluetooth", "configuration": [{"type": 100, "data": [1]}, {"type": 101, "data": [%s]}]}\n' \
+        "$1" "$2" "$3" "$(seq -s, 1 127)" >&"$hk"
+}
+hk_register 1 "$hk_us" 22136
+hk_register 2 "$hk_thai" 22137
+# Linux key codes (input-event-codes.h) by the names the cases use.
+declare -A hk_code=(
+    [q]=16 [w]=17 [e]=18 [r]=19 [t]=20 [y]=21 [u]=22 [i]=23 [o]=24 [p]=25 [a]=30 [s]=31 [d]=32
+    [f]=33 [g]=34 [h]=35 [j]=36 [k]=37 [l]=38 [z]=44 [x]=45 [c]=46 [v]=47 [b]=48 [n]=49 [m]=50
+    [1]=2 [2]=3 [3]=4 [4]=5 [5]=6 [6]=7 [7]=8 [8]=9 [9]=10 [0]=11
+    [space]=57 [enter]=28 [backspace]=14 [esc]=1 [tab]=15 [caps]=58 [shift]=42 [down]=108 [period]=52
+)
+# hk <keyboard> <key>...: presses and releases each key on keyboard 1 or 2. A word of letters
+# and digits is typed key by key; +name holds a key down and -name lets it go.
+hk() {
+    local id=$1 t i out="" n=0
+    shift
+    hk_event() { out+="{\"id\": $id, \"command\": \"inject\", \"events\": [1, ${hk_code[$1]}, $2, 0, 0, 0]}"$'\n'"{\"id\": $id, \"command\": \"delay\", \"duration\": 30}"$'\n'; n=$((n + 1)); }
+    for t in "$@"; do
+        case "$t" in
+            +*) hk_event "${t#+}" 1 ;;
+            -*) hk_event "${t#-}" 0 ;;
+            *)
+                if [ -n "${hk_code[$t]:-}" ]; then hk_event "$t" 1; hk_event "$t" 0
+                else for ((i = 0; i < ${#t}; i++)); do hk_event "${t:i:1}" 1; hk_event "${t:i:1}" 0; done; fi ;;
+        esac
+    done
+    printf '%s' "$out" >&"$hk"
+    # uinput waits between the events itself; wait for it here.
+    sleep "$(awk -v n="$n" 'BEGIN { print n * 0.03 + 0.3 }')"
+}
+# What the debug build says of the keyboard named $1: `latin` (its layout types Latin letters)
+# and `k` (the character its K key gives, in hex).
+hardware() { printf '%s\n' "$1" | awk -F'\t' -v name="name=$2" -v k="$3" '$1 == "hardware" && $NF == name { for (i = 2; i < NF; i++) if (index($i, k "=") == 1) { print substr($i, length(k) + 2); exit } }'; }
+# Empties every field and focuses field $1, with no keyboard on screen to wait for.
+begin_hard() {
+    local i
+    fields --ez clear true --es focus "$1" >/dev/null
+    for i in $(seq 1 40); do
+        [ "$(kv "$(dump)" ime composes)" = "${2:-1}" ] && break
+        sleep 0.25
+    done
+    sleep 0.5
+}
+# Whether the input method's window is on screen, as the window manager sees it.
+ime_on_screen() {
+    on dumpsys window windows | awk '
+        /Window #[0-9]+ Window\{/ { ime = /InputMethod\}/ }
+        ime && /isVisible=/ { shown = /isVisible=true/ ? 1 : 0; print shown; exit }'
+}
+# Waits until the strip alone is on screen with $1 as its first row; prints what is there.
+wait_strip() {
+    local i d
+    for i in $(seq 1 30); do
+        d=$(dump)
+        if [ "$(kv "$d" keyboard attached)" = 1 ] && [ "$(kv "$d" keyboard keys)" = 0 ] \
+            && [ "$(row_text "$d" 0)" = "$1" ] && [ "$(ime_on_screen)" = 1 ]; then return 0; fi
+        sleep 0.2
+    done
+    echo "keyboard attached=$(kv "$d" keyboard attached) keys=$(kv "$d" keyboard keys), first row <$(row_text "$d" 0)>, window on screen=$(ime_on_screen)"
+    return 1
+}
+
+for _ in $(seq 1 20); do
+    d=$(dump); [ -n "$(hardware "$d" "$hk_us" k)" ] && [ -n "$(hardware "$d" "$hk_thai" k)" ] && break
+    sleep 0.5
+done
+if [ -z "$(hardware "$d" "$hk_thai" k)" ]; then
+    flunk "two hardware keyboards are made with uinput" "$(cat "$hk_dir/log"; printf '%s\n' "$d" | grep '^hardware')"
+else
+    out=$(on "am instrument -w --no-hidden-api-checks -e device '$hk_thai' -e layout $kedmanee $app.test/org.saacoop.kunchai.BridgeTest")
+    # An instrumentation stops the app it runs in, so the activity and the service start
+    # again; the system binds a keyboard again only three seconds after it last bound it.
+    sleep 3; open_activity; begin plain
+    for _ in $(seq 1 20); do d=$(dump); [ "$(hardware "$d" "$hk_thai" k)" = e32 ] && break; sleep 0.25; done
+    [ "$(hardware "$d" "$hk_thai" latin)" = 0 ] && [ "$(hardware "$d" "$hk_thai" k)" = e32 ] \
+        && pass "a hardware keyboard can be given Thai Kedmanee (its K key gives า)" \
+        || flunk "a hardware keyboard can be given Thai Kedmanee" "$(printf '%s\n' "$out" | grep LAYOUT); its K key gives U+$(hardware "$d" "$hk_thai" k)"
+    [ "$(hardware "$d" "$hk_us" latin)" = 1 ] && [ "$(hardware "$d" "$hk_us" k)" = 6b ] \
+        && pass "Android gives a hardware keyboard a Latin layout for kunchai (the subtype's hint)" \
+        || flunk "Android gives a hardware keyboard a Latin layout for kunchai (the subtype's hint)" "its K key gives U+$(hardware "$d" "$hk_us" k); Android keeps the layout it chose for an older build until it restarts"
+
+    # "Use on-screen keyboard" off, as on a phone with a keyboard attached: no keys on screen.
+    on settings put secure show_ime_with_hard_keyboard 0
+    for _ in $(seq 1 20); do [ "$(kv "$(dump)" ime suppressed)" = 1 ] && break; sleep 0.25; done
+    for kb in 1 2; do
+        [ "$kb" = 1 ] && on_kb="on a hardware keyboard" || on_kb="on a Thai-layout hardware keyboard"
+        begin_hard plain; hk $kb kon
+        check "$on_kb, kon is composed as typed" plain kon 0,3
+        if why=$(wait_strip "คน"); then pass "$on_kb, the strip alone comes on screen with the candidates"
+        else flunk "$on_kb, the strip alone comes on screen with the candidates" "$why"; fi
+        hk $kb space; check "$on_kb, kon then Space gives คน" plain "คน" -1,-1
+        begin_hard plain; hk $kb ma4 space; check "$on_kb, ma4 then Space gives หมา" plain "หมา" -1,-1
+        begin_hard plain; hk $kb mai2dai2 space; check "$on_kb, mai2dai2 then Space gives ไม่ได้" plain "ไม่ได้" -1,-1
+        begin_hard nolearn; hk $kb kon down; sleep 0.3; d=$(dump); second=$(row_text "$d" 1)
+        [ "$(kv "$d" strip choosing)" = 1 ] && [ "$(kv "$d" strip highlight)" = 1 ] \
+            && pass "$on_kb, Down highlights the second row and numbers the rows" \
+            || flunk "$on_kb, Down highlights the second row and numbers the rows" "$(printf '%s\n' "$d" | grep '^strip')"
+        hk $kb 2
+        if [ -n "$second" ]; then check "$on_kb, Down then 2 commits the second row ($second)" nolearn "$second" -1,-1
+        else flunk "$on_kb, Down then 2 commits the second row" "no second row in the strip"; fi
+        begin_hard plain; hk $kb kon backspace; check "$on_kb, Backspace takes the last letter" plain ko 0,2
+        hk $kb esc; check "$on_kb, Escape drops the buffer" plain "" -1,-1
+        hk $kb kon enter; check "$on_kb, Enter commits the first row" plain "คน" -1,-1
+        hk $kb period 12; check "$on_kb, a full stop and digits with no buffer are typed as they are" plain "คน.12" -1,-1
+        begin_hard plain; hk $kb +shift k -shift on; check "$on_kb, Shift types a capital into the buffer" plain Kon 0,3
+        hk $kb esc caps kon caps; check "$on_kb, Caps Lock types capitals into the buffer" plain KON 0,3
+        hk $kb esc
+    done
+    # Fields that compose nothing get the keys as the keyboard's own layout types them.
+    begin_hard password 0; hk 1 kon1; check "on a hardware keyboard, a password field gets the keys as they are" password kon1 -1,-1
+    begin_hard number 0; hk 1 123; check "on a hardware keyboard, a number field takes digits" number 123 -1,-1
+    begin_hard password 0; hk 2 kon; check "a Thai-layout keyboard types its own characters into a password field" password "านื" -1,-1
+    [ "$(ime_on_screen)" != 1 ] && pass "the strip is not on screen in a field that composes nothing" \
+        || flunk "the strip is not on screen in a field that composes nothing" "the input method's window is on screen"
+
+    # "Use on-screen keyboard" on: the touch keyboard stays, and its strip shows the candidates.
+    on settings put secure show_ime_with_hard_keyboard 1
+    for _ in $(seq 1 20); do [ "$(kv "$(dump)" ime suppressed)" = 0 ] && break; sleep 0.25; done
+    begin plain; hk 2 kon; d=$(dump)
+    [ "$(kv "$d" keyboard keys)" = 1 ] && [ "$(row_text "$d" 0)" = "คน" ] \
+        && pass "with the touch keyboard on screen, hardware keys show their candidates in its strip" \
+        || flunk "with the touch keyboard on screen, hardware keys show their candidates in its strip" "keys=$(kv "$d" keyboard keys), first row <$(row_text "$d" 0)>"
+    hk 2 space; check "with the touch keyboard on screen, kon then Space on the Thai-layout keyboard gives คน" plain "คน" -1,-1
+fi
+# The keyboards go; the cases below tap the touch keyboard.
+exec {hk}>&-
+kill "$hk_pid" 2>/dev/null || true
+hk_pid=""
+on settings put secure show_ime_with_hard_keyboard 1
 
 begin plain; word kon; d=$(dump)
 if [ "$(awk -F'\t' '$1 == "pagebutton" && $2 == "next" { print $5 }' <<<"$d")" = 1 ]; then

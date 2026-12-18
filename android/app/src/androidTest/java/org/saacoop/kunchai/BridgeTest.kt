@@ -12,21 +12,33 @@ import java.io.File
  *     adb shell am instrument -w org.saacoop.kunchai.debug.test/org.saacoop.kunchai.BridgeTest
  *
  * prints one `PASS name` or `FAIL name: why` line per case, then `BRIDGE: n passed, m failed`.
- * Every case runs on this one thread, which owns every engine it opens.
+ * Every case runs on this one thread, which owns every engine it opens. With `-e layout` it
+ * runs no case and sets a hardware keyboard's layout instead (SetKeyboardLayout).
  */
 class BridgeTest : Instrumentation() {
     private val lines = StringBuilder()
     private var failed = 0
     private var passed = 0
 
+    private var arguments: Bundle? = null
+
     override fun onCreate(arguments: Bundle?) {
         super.onCreate(arguments)
+        this.arguments = arguments
         start()
     }
 
     override fun onStart() {
         super.onStart()
         val result = Bundle()
+        // Not a test run: ops/android-test.sh asks for a hardware keyboard's layout to be set.
+        val layout = arguments?.getString("layout")
+        if (layout != null) {
+            val line = SetKeyboardLayout.run(this, arguments?.getString("device").orEmpty(), layout)
+            result.putString(REPORT_KEY_STREAMRESULT, line + "\n")
+            finish(if (line.startsWith("LAYOUT set")) Activity.RESULT_OK else Activity.RESULT_CANCELED, result)
+            return
+        }
         try {
             runAll()
         } catch (e: Throwable) {
