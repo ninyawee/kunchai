@@ -248,7 +248,9 @@ fn an_explanation_says_where_each_syllable_ends_and_its_tone() {
     assert_eq!(future.words[0].syllable_ends, [1, 4, 8]);
     let today = engine.explain("wanee", &left).expect("a reading");
     assert!(today.words[0].shares_consonant);
-    assert_eq!(today.words[0].syllable_ends, [3, 5]);
+    // The digit of a syllable that shares its final goes before that consonant, where it is
+    // typed (`wa0nee3`), though it then ends the syllable there.
+    assert_eq!(today.words[0].syllable_ends, [2, 5]);
     let today = engine.explain("wannee", &left).expect("a reading");
     assert!(!today.words[0].shares_consonant);
     assert_eq!(today.words[0].syllable_ends, [3, 6]);

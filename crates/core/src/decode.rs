@@ -134,7 +134,7 @@ impl Default for Weights {
             memory_once: 0.5,
             complete_cost: 4.0,
             complete_syllable_cost: 1.25,
-            tone_cost: 6.0,
+            tone_cost: 7.0,
         }
     }
 }
@@ -360,12 +360,14 @@ pub struct WordCost {
     pub reading: Vec<Syl>,
     /// The tone that reading says each syllable with.
     pub tones: Vec<Tone>,
-    /// For each syllable, the byte of the buffer one past its last letter: where a tone
-    /// digit for it is typed. Empty when the letters could not be split again into the
-    /// reading's syllables.
+    /// For each syllable, where a tone digit for it is typed: the byte of the buffer one past
+    /// its last letter, or, when it shares its final consonant with what follows, one past
+    /// the letter before that consonant (`wa|nee`). Empty when the letters could not be split
+    /// again into the reading's syllables.
     pub syllable_ends: Vec<usize>,
     /// True when a syllable of the word shares its final consonant with what follows it
-    /// (`wanee`): no digit can be typed after such a syllable.
+    /// (`wanee`). A digit typed after such a syllable ends it before the consonant, so the
+    /// same letters with that digit no longer spell this reading.
     pub shares_consonant: bool,
     /// The cost of the word given the word before it, from the blended counts.
     pub count: f32,
@@ -683,7 +685,7 @@ impl Decoder<'_> {
                 reading: self.lexicon.reading_syls(edge.reading).to_vec(),
                 tones: self.lexicon.reading_tones(edge.reading).to_vec(),
                 syllable_ends: (split.iter())
-                    .map(|&(stop, _)| buffer.after_letter(usize::from(stop)))
+                    .map(|&(stop, next)| buffer.after_letter(usize::from(stop.min(next))))
                     .collect(),
                 shares_consonant: split.iter().any(|&(stop, next)| next < stop),
                 count,

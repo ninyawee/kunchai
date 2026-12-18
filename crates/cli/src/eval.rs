@@ -297,9 +297,14 @@ pub struct ToneMeasure {
     pub one_wrong: RowTally,
     /// Cases not measured: of several pieces.
     pub several_pieces: usize,
-    /// Not measured: a final consonant is shared between two syllables, so no digit can
-    /// follow the first.
-    pub shared: usize,
+    /// Apart from the measured cases: those whose letters share a final consonant between two
+    /// syllables (`sawadee`, สวัส-ดี). A digit typed where the first syllable's own letters
+    /// end ends it there (`sa1wa1dee0`), so its reading cannot be the expected one. Without
+    /// digits, then with every tone typed there.
+    pub shared_plain: RowTally,
+    pub shared_every: RowTally,
+    /// Those cases, each with what was typed and the rows of its expected text.
+    pub shared: Vec<Worse>,
     /// Not measured: the letters do not spell the expected text at all.
     pub unread: usize,
     /// Not measured: with its digits the case is longer than a buffer.
@@ -319,39 +324,44 @@ pub struct Worse {
     pub toned: Option<usize>,
 }
 
-/// Why a buffer cannot be typed with the tones of a text.
+/// Why a buffer cannot be typed with the tones of a text: its letters do not spell it.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum NoTones {
-    /// The letters do not spell the text.
-    Unread,
-    /// A syllable shares its final consonant with the next.
-    Shared,
+pub struct Unread;
+
+/// Where the tone digits of a text go in a buffer: see [`tone_places`].
+#[derive(Clone, PartialEq, Debug)]
+pub struct TonePlaces {
+    /// For each syllable, in order: the byte where its digit is typed, and its tone.
+    pub places: Vec<(usize, Tone)>,
+    /// True when a syllable shares its final consonant with the next: its digit is then
+    /// before that consonant, and with it the letters no longer spell the text.
+    pub shared: bool,
 }
 
 /// Where the tone digits of `thai` go in `latin`, one buffer with no digits, and which they
 /// are: for each syllable of the cheapest way the letters spell `thai`, the byte one past its
-/// last letter and its tone, in order.
-pub fn tone_places(
-    engine: &Engine,
-    latin: &str,
-    thai: &str,
-) -> Result<Vec<(usize, Tone)>, NoTones> {
+/// own last letter and its tone, in order.
+pub fn tone_places(engine: &Engine, latin: &str, thai: &str) -> Result<TonePlaces, Unread> {
     let read = engine
         .explain_text(latin, &LeftContext::default(), thai)
-        .ok_or(NoTones::Unread)?;
-    let mut places = Vec::new();
+        .ok_or(Unread)?;
+    let mut found = TonePlaces {
+        places: Vec::new(),
+        shared: false,
+    };
     for word in &read.words {
-        if word.shares_consonant || word.syllable_ends.len() != word.tones.len() {
-            return Err(NoTones::Shared);
+        if word.syllable_ends.len() != word.tones.len() {
+            return Err(Unread);
         }
-        places.extend(
+        found.shared |= word.shares_consonant;
+        found.places.extend(
             word.syllable_ends
                 .iter()
                 .copied()
                 .zip(word.tones.iter().copied()),
         );
     }
-    Ok(places)
+    Ok(found)
 }
 
 /// `latin` with a tone digit put in at each of `places`, which are in ascending order.
@@ -376,20 +386,13 @@ pub fn measure_tones(engine: &Engine, cases: &[Case]) -> ToneMeasure {
             measure.several_pieces += 1;
             continue;
         }
-        let places = match is_buffer(&case.latin) {
+        let found = match is_buffer(&case.latin) {
             true => tone_places(engine, &case.latin, &case.thai),
-            false => Err(NoTones::Unread),
+            false => Err(Unread),
         };
-        let places = match places {
-            Ok(places) => places,
-            Err(NoTones::Unread) => {
-                measure.unread += 1;
-                continue;
-            }
-            Err(NoTones::Shared) => {
-                measure.shared += 1;
-                continue;
-            }
+        let Ok(TonePlaces { places, shared }) = found else {
+            measure.unread += 1;
+            continue;
         };
         let every = with_digits(&case.latin, &places);
         if every.len() > MAX_BUFFER {
@@ -401,6 +404,17 @@ pub fn measure_tones(engine: &Engine, cases: &[Case]) -> ToneMeasure {
             row_of(typed, &conversion, true, &case.thai)
         };
         let (plain, toned) = (row(&case.latin), row(&every));
+        if shared {
+            measure.shared_plain.add(plain);
+            measure.shared_every.add(toned);
+            measure.shared.push(Worse {
+                case: case.clone(),
+                typed: every,
+                plain,
+                toned,
+            });
+            continue;
+        }
         measure.plain.add(plain);
         measure.every.add(toned);
         let last = &places[places.len().saturating_sub(1)..];

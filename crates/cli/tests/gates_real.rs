@@ -153,15 +153,20 @@ fn completions_hold_their_measure_and_push_no_wanted_text_out_of_the_first_three
     }
 }
 
-/// The tone measure (docs/spec.md, "Evaluation"), as measured on 2026-12-18 with the default
+/// The tone measure (docs/spec.md, "Evaluation"), as measured on 2026-12-18 (`tone_cost` 7) with the default
 /// weights, over the one-piece cases: percent of tries whose text is the first row, in the
 /// first three rows, on the first page; with every tone typed, with the last tone only, and
 /// with one tone wrong. Each ratchet is one point under.
-const TONES_MEASURED: [[f64; 3]; 3] = [[97.9, 99.8, 99.8], [97.1, 99.8, 99.8], [81.7, 95.8, 97.4]];
+const TONES_MEASURED: [[f64; 3]; 3] = [[97.8, 99.8, 99.8], [97.0, 99.8, 99.8], [77.4, 94.2, 96.3]];
 
 /// How many cases the tone measure covered when it was set. The ratchet is ten under, so
 /// that the measure cannot hold its percentages by leaving cases out.
 const TONES_MEASURED_CASES: usize = 1220;
+
+/// The one-piece cases whose letters share a final consonant between two syllables, and how
+/// many of them are on the first page with every tone typed, when the measure was set.
+const SHARED_CASES: usize = 8;
+const SHARED_ON_THE_PAGE: usize = 0;
 
 #[test]
 fn typed_tones_hold_their_measure_and_move_no_wanted_text_down() {
@@ -173,9 +178,23 @@ fn typed_tones_hold_their_measure_and_move_no_wanted_text_down() {
         measure.plain.cases + 10 >= TONES_MEASURED_CASES,
         "CAUSE: the tone measure covers {} cases, under the {TONES_MEASURED_CASES} it was set on ({} share a consonant, {} are not spelled, {} are too long)",
         measure.plain.cases,
-        measure.shared,
+        measure.shared.len(),
         measure.unread,
         measure.too_long
+    );
+    // The cases whose letters share a final consonant are kept apart and still counted: a
+    // digit after the first syllable's own letters ends it there, and their text is lost
+    // (docs/spec.md, "Known limits"). If that changes, the limit and these numbers go.
+    assert_eq!(
+        (measure.shared_plain.cases, measure.shared.len()),
+        (SHARED_CASES, SHARED_CASES),
+        "CAUSE: the tone measure keeps {} cases apart for a shared final, not the {SHARED_CASES} it was set on",
+        measure.shared.len()
+    );
+    assert!(
+        measure.shared_every.page == SHARED_ON_THE_PAGE,
+        "CAUSE: {} cases with a shared final are on the first page with every tone typed, not {SHARED_ON_THE_PAGE}; update the known limit and this number",
+        measure.shared_every.page
     );
     let tallies = [measure.every, measure.last, measure.one_wrong];
     for ((name, tally), measured) in ["every tone typed", "the last tone only", "one tone wrong"]
@@ -260,7 +279,71 @@ const MINIMAL_SETS: &[(&str, &[&str])] = &[
     ("rak3", &["รัก"]),
     ("mak2", &["มาก"]),
     ("mai2dai2", &["ไม่ได้"]),
+    // A commoner word of another tone came first here while `tone_cost` was 6.
+    ("pai1", &["ไผ่"]),
+    ("mak1", &["หมาก"]),
+    ("tee1", &["ถี่"]),
+    ("khrap1", &["คลับ"]),
+    ("ma4kon", &["หมาขน", "หมาคน"]),
+    // Loans the spelling rules gave another tone; extra.tsv says how they are said.
+    ("chaet3", &["แชท"]),
+    ("aep3", &["แอพ", "แอป"]),
+    ("lai3", &["ไลฟ์"]),
+    // A final typed in full before its digit, where `sawadee` and `wanee` share it.
+    ("sa1wat1dee0", &["สวัสดี"]),
+    ("wan0nee3", &["วันนี้"]),
 ];
+
+/// Minimal sets the tone cost does not settle yet: a word far commoner than the one typed,
+/// said with another tone, still comes first (docs/spec.md, "Known limits"). The test fails
+/// when one of them is met, so that it moves up to `MINIMAL_SETS` and a change of the weight
+/// shows what it bought.
+const MINIMAL_SETS_NOT_MET: &[(&str, &str, &str)] =
+    &[("mee1", "หมี่", "มี"), ("laew4", "เหลว", "แล้ว")];
+
+/// The user's own examples of typed tones (docs/spec.md, "Typed Latin to sound"): the rows
+/// each must start with. `ma3` is said high by both มะ, the chat question particle, and ม้า;
+/// in chat มะ is the commoner, so ม้า is the second row there and first at `maa3`.
+const USER_TONE_EXAMPLES: &[(&str, &[&str])] = &[
+    ("ma0", &["มา"]),
+    ("ma3", &["มะ", "ม้า"]),
+    ("maa3", &["ม้า"]),
+    ("ma4", &["หมา"]),
+    ("mai2dai2", &["ไม่ได้"]),
+    ("ka2", &["ค่ะ"]),
+    ("ka3", &["คะ"]),
+];
+
+#[test]
+fn the_users_tone_examples_lead_their_rows() {
+    let bytes = std::fs::read(lexicon_path()).expect("the lexicon is readable");
+    let engine = Engine::new(&bytes).expect("the lexicon loads");
+    let left = LeftContext::default();
+    let mut failures = Vec::new();
+    for &(latin, wanted) in USER_TONE_EXAMPLES {
+        let (rows, _) = session::rows(latin, engine.convert(latin, &left));
+        let texts: Vec<&str> = rows.iter().map(|row| row.text.as_str()).collect();
+        if !texts.starts_with(wanted) {
+            failures.push(format!("{latin}: {}", texts.join(" ")));
+        }
+    }
+    for &(latin, typed, first) in MINIMAL_SETS_NOT_MET {
+        let (rows, _) = session::rows(latin, engine.convert(latin, &left));
+        let texts: Vec<&str> = rows.iter().map(|row| row.text.as_str()).collect();
+        if texts.first() != Some(&first) || !texts[..3.min(texts.len())].contains(&typed) {
+            failures.push(format!(
+                "{latin}: listed as {first} first and {typed} in the first three, now {}",
+                texts.join(" ")
+            ));
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "CAUSE: the rows of {} typed-tone examples are not as listed:\n{}",
+        failures.len(),
+        failures.join("\n")
+    );
+}
 
 #[test]
 fn a_typed_tone_puts_the_words_said_with_it_first() {

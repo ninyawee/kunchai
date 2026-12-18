@@ -248,6 +248,8 @@ pub fn tones(measure: &ToneMeasure, out: &mut dyn Write) -> io::Result<()> {
         ("every tone typed", &measure.every),
         ("last tone only", &measure.last),
         ("one tone wrong", &measure.one_wrong),
+        ("shared final, no digits", &measure.shared_plain),
+        ("shared final, every tone", &measure.shared_every),
     ] {
         let percent = |part: usize| shown(percent_of(part, tally.cases));
         writeln!(
@@ -282,19 +284,41 @@ pub fn tones(measure: &ToneMeasure, out: &mut dyn Write) -> io::Result<()> {
     )?;
     writeln!(
         out,
-        "not measured: {} cases of several pieces, {} that share a final consonant between two syllables, {} the letters do not spell, {} too long with digits",
-        measure.several_pieces, measure.shared, measure.unread, measure.too_long
+        "shared final: the cases whose letters share a final consonant between two syllables, kept apart; a digit after the first syllable's own letters ends it before the consonant"
     )?;
     writeln!(
         out,
-        "lower in the rows with every tone typed than without: {}",
-        measure.worse.len()
+        "not measured: {} cases of several pieces, {} the letters do not spell, {} too long with digits",
+        measure.several_pieces, measure.unread, measure.too_long
     )?;
     let place = |row: Option<usize>| match row {
         Some(row) => format!("row {}", row + 1),
         None => "not in the rows".to_string(),
     };
-    for worse in &measure.worse {
+    let lists = [
+        (
+            "lower in the rows with every tone typed than without",
+            &measure.worse,
+        ),
+        (
+            "shared final, every tone typed, against no digits",
+            &measure.shared,
+        ),
+    ];
+    for (name, list) in lists {
+        writeln!(out, "{name}: {}", list.len())?;
+        list_rows(list, &place, out)?;
+    }
+    Ok(())
+}
+
+/// One line for each case: its line, Latin, Latin with digits, text, and its rows.
+fn list_rows(
+    list: &[crate::eval::Worse],
+    place: &dyn Fn(Option<usize>) -> String,
+    out: &mut dyn Write,
+) -> io::Result<()> {
+    for worse in list {
         writeln!(
             out,
             "  {}\t{}\t{}\t{}\t{} -> {}",
