@@ -50,6 +50,10 @@ object Lexicon {
     fun attribution(context: Context): String =
         context.assets.open("$ASSET_DIR/ATTRIBUTION.md").use { String(it.readBytes(), Charsets.UTF_8) }
 
+    /** The lexicon's licence (CC BY-SA 4.0), as the APK carries it. */
+    fun licence(context: Context): String =
+        context.assets.open("$ASSET_DIR/LICENSE").use { String(it.readBytes(), Charsets.UTF_8) }
+
     /** Writes [target] through a temporary file beside it, then renames it into place. */
     private fun replace(target: File, write: (java.io.OutputStream) -> Unit) {
         val temporary = File(target.parentFile, "${target.name}.tmp")
