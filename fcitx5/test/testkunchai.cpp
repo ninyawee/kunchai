@@ -8,6 +8,7 @@
 #include <initializer_list>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include <sys/prctl.h>
@@ -409,11 +410,9 @@ void testLayouts(Instance *instance, Harness &h) {
     FCITX_ASSERT(h.key("Escape"));
     h.expect("2");
     FCITX_ASSERT(h.key(th2));
-    // A full stop on the Escape key's keycode comes from a keyboard with its own keymap
-    // (wtype), so the keys after it go by keysym, until the next Thai letter after it.
+    // A full stop on the Escape key's keycode is a virtual keyboard's (wtype), and is passed
+    // on. The next key of the real keyboard ends its run and is read by position at once.
     FCITX_ASSERT(!h.key(latin(FcitxKey_period, 9)));
-    FCITX_ASSERT(!h.key(th2));
-    FCITX_ASSERT(!h.key(thK));
     h.expect("2");
     FCITX_ASSERT(h.key(th2));
 
@@ -429,31 +428,53 @@ void testLayouts(Instance *instance, Harness &h) {
     FCITX_ASSERT(!h.key(thK));
     ic->setCapabilityFlags(kWayland);
 
-    // A virtual keyboard with its own keymap (wtype gives its characters keycodes 9, 10,
-    // 11, ...): Thai where Kedmanee does not put it, Return, and ASCII on keycodes of the
-    // block are passed on as they are. Typed right after Thai-group keys, 12/05 stays
-    // 12/05, though the slash is on the 2 key's keycode.
-    for (const Key &k : {latin(FcitxKey_1, 9), latin(FcitxKey_2, kCode1),
-                         latin(FcitxKey_slash, kCode2), latin(FcitxKey_0, kCode3),
-                         latin(FcitxKey_5, kCode3 + 1)}) {
-        FCITX_ASSERT(!h.key(k)) << k.toString();
-    }
-    FCITX_ASSERT(!h.key(thai(0x0e2a, 9)));                   // ส
-    FCITX_ASSERT(!h.key(thai(0x0e27, kCode1)));              // ว
-    FCITX_ASSERT(!h.key(latin(FcitxKey_Return, kCode2)));
-    FCITX_ASSERT(!h.key(latin(FcitxKey_BackSpace, kCode3)));
-    FCITX_ASSERT(!h.key(latin(FcitxKey_period, kCode2)));
-    // A Thai letter that falls on its own Kedmanee key by chance is typed as it is too,
-    // since the keys before came from elsewhere, and so is a slash on the 2 key after it.
-    FCITX_ASSERT(!h.key(thK));
-    FCITX_ASSERT(!h.key(thai(0x0e2a, kCode3)));              // ส
-    FCITX_ASSERT(!h.key(th2));
-    h.assertIdle();
-    // So the first Thai-group key after it is typed as Thai; the next are read by position.
-    FCITX_ASSERT(!h.key(thK));
+    // A virtual keyboard with its own keymap: wtype gives each new key of a call the next
+    // keycode up from the Escape key's, and a key it sent before the same keycode again.
+    // Its keys are passed on as they are, also where a Thai layout has the same character
+    // on that keycode, typed right after Thai-group keys: 12/05 (the slash on the 2 key's
+    // keycode), Thai text (ภ and ถ on the 4 and 5 keys, as on Kedmanee), a date after a
+    // BackSpace, 1/2 after a Return or a Tab, and สวัสดี.
+    typeKeys(h, {thK});
+    FCITX_ASSERT(h.key("Escape"));
+    auto passed = [&h](std::initializer_list<std::pair<uint32_t, int>> keys) {
+        for (const auto &[c, code] : keys) {
+            const Key k = c >= 0xe00 && c <= 0xe7f ? thai(c, code)
+                                                   : latin(static_cast<KeySym>(c), code);
+            FCITX_ASSERT(!h.key(k)) << k.toString() << " at " << code;
+        }
+        h.assertIdle();
+    };
+    passed({{'1', 9}, {'2', 10}, {'/', 11}, {'0', 12}, {'5', 13}});
+    passed({{0x0e01, 9}, {0x0e02, 10}, {0x0e07, 11}, {0x0e14, 12}, {0x0e20, 13},
+            {0x0e16, 14}});
+    passed({{FcitxKey_BackSpace, 9}, {'5', 10}, {'/', 11}, {'1', 12}, {'2', 13},
+            {'/', 11}, {'2', 13}, {'0', 14}, {'2', 13}, {'6', 15}});
+    passed({{FcitxKey_Return, 9}, {'1', 10}, {'/', 11}, {'2', 12}});
+    passed({{FcitxKey_Tab, 9}, {'1', 10}, {'/', 11}, {'2', 12}});
+    passed({{0x0e2a, 9}, {0x0e27, 10}, {0x0e31, 11}, {0x0e2a, 9}, {0x0e14, 12},
+            {0x0e35, 13}});
+    // The first key of the real keyboard after it ends the run and is read by position.
     typeKeys(h, {thK, thO, thN});
     h.expect("คน");
     FCITX_ASSERT(h.key("space"));
+    // What cannot be told apart: a key on the keycode after the run's last one is taken for
+    // the virtual keyboard's next key, and so is that key again.
+    passed({{0x0e2a, 9}, {0x0e27, 10}});
+    FCITX_ASSERT(!h.key(th2));
+    FCITX_ASSERT(!h.key(th2));
+    typeKeys(h, {thK});
+    FCITX_ASSERT(h.preedit() == "k") << h.preedit();
+    FCITX_ASSERT(h.key("Escape"));
+    // The Escape key, Shift+Insert (Omarchy's emoji picker and clipboard history) and
+    // Ctrl+V on the Escape key's keycode start no run: the 1 key after them, Kedmanee ๅ on
+    // keycode 10, is still the real keyboard's.
+    for (const Key &k : {latin(FcitxKey_Escape, 9), latin(FcitxKey_Insert, 9, KeyState::Shift),
+                         latin(FcitxKey_v, 9, KeyState::Ctrl)}) {
+        FCITX_ASSERT(!h.key(k)) << k.toString();
+        h.expect("1");
+        FCITX_ASSERT(h.key(thai(0x0e45, kCode1)));
+    }
+    h.assertIdle();
 
     // Other scripts go by keysym, as they always did: the Russian keys for привет, a Greek
     // and a Hebrew letter, and the Russian full stop on the slash key are passed on.

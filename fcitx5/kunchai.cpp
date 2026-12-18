@@ -8,6 +8,7 @@
 #include <string>
 #include <unordered_set>
 #include <utility>
+#include <vector>
 
 #include <fcitx-utils/capabilityflags.h>
 #include <fcitx-utils/handlertable.h>
@@ -263,27 +264,27 @@ private:
     std::unordered_set<uint64_t> chars_;
 };
 
-// What the keys typed so far say about where they come from. One guess serves the whole
-// process: the XKB group belongs to the keyboard, not to a field.
-enum class KeySource {
-    // A Latin layout, or nothing known yet: keys go by keysym.
-    Latin,
-    // A layout of kPositionalLayouts: keys are read by position.
-    Positional,
-    // A keyboard that puts characters where no known layout does: a virtual keyboard
-    // with its own keymap (wtype numbers its characters from the Escape key's keycode), or
-    // a layout kunchai does not know.
-    Elsewhere,
-};
-
-// The Escape key's keycode, where no layout has a character and wtype puts its first one.
+// The Escape key's keycode. No layout or XKB option puts anything there but Escape, or Caps
+// Lock with caps:swapescape; wtype gives it to the first key of each call.
 constexpr uint32_t kEscapeCode = 9;
 
-// The guess, updated on every key press before an engine sees it:
-// - a Thai character says Positional when one of the layouts gives it at that key, and
-//   Elsewhere when none does;
-// - any other character on the Escape key's keycode says Elsewhere;
-// - a Latin letter on a key of the main block says Latin (no Thai layout has one);
+// Where the keys come from, updated on every key press before an engine sees it. One guess
+// serves the whole process: the XKB group belongs to the keyboard, not to a field.
+//
+// A virtual keyboard brings its own keymap. wtype gives each new key of a call the next
+// keycode up from the Escape key's (9, 10, 11, ...) and a key it has sent before the same
+// keycode again. So a key other than Escape on keycode 9, without a shortcut modifier,
+// starts a run of virtual keys, and the run goes on while each key is either what the run
+// put on that keycode or a new key on the next one. Any other key ends it. Insert does not
+// start a run: Omarchy's emoji picker and clipboard history send Shift+Insert there and
+// stop, and the run would take the 1 key typed next for one of theirs. The keys of a run
+// go by keysym and leave the guess alone.
+//
+// The other keys set the guess:
+// - a Thai character: read by position from now on when one of the layouts gives it at that
+//   key, not when none does;
+// - a Latin letter on a key of the main block: not read by position (no Thai layout has
+//   one);
 // - everything else says nothing: digits and punctuation (a Thai key can give a slash, and
 //   QWERTZ, AZERTY and Dvorak put punctuation where neither US QWERTY nor Thai has it),
 //   characters of other scripts, keys with no character, and keys with AltGr (which gives
@@ -291,30 +292,64 @@ constexpr uint32_t kEscapeCode = 9;
 class LayoutGuess {
 public:
     void observe(const fcitx::Key &key, const PositionalLayouts &layouts) {
-        before_ = now_;
+        positionalBefore_ = positional_;
+        virtual_ = false;
+        if (key.isModifier()) {
+            return;
+        }
         const fcitx::KeyStates held = key.states();
-        if (held.testAny(kChordStates) || held.test(fcitx::KeyState::Mod5)) {
-            return;
-        }
+        const bool chord =
+            held.testAny(kChordStates) || held.test(fcitx::KeyState::Mod5);
         const uint32_t code = key.code();
-        const uint32_t c = fcitx::Key::keySymToUnicode(key.sym());
-        if (isThai(c)) {
-            now_ = layouts.gives(code, held, c) ? KeySource::Positional
-                                                : KeySource::Elsewhere;
+        const fcitx::KeySym sym = key.sym();
+        if (code == kEscapeCode && !chord && sym != FcitxKey_Escape &&
+            sym != FcitxKey_Caps_Lock && sym != FcitxKey_Insert) {
+            run_.assign(1, sym);
+            virtual_ = true;
             return;
         }
-        if (code == kEscapeCode && c >= 0x20 && c != 0x7f) {
-            now_ = KeySource::Elsewhere;
+        if (continuesRun(code, sym)) {
+            virtual_ = true;
+            return;
+        }
+        run_.clear();
+        if (chord) {
+            return;
+        }
+        const uint32_t c = fcitx::Key::keySymToUnicode(sym);
+        if (isThai(c)) {
+            positional_ = layouts.gives(code, held, c);
         } else if (isLatinLetter(c) && usCharAt(code, fcitx::KeyStates()) != 0) {
-            now_ = KeySource::Latin;
+            positional_ = false;
         }
     }
-    // The guess before the key being handled, which is the last one observed.
-    KeySource before() const { return before_; }
+    // Whether the key being handled, which is the last one observed, came from a virtual
+    // keyboard.
+    bool isVirtual() const { return virtual_; }
+    // Whether the keys before it were read by position.
+    bool positionalBefore() const { return positionalBefore_; }
 
 private:
-    KeySource now_ = KeySource::Latin;
-    KeySource before_ = KeySource::Latin;
+    bool continuesRun(uint32_t code, fcitx::KeySym sym) {
+        if (run_.empty() || code < kEscapeCode) {
+            return false;
+        }
+        const size_t i = code - kEscapeCode;
+        if (i < run_.size()) {
+            return run_[i] == sym;
+        }
+        if (i == run_.size()) {
+            run_.push_back(sym);
+            return true;
+        }
+        return false;
+    }
+
+    bool positional_ = false;
+    bool positionalBefore_ = false;
+    bool virtual_ = false;
+    // The keysyms of the current virtual run, by keycode from kEscapeCode; empty for none.
+    std::vector<fcitx::KeySym> run_;
 };
 
 struct EngineDeleter {
@@ -466,22 +501,19 @@ public:
     }
 
     // The US character to read a key of `ic` as, or 0 to read it by its keysym. `raw` has
-    // no shortcut modifier and no AltGr. A key is read by position when one of the Thai
-    // layouts gives its character at its keycode: a Thai character unless the keys before
-    // came from elsewhere (a virtual keyboard), any other one (the Thai 2 key gives a
-    // slash) only when the keys before were read by position.
+    // no shortcut modifier and no AltGr. A key of a virtual keyboard never is. Another key
+    // is read by position when one of the Thai layouts gives its character at its keycode:
+    // a Thai character always, any other one (the Thai 2 key gives a slash) only when the
+    // keys before were read by position.
     uint32_t positionalChar(fcitx::InputContext *ic,
                             const fcitx::Key &raw) const {
         const uint32_t us = usCharAt(raw.code(), raw.states());
         const uint32_t c = fcitx::Key::keySymToUnicode(raw.sym());
-        if (!us || c == us || fcitxConverts(ic) ||
+        if (!us || c == us || guess_.isVirtual() || fcitxConverts(ic) ||
             !layouts_.gives(raw.code(), raw.states(), c)) {
             return 0;
         }
-        if (isThai(c)) {
-            return guess_.before() != KeySource::Elsewhere ? us : 0;
-        }
-        return guess_.before() == KeySource::Positional ? us : 0;
+        return isThai(c) || guess_.positionalBefore() ? us : 0;
     }
 
 private:
