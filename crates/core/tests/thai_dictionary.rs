@@ -521,8 +521,9 @@ fn ipa_tones(ipa: &str) -> Option<(Vec<Syl>, Vec<Tone>)> {
     Some((toned.into_iter().map(|(syl, _)| syl).collect(), tones))
 }
 
-/// One point under what the respelling rules measure: 47,218 of 47,219 words (99.998%).
-/// The one miss is ฮึย, respelt with no tone mark but transcribed high.
+/// One point under what the respelling rules measure: 47,217 of 47,219 words (99.996%).
+/// Both misses are data errors: ฮึย, respelt with no tone mark but transcribed high, and
+/// ก็ตาม, transcribed low where ก็ is said falling (Wiktionary respells ก็ เก้าะ or ก้อ).
 const GATE_RESPELLING_TONE_WORDS: f64 = 98.99;
 
 #[test]
@@ -566,12 +567,13 @@ fn respelling_tones_agree_with_ipa() {
 }
 
 /// One point under what the spelling rules measure on the rows where `g2p`'s first reading
-/// has the IPA's syllables: words with every tone right 96.48%, syllables 98.38%, and by the
-/// IPA's tone mid 99.72%, low 98.36%, falling 95.84%, high 96.12%, rising 99.99%. Most
+/// has the IPA's syllables: words with every tone right 96.49%, syllables 98.38%, and by the
+/// IPA's tone mid 99.72%, low 98.38%, falling 95.83%, high 96.12%, rising 99.99%. Most
 /// misses are loan words, said with other tones than their spelling gives (วีซ่า, เมตร).
-const GATE_G2P_TONE_WORDS: f64 = 95.48;
+/// With vowel length ignored in the match, as the other g2p gates do, 95.66% of words.
+const GATE_G2P_TONE_WORDS: f64 = 95.49;
 const GATE_G2P_TONE_SYLLABLES: f64 = 97.38;
-const GATE_G2P_TONE_BY_TONE: [f64; 5] = [98.72, 97.36, 94.84, 95.12, 98.99];
+const GATE_G2P_TONE_BY_TONE: [f64; 5] = [98.72, 97.38, 94.83, 95.12, 98.99];
 
 #[test]
 fn g2p_tones_agree_with_ipa() {
@@ -582,6 +584,7 @@ fn g2p_tones_agree_with_ipa() {
         .map(|row| row.word.as_str())
         .collect();
     let mut score = Confusion::default();
+    let mut lengthless = Confusion::default();
     let mut other_syllables = 0;
     for row in rows
         .iter()
@@ -596,6 +599,9 @@ fn g2p_tones_agree_with_ipa() {
         let Some((first, rule_tones)) = g2p_toned(&row.word, 1).into_iter().next() else {
             continue;
         };
+        if loose(&first.syls) == loose(&syls) {
+            lengthless.add(&rule_tones, &tones);
+        }
         if first.syls != syls {
             other_syllables += 1;
             continue;
@@ -604,6 +610,10 @@ fn g2p_tones_agree_with_ipa() {
     }
     score.print("g2p_toned first reading against IPA, rows whose syllables agree");
     println!("  left out: {other_syllables} rows whose first reading has other syllables");
+    // Not gated: the other g2p gates ignore vowel length, and a wrong length flips falling
+    // and high on an unmarked dead low-class syllable (เพชร read pʰeːt), so this is the
+    // figure to set beside theirs.
+    lengthless.print("the same with vowel length ignored in the match");
     assert!(score.words > 28_000, "only {} rows to compare", score.words);
     let mut failed = Vec::new();
     if score.words_percent() < GATE_G2P_TONE_WORDS {
