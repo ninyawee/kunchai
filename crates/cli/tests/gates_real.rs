@@ -10,7 +10,7 @@ use kunchai_cli::run_gates;
 use kunchai_core::convert::{Candidate, Conversion, Convert, LeftContext};
 use kunchai_core::engine::Engine;
 use kunchai_core::memory::UserMemory;
-use kunchai_core::session::{Key, Session};
+use kunchai_core::session::{self, Key, PAGE_SIZE, Session};
 use kunchai_lexgen::{Settings, write_lexicon};
 use std::path::PathBuf;
 use std::sync::OnceLock;
@@ -88,6 +88,319 @@ fn the_user_cases_not_first_are_exactly_the_listed_ones() {
     listed.sort();
     assert_eq!(excused, listed, "the not-met list and the engine disagree");
     assert!(gates.met(), "{}", gates.causes.join("\n"));
+}
+
+/// The completion measure (docs/spec.md, "Evaluation"), as measured on 2026-12-18 with the
+/// default weights, for cases typed one, two and three letters short: percent of cases whose
+/// text is the first row, in the first three rows, on the first page. Each ratchet is one
+/// point under.
+const COMPLETION_MEASURED: [[f64; 3]; 3] =
+    [[9.7, 68.1, 73.4], [22.0, 56.4, 60.0], [8.6, 28.1, 33.9]];
+
+/// Readings that spell every letter and that completions push out of the first three rows,
+/// as measured on 2026-12-18: of the gold pieces typed in full, and of every buffer of two
+/// and three letters. Each ratchet is one point over, as a percentage of the readings that
+/// were in the first three rows.
+const PUSHED_MEASURED: [f64; 2] = [4.8, 10.5];
+
+#[test]
+fn completions_hold_their_measure_and_push_no_wanted_text_out_of_the_first_three_rows() {
+    let bytes = std::fs::read(lexicon_path()).expect("the lexicon is readable");
+    let engine = Engine::new(&bytes).expect("the lexicon loads");
+    let cases = eval::load(&repo("eval/gold.tsv")).unwrap_or_else(|why| panic!("CAUSE: {why}"));
+    let measure = eval::measure_completions(&engine, &cases);
+    for (cut, ((with, _), measured)) in measure.cut.iter().zip(COMPLETION_MEASURED).enumerate() {
+        let percent = |part: usize| part as f64 * 100.0 / with.cases as f64;
+        let got = [percent(with.first), percent(with.top3), percent(with.page)];
+        for (what, (got, measured)) in ["first row", "first 3 rows", "first page"]
+            .iter()
+            .zip(got.into_iter().zip(measured))
+        {
+            assert!(
+                got >= measured - 1.0,
+                "CAUSE: typed {} letter(s) short, the text is on the {what} {got:.1}% of the time, under the ratchet of {:.1}%",
+                cut + 1,
+                measured - 1.0
+            );
+        }
+    }
+    let lost: Vec<String> = (measure.lost.iter())
+        .map(|case| format!("{} {}", case.latin, case.thai))
+        .collect();
+    assert!(
+        lost.is_empty(),
+        "CAUSE: completions push these out of the first three rows: {}",
+        lost.join(", ")
+    );
+    for (what, pushed, measured) in [
+        ("gold pieces", measure.pushed_gold, PUSHED_MEASURED[0]),
+        (
+            "2- and 3-letter buffers",
+            measure.pushed_short,
+            PUSHED_MEASURED[1],
+        ),
+    ] {
+        let got = pushed.out_of_top3 as f64 * 100.0 / pushed.top3 as f64;
+        assert!(
+            got <= measured + 1.0,
+            "CAUSE: completions push {got:.1}% of the readings of {what} out of the first three rows, over the ratchet of {:.1}%",
+            measured + 1.0
+        );
+        assert_eq!(
+            pushed.past_page_two, 0,
+            "CAUSE: completions push readings of {what} from the first page past the second"
+        );
+    }
+}
+
+/// The tone measure (docs/spec.md, "Evaluation"), as measured on 2026-12-18 (`tone_cost` 7) with the default
+/// weights, over the one-piece cases: percent of tries whose text is the first row, in the
+/// first three rows, on the first page; with every tone typed, with the last tone only, and
+/// with one tone wrong. Each ratchet is one point under.
+const TONES_MEASURED: [[f64; 3]; 3] = [[97.8, 99.8, 99.8], [97.0, 99.8, 99.8], [77.4, 94.2, 96.3]];
+
+/// How many cases the tone measure covered when it was set. The ratchet is ten under, so
+/// that the measure cannot hold its percentages by leaving cases out.
+const TONES_MEASURED_CASES: usize = 1220;
+
+/// The one-piece cases whose letters share a final consonant between two syllables, and how
+/// many of them are on the first page with every tone typed, when the measure was set.
+const SHARED_CASES: usize = 8;
+const SHARED_ON_THE_PAGE: usize = 0;
+
+#[test]
+fn typed_tones_hold_their_measure_and_move_no_wanted_text_down() {
+    let bytes = std::fs::read(lexicon_path()).expect("the lexicon is readable");
+    let engine = Engine::new(&bytes).expect("the lexicon loads");
+    let cases = eval::load(&repo("eval/gold.tsv")).unwrap_or_else(|why| panic!("CAUSE: {why}"));
+    let measure = eval::measure_tones(&engine, &cases);
+    assert!(
+        measure.plain.cases + 10 >= TONES_MEASURED_CASES,
+        "CAUSE: the tone measure covers {} cases, under the {TONES_MEASURED_CASES} it was set on ({} share a consonant, {} are not spelled, {} are too long)",
+        measure.plain.cases,
+        measure.shared.len(),
+        measure.unread,
+        measure.too_long
+    );
+    // The cases whose letters share a final consonant are kept apart and still counted: a
+    // digit after the first syllable's own letters ends it there, and their text is lost
+    // (docs/spec.md, "Known limits"). If that changes, the limit and these numbers go.
+    assert_eq!(
+        (measure.shared_plain.cases, measure.shared.len()),
+        (SHARED_CASES, SHARED_CASES),
+        "CAUSE: the tone measure keeps {} cases apart for a shared final, not the {SHARED_CASES} it was set on",
+        measure.shared.len()
+    );
+    assert!(
+        measure.shared_every.page == SHARED_ON_THE_PAGE,
+        "CAUSE: {} cases with a shared final are on the first page with every tone typed, not {SHARED_ON_THE_PAGE}; update the known limit and this number",
+        measure.shared_every.page
+    );
+    let tallies = [measure.every, measure.last, measure.one_wrong];
+    for ((name, tally), measured) in ["every tone typed", "the last tone only", "one tone wrong"]
+        .iter()
+        .zip(tallies)
+        .zip(TONES_MEASURED)
+    {
+        let percent = |part: usize| part as f64 * 100.0 / tally.cases as f64;
+        let got = [
+            percent(tally.first),
+            percent(tally.top3),
+            percent(tally.page),
+        ];
+        for (what, (got, measured)) in ["first row", "first 3 rows", "first page"]
+            .iter()
+            .zip(got.into_iter().zip(measured))
+        {
+            assert!(
+                got >= measured - 1.0,
+                "CAUSE: with {name}, the text is on the {what} {got:.1}% of the time, under the ratchet of {:.1}%",
+                measured - 1.0
+            );
+        }
+    }
+    // Typing the right tones never costs a place, case by case and so in every count.
+    let worse: Vec<String> = (measure.worse.iter())
+        .map(|worse| format!("{} ({}) {}", worse.case.latin, worse.typed, worse.case.thai))
+        .collect();
+    assert!(
+        worse.is_empty(),
+        "CAUSE: {} cases stand lower in the rows with every tone typed than without: {}",
+        worse.len(),
+        worse.join(", ")
+    );
+    for (with, without) in [
+        (measure.every.first, measure.plain.first),
+        (measure.every.top3, measure.plain.top3),
+        (measure.every.page, measure.plain.page),
+    ] {
+        assert!(
+            with >= without,
+            "{with} with every tone typed, {without} without"
+        );
+    }
+}
+
+/// Minimal sets: words typed with the same letters and told apart by tone alone. For each
+/// buffer, the words that must be on the first page with only words of the typed tone above
+/// them: the first row is then always a word said with that tone.
+const MINIMAL_SETS: &[(&str, &[&str])] = &[
+    ("ma0", &["มา"]),
+    ("ma3", &["ม้า"]),
+    ("ma4", &["หมา"]),
+    ("mai1", &["ใหม่"]),
+    ("mai2", &["ไม่", "ไหม้"]),
+    ("mai3", &["มั้ย", "ไม้"]),
+    ("mai4", &["ไหม"]),
+    ("kao1", &["เก่า", "ข่าว"]),
+    ("khao1", &["ข่าว"]),
+    ("kao2", &["เข้า", "ข้าว", "เก้า"]),
+    ("khao2", &["เข้า", "ข้าว"]),
+    ("kao4", &["เขา", "ขาว"]),
+    ("khao4", &["เขา", "ขาว"]),
+    ("suea1", &["เสื่อ"]),
+    ("suea2", &["เสื้อ"]),
+    ("suea4", &["เสือ"]),
+    ("klai0", &["ไกล"]),
+    ("klai2", &["ใกล้"]),
+    ("ka0", &["กา"]),
+    ("ka2", &["ค่ะ", "ค่า", "ฆ่า", "ข้า"]),
+    ("ka3", &["คะ"]),
+    ("ka4", &["ขา"]),
+    ("na0", &["นา"]),
+    ("na2", &["น่า"]),
+    ("na3", &["น้า"]),
+    ("na4", &["หนา"]),
+    ("pa1", &["ป่า"]),
+    ("pa2", &["ป้า", "ผ้า"]),
+    ("paa1", &["ป่า"]),
+    ("paa2", &["ป้า", "ผ้า"]),
+    ("hok1", &["หก"]),
+    ("rak3", &["รัก"]),
+    ("mak2", &["มาก"]),
+    ("mai2dai2", &["ไม่ได้"]),
+    // A commoner word of another tone came first here while `tone_cost` was 6.
+    ("pai1", &["ไผ่"]),
+    ("mak1", &["หมาก"]),
+    ("tee1", &["ถี่"]),
+    ("khrap1", &["คลับ"]),
+    ("ma4kon", &["หมาขน", "หมาคน"]),
+    // Loans the spelling rules gave another tone; extra.tsv says how they are said.
+    ("chaet3", &["แชท"]),
+    ("aep3", &["แอพ", "แอป"]),
+    ("lai3", &["ไลฟ์"]),
+    // A final typed in full before its digit, where `sawadee` and `wanee` share it.
+    ("sa1wat1dee0", &["สวัสดี"]),
+    ("wan0nee3", &["วันนี้"]),
+];
+
+/// Minimal sets the tone cost does not settle yet: a word far commoner than the one typed,
+/// said with another tone, still comes first (docs/spec.md, "Known limits"). The test fails
+/// when one of them is met, so that it moves up to `MINIMAL_SETS` and a change of the weight
+/// shows what it bought.
+const MINIMAL_SETS_NOT_MET: &[(&str, &str, &str)] =
+    &[("mee1", "หมี่", "มี"), ("laew4", "เหลว", "แล้ว")];
+
+/// The user's own examples of typed tones (docs/spec.md, "Typed Latin to sound"): the rows
+/// each must start with. `ma3` is said high by both มะ, the chat question particle, and ม้า;
+/// in chat มะ is the commoner, so ม้า is the second row there and first at `maa3`.
+const USER_TONE_EXAMPLES: &[(&str, &[&str])] = &[
+    ("ma0", &["มา"]),
+    ("ma3", &["มะ", "ม้า"]),
+    ("maa3", &["ม้า"]),
+    ("ma4", &["หมา"]),
+    ("mai2dai2", &["ไม่ได้"]),
+    ("ka2", &["ค่ะ"]),
+    ("ka3", &["คะ"]),
+];
+
+#[test]
+fn the_users_tone_examples_lead_their_rows() {
+    let bytes = std::fs::read(lexicon_path()).expect("the lexicon is readable");
+    let engine = Engine::new(&bytes).expect("the lexicon loads");
+    let left = LeftContext::default();
+    let mut failures = Vec::new();
+    for &(latin, wanted) in USER_TONE_EXAMPLES {
+        let (rows, _) = session::rows(latin, engine.convert(latin, &left));
+        let texts: Vec<&str> = rows.iter().map(|row| row.text.as_str()).collect();
+        if !texts.starts_with(wanted) {
+            failures.push(format!("{latin}: {}", texts.join(" ")));
+        }
+    }
+    for &(latin, typed, first) in MINIMAL_SETS_NOT_MET {
+        let (rows, _) = session::rows(latin, engine.convert(latin, &left));
+        let texts: Vec<&str> = rows.iter().map(|row| row.text.as_str()).collect();
+        if texts.first() != Some(&first) || !texts[..3.min(texts.len())].contains(&typed) {
+            failures.push(format!(
+                "{latin}: listed as {first} first and {typed} in the first three, now {}",
+                texts.join(" ")
+            ));
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "CAUSE: the rows of {} typed-tone examples are not as listed:\n{}",
+        failures.len(),
+        failures.join("\n")
+    );
+}
+
+#[test]
+fn a_typed_tone_puts_the_words_said_with_it_first() {
+    let bytes = std::fs::read(lexicon_path()).expect("the lexicon is readable");
+    let engine = Engine::new(&bytes).expect("the lexicon loads");
+    let left = LeftContext::default();
+    let mut failures = Vec::new();
+    for &(latin, wanted) in MINIMAL_SETS {
+        let (rows, raw_at) = session::rows(latin, engine.convert(latin, &left));
+        let texts: Vec<&str> = rows.iter().map(|row| row.text.as_str()).collect();
+        // A row agrees when the buffer spells it with no syllable against a typed tone.
+        let agrees = |text: &str| {
+            (engine.explain_text(latin, &left, text))
+                .is_some_and(|read| read.words.iter().all(|word| word.tone == 0.0))
+        };
+        if raw_at == 0 || !agrees(texts[0]) {
+            failures.push(format!(
+                "{latin}: the first row {} is not said so",
+                texts[0]
+            ));
+        }
+        for want in wanted {
+            let Some(at) = texts.iter().position(|text| text == want) else {
+                failures.push(format!("{latin}: {want} is not offered"));
+                continue;
+            };
+            if at >= PAGE_SIZE || at >= raw_at {
+                failures.push(format!(
+                    "{latin}: {want} is row {}, off the first page",
+                    at + 1
+                ));
+            }
+            if !agrees(want) {
+                failures.push(format!(
+                    "{latin}: the lexicon does not say {want} with that tone"
+                ));
+            }
+            if let Some(above) = texts[..at].iter().find(|text| !agrees(text)) {
+                failures.push(format!(
+                    "{latin}: {above}, said with another tone, is above {want}"
+                ));
+            }
+        }
+        // The same letters without the digit spell the same words: the digit only orders.
+        let plain: String = latin.chars().filter(|c| !c.is_ascii_digit()).collect();
+        assert!(
+            engine.explain_text(&plain, &left, wanted[0]).is_some(),
+            "{plain} does not spell {}",
+            wanted[0]
+        );
+    }
+    assert!(
+        failures.is_empty(),
+        "CAUSE: {} minimal sets fail:\n{}",
+        failures.len(),
+        failures.join("\n")
+    );
 }
 
 /// Commits the row with this text as a session does: the first row teaches nothing, any

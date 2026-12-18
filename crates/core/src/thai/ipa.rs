@@ -7,7 +7,7 @@
 //! Transcriptions that mark tone with accents, or that leave syllables unseparated, are
 //! refused.
 
-use crate::phon::{Coda, Glide, Onset, Syl, Vowel};
+use crate::phon::{Coda, Glide, Onset, Syl, Tone, Vowel};
 use crate::prelude::*;
 
 const COMBINING_DIAERESIS: char = '\u{0308}';
@@ -18,6 +18,14 @@ const LENGTH: char = 'ː';
 /// Reads a whole transcription, delimiters included. Alternatives joined by `~` are read only
 /// when they are the same once tone is dropped.
 pub(super) fn parse(ipa: &str) -> Option<Vec<Syl>> {
+    parse_toned(ipa).map(|toned| toned.into_iter().map(|(syl, _)| syl).collect())
+}
+
+/// Reads a whole transcription as `parse` does, with the tone of each syllable: `None` for a
+/// syllable written with no tone letters or with letters that are no Thai tone. When
+/// alternatives joined by `~` differ only in tone (`[kʰä˥.näj˧ ~ kʰä˧.näj˧]`), the first
+/// alternative's tones are given: Wiktionary lists the usual one first.
+pub(super) fn parse_toned(ipa: &str) -> Option<Vec<(Syl, Option<Tone>)>> {
     let text = ipa.trim();
     let body = text
         .strip_prefix('/')
@@ -26,12 +34,18 @@ pub(super) fn parse(ipa: &str) -> Option<Vec<Syl>> {
             text.strip_prefix('[')
                 .and_then(|rest| rest.strip_suffix(']'))
         })?;
-    let mut agreed: Option<Vec<Syl>> = None;
+    let mut agreed: Option<Vec<(Syl, Option<Tone>)>> = None;
     for alternative in body.split('~') {
         let syls = transcription(alternative.trim())?;
         match &agreed {
-            Some(first) if *first != syls => return None,
-            _ => agreed = Some(syls),
+            Some(first)
+                if first.len() != syls.len()
+                    || first.iter().zip(&syls).any(|(a, b)| a.0 != b.0) =>
+            {
+                return None;
+            }
+            Some(_) => {}
+            None => agreed = Some(syls),
         }
     }
     agreed
@@ -39,7 +53,7 @@ pub(super) fn parse(ipa: &str) -> Option<Vec<Syl>> {
 
 /// Reads dot-separated syllables. A bound form ends in a dot (a prefix) or starts with one (a
 /// suffix); that dot is dropped.
-fn transcription(body: &str) -> Option<Vec<Syl>> {
+fn transcription(body: &str) -> Option<Vec<(Syl, Option<Tone>)>> {
     let body = body.strip_suffix('.').unwrap_or(body);
     let body = body.strip_prefix('.').unwrap_or(body);
     body.split('.').map(syllable).collect()
@@ -148,7 +162,7 @@ const CODAS: &[(&str, Coda)] = &[
 ];
 
 /// Reads one syllable: onset, optional glide, vowel, optional final, tone letters.
-fn syllable(text: &str) -> Option<Syl> {
+fn syllable(text: &str) -> Option<(Syl, Option<Tone>)> {
     let mut at = Cursor { rest: text };
     let onset = at.eat_any(ONSETS)?;
     let glide = at.eat_any(GLIDES).unwrap_or(Glide::None);
@@ -184,10 +198,16 @@ fn syllable(text: &str) -> Option<Syl> {
         }
     };
 
-    at.rest
+    let letters = at.rest;
+    letters
         .trim_start_matches(['˥', '˦', '˧', '˨', '˩'])
         .is_empty()
-        .then(|| Syl::new(onset, glide, vowel, long, coda))
+        .then(|| {
+            (
+                Syl::new(onset, glide, vowel, long, coda),
+                Tone::from_letters(letters),
+            )
+        })
 }
 
 /// Consumes the second half of a diphthong: `a̯` in the broad notation, `ä` in the narrow.
@@ -220,6 +240,32 @@ mod tests {
 
     fn read(ipa: &str) -> String {
         parse(ipa).map(|syls| show(&syls)).unwrap_or_default()
+    }
+
+    fn tones(ipa: &str) -> Vec<Option<Tone>> {
+        parse_toned(ipa)
+            .map(|toned| toned.into_iter().map(|(_, tone)| tone).collect())
+            .unwrap_or_default()
+    }
+
+    #[test]
+    fn tones_are_read_beside_the_syllables() {
+        use Tone::*;
+        assert_eq!(
+            tones("/ʔa˨˩.naː˧.kʰot̚˦˥/"),
+            [Some(Low), Some(Mid), Some(High)]
+        );
+        assert_eq!(tones("/mia̯w˩˩˦/"), [Some(Rising)]);
+        assert_eq!(tones("/t͡ɕʰɔːp̚˥˩/"), [Some(Falling)]);
+        assert_eq!(
+            tones("[kʰä˩.nõm˩˥.pʰäk̚˩.käːt̚˩]"),
+            [Some(Low), Some(Rising), Some(Low), Some(Low)]
+        );
+        assert_eq!(tones("[kʰä˥.näj˧ ~ kʰä˧.näj˧]"), [Some(High), Some(Mid)]);
+        // No tone letters, or letters that are no Thai tone: the syllable is read, toneless.
+        assert_eq!(tones("/kʰon/"), [None]);
+        assert_eq!(tones("/kʰon˧˧.kʰon˧/"), [None, Some(Mid)]);
+        assert_eq!(tones("/kʰon˧..kʰon˧/"), []);
     }
 
     #[test]

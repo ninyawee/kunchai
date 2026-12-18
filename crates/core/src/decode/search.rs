@@ -36,6 +36,8 @@ pub(crate) struct Found {
     /// The paths that reach the goal, cheapest first: the whole cost, the sentence-end part
     /// of it, and the path's last step for `path`.
     pub ends: Vec<(f32, f32, u32)>,
+    /// The same for the paths that reach the second goal, where completions end.
+    pub completed: Vec<(f32, f32, u32)>,
 }
 
 impl Found {
@@ -56,19 +58,23 @@ impl Found {
 }
 
 impl Decoder<'_> {
-    /// Finds the cheapest paths from node 0 to `goal` in a graph of `nodes` nodes whose arcs
-    /// carry edges of `lattice`. `prev` is the id of the word before the first word.
+    /// Finds the cheapest paths from node 0 to `goal`, and to `completed` when it is given,
+    /// in a graph of `nodes` nodes whose arcs carry edges of `lattice`. `prev` is the id of
+    /// the word before the first word. Nothing goes on from either goal, and the paths to
+    /// `goal` are the same whether `completed` is given or not, as long as no arc to
+    /// `completed` reaches another node.
     pub(crate) fn search(
         &self,
         lattice: &Lattice,
         arcs: &[Arc],
         nodes: usize,
-        goal: usize,
+        (goal, completed): (usize, Option<usize>),
         prev: u32,
     ) -> Found {
         let mut found = Found {
             steps: Vec::new(),
             ends: Vec::new(),
+            completed: Vec::new(),
         };
         let mut arriving: Vec<Vec<Step>> = vec![Vec::new(); nodes];
         arriving[0].push(Step {
@@ -100,12 +106,15 @@ impl Decoder<'_> {
                 kept.extend_from_slice(&same_word[..same_word.len().min(PATHS_PER_WORD)]);
             }
 
-            if node == goal {
+            if node == goal || Some(node) == completed {
+                let ends = if node == goal {
+                    &mut found.ends
+                } else {
+                    &mut found.completed
+                };
                 for step in kept {
                     let end = self.costs.end(self.lexicon, step.word);
-                    found
-                        .ends
-                        .push((step.cost + end, end, found.steps.len() as u32));
+                    ends.push((step.cost + end, end, found.steps.len() as u32));
                     found.steps.push(step);
                 }
                 continue;
@@ -152,9 +161,9 @@ impl Decoder<'_> {
                 }
             }
         }
-        found
-            .ends
-            .sort_by(|a, b| a.0.total_cmp(&b.0).then(a.2.cmp(&b.2)));
+        for ends in [&mut found.ends, &mut found.completed] {
+            ends.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.2.cmp(&b.2)));
+        }
         found
     }
 }

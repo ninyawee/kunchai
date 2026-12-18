@@ -10,7 +10,7 @@ pub use sources::EXTRA_HEADER;
 use crate::args::Flags;
 use crate::tsv;
 use kunchai_core::lexicon::{LexiconBuilder, WordId};
-use kunchai_core::phon::Reading;
+use kunchai_core::phon::TonedReading;
 use kunchai_core::thai;
 use pipeline::{Readers, Report, Settings, Sink};
 use std::panic::{self, AssertUnwindSafe};
@@ -21,7 +21,7 @@ impl Sink for LexiconBuilder {
         thai: &str,
         formal: u32,
         casual: u32,
-        readings: &[Reading],
+        readings: &[TonedReading],
     ) -> Option<WordId> {
         LexiconBuilder::add_word(self, thai, formal, casual, readings)
     }
@@ -44,6 +44,9 @@ pub const CORE_READERS: Readers = Readers {
     parse_ipa: thai::parse_ipa,
     read_respelling: thai::read_respelling,
     g2p: thai::g2p,
+    ipa_tones: thai::parse_ipa_toned,
+    respelling_tones: thai::read_respelling_toned,
+    g2p_tones: thai::g2p_toned,
 };
 
 /// Fails, naming the reader, if one of `readers` cannot read คน, which every reader must.
@@ -58,6 +61,19 @@ pub fn check_readers(readers: &Readers) -> Result<(), String> {
     }
     if (readers.g2p)("คน", 1).is_empty() {
         missing.push("kunchai_core::thai::g2p gives no reading for `คน`");
+    }
+    let toned = |tones: Option<Vec<Option<kunchai_core::phon::Tone>>>| {
+        tones.is_some_and(|tones| !tones.is_empty() && tones.iter().all(Option::is_some))
+    };
+    let tones = |read: Vec<(_, Option<_>)>| read.into_iter().map(|(_, tone)| tone).collect();
+    if !toned((readers.ipa_tones)("/kʰon˧/").map(tones)) {
+        missing.push("kunchai_core::thai::parse_ipa_toned gives no tone for `/kʰon˧/`");
+    }
+    if (readers.respelling_tones)("คน").is_none_or(|s| s.is_empty()) {
+        missing.push("kunchai_core::thai::read_respelling_toned cannot read `คน`");
+    }
+    if (readers.g2p_tones)("คน", 1).is_empty() {
+        missing.push("kunchai_core::thai::g2p_toned gives no reading for `คน`");
     }
     if missing.is_empty() {
         Ok(())
@@ -141,7 +157,7 @@ pub fn write_lexicon(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kunchai_core::phon::Syl;
+    use kunchai_core::phon::{Reading, Syl};
 
     fn none(_: &str) -> Option<Vec<Syl>> {
         None
@@ -156,11 +172,17 @@ mod tests {
             parse_ipa: none,
             read_respelling: none,
             g2p: nothing,
+            ipa_tones: |_| None,
+            respelling_tones: |_| None,
+            g2p_tones: |_, _| Vec::new(),
         };
         let err = check_readers(&stubs).unwrap_err();
         assert!(err.contains("parse_ipa"));
         assert!(err.contains("read_respelling"));
         assert!(err.contains("g2p"));
+        assert!(err.contains("parse_ipa_toned"));
+        assert!(err.contains("read_respelling_toned"));
+        assert!(err.contains("g2p_toned"));
     }
 
     fn respelled(word: &str, respelling: &str) -> bool {

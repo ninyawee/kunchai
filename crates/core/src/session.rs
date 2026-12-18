@@ -4,8 +4,13 @@
 //! A `Session` belongs to one text field. It holds the Latin buffer, the candidates the engine
 //! offered for it, the highlighted row and the left context. The engine is passed in with each
 //! call, so many sessions can share one engine.
+//!
+//! While composing, a session is typing or choosing. It is typing until a key moves the
+//! highlight: a digit `0` to `4` right after a letter is then the tone of the syllable that
+//! ends there, and goes into the buffer. From then on it is choosing, until the buffer changes:
+//! a digit `1` to `6` then commits that row of the page.
 
-use crate::convert::{Candidate, Convert, LeftContext, MAX_BUFFER};
+use crate::convert::{Candidate, Conversion, Convert, LeftContext, MAX_BUFFER};
 use crate::prelude::*;
 
 /// How many rows one page of candidates holds.
@@ -84,7 +89,8 @@ pub struct View {
 /// One text field's composition. See the module note.
 #[derive(Clone, Debug, Default)]
 pub struct Session {
-    /// The Latin typed so far: ASCII letters and apostrophes, at most [`MAX_BUFFER`] bytes.
+    /// The Latin typed so far: ASCII letters, apostrophes and tone digits (`0` to `4`, each
+    /// right after a letter), at most [`MAX_BUFFER`] bytes. It never starts with a digit.
     buffer: String,
     /// Every row, in display order; the raw Latin row has an empty `words` and is marked by
     /// `raw_at`. Pages are consecutive runs of [`PAGE_SIZE`] rows.
@@ -93,6 +99,9 @@ pub struct Session {
     raw_at: usize,
     /// The highlighted row, as an index into `rows`.
     cursor: usize,
+    /// True once a key has moved the highlight, until the buffer changes: see the module
+    /// note.
+    choosing: bool,
     /// What was committed just before the buffer.
     left: LeftContext,
 }
@@ -108,6 +117,12 @@ impl Session {
         !self.buffer.is_empty()
     }
 
+    /// True while a digit `1` to `6` commits a row: a key has moved the highlight since the
+    /// buffer last changed. False while a digit is a tone, and when not composing.
+    pub fn is_choosing(&self) -> bool {
+        self.choosing
+    }
+
     /// The left context the next conversion will be given.
     pub fn left_context(&self) -> &LeftContext {
         &self.left
@@ -119,6 +134,7 @@ impl Session {
         self.rows.clear();
         self.raw_at = 0;
         self.cursor = 0;
+        self.choosing = false;
         self.left = LeftContext::default();
     }
 
@@ -204,9 +220,16 @@ impl Session {
                 let text = self.commit_row(self.raw_at, engine);
                 consumed(Some(text))
             }
-            Key::Char(c @ '1'..='6') => {
+            Key::Char(c @ '1'..='6') if self.choosing => {
                 let row_on_page = c as usize - '1' as usize;
                 consumed(self.select(row_on_page, engine))
+            }
+            Key::Char(c @ '0'..='4') if !self.choosing && self.ends_in_a_letter() => {
+                if self.buffer.len() < MAX_BUFFER {
+                    self.buffer.push(c);
+                    self.refresh(engine);
+                }
+                consumed(None)
             }
             Key::Backspace => {
                 self.buffer.pop();
@@ -220,10 +243,12 @@ impl Session {
             }
             Key::Down | Key::Tab => {
                 self.cursor = (self.cursor + 1) % self.rows.len();
+                self.choosing = true;
                 consumed(None)
             }
             Key::Up | Key::ShiftTab => {
                 self.cursor = (self.cursor + self.rows.len() - 1) % self.rows.len();
+                self.choosing = true;
                 consumed(None)
             }
             Key::PageDown => {
@@ -231,12 +256,14 @@ impl Session {
                 if next < self.rows.len() {
                     self.cursor = next;
                 }
+                self.choosing = true;
                 consumed(None)
             }
             Key::PageUp => {
                 if self.page_start() > 0 {
                     self.cursor = self.page_start() - PAGE_SIZE;
                 }
+                self.choosing = true;
                 consumed(None)
             }
             Key::Left | Key::Right | Key::Home | Key::End | Key::Delete => consumed(None),
@@ -256,13 +283,19 @@ impl Session {
         }
     }
 
+    /// Whether the last character of the buffer is a letter: a tone digit can follow it.
+    fn ends_in_a_letter(&self) -> bool {
+        (self.buffer.as_bytes().last()).is_some_and(u8::is_ascii_alphabetic)
+    }
+
     /// The index in `rows` of the first row of the current page.
     fn page_start(&self) -> usize {
         self.cursor / PAGE_SIZE * PAGE_SIZE
     }
 
     /// Commits `rows[at]` and returns its text. A row that uses part of the buffer leaves the
-    /// rest composing, converted with the committed word as left context.
+    /// rest composing, converted with the committed word as left context. The row takes the
+    /// tone digits and apostrophes after its letters with it: the rest starts with a letter.
     ///
     /// The engine is told (`learn`) only when the row is not the first: the user then chose
     /// it over the engine's first reading. Accepting the first row teaches nothing, and the
@@ -288,52 +321,111 @@ impl Session {
                 last_word: Some(last_word.clone()),
                 at_start: false,
             };
-            let rest = self.buffer[used..].trim_start_matches('\'').to_string();
+            let between = |c: char| c == '\'' || c.is_ascii_digit();
+            let rest = self.buffer[used..].trim_start_matches(between).to_string();
             self.buffer = rest;
         }
         self.refresh(engine);
         row.text
     }
 
-    /// Converts the buffer again and puts the highlight on the first row. Clears the rows
-    /// when the buffer is empty.
+    /// Converts the buffer again and puts the highlight on the first row, so the session is
+    /// typing again. Clears the rows when the buffer is empty.
     fn refresh(&mut self, engine: &mut dyn Convert) {
         self.cursor = 0;
+        self.choosing = false;
         self.rows.clear();
         self.raw_at = 0;
         if self.buffer.is_empty() {
             return;
         }
-        // Up to 5 readings of the whole buffer when the best is one word, up to 3 when it is
-        // several (so the first words stay on page one for picking word by word), then the
-        // one-word readings of its start, then the rest of the whole-buffer readings. The
-        // engine leaves out of `prefix` any word that is in `full`, so no reading of `full`
-        // may be dropped: it could not be reached at all.
         let conversion = engine.convert(&self.buffer, &self.left);
-        let best_is_one_word = conversion
-            .full
-            .first()
-            .is_some_and(|best| best.words.len() <= 1);
-        let first = if best_is_one_word {
-            FULL_ONE_WORD
-        } else {
-            FULL_SEVERAL_WORDS
+        (self.rows, self.raw_at) = rows(&self.buffer, conversion);
+    }
+}
+
+/// The rows a session shows for a conversion of `buffer`, in order, and the index of the raw
+/// Latin row among them. See docs/spec.md, "Display".
+///
+/// The readings of the whole buffer come first: the readings of `full` and the completions,
+/// merged by cost, except that the first of `full` leads when there is one (and the first
+/// completion leads instead when `completion_first` says it was picked there twice, with the
+/// first of `full` second). Up to 5 of them when the first row is one word, up to 3 when it
+/// is several (so the first words stay on page one for picking word by word). Then the
+/// one-word readings of the buffer's start, then the rest of the whole-buffer readings,
+/// except that a reading of `full` that completions push off the first page comes straight
+/// after it. The engine leaves out of `prefix` any word that is in `full`, so no reading may
+/// be dropped: it could not be reached at all. The raw Latin row is the last row of the first
+/// page, or the last row when there are fewer.
+pub fn rows(buffer: &str, conversion: Conversion) -> (Vec<Candidate>, usize) {
+    let completion_leads = conversion.completion_leads();
+    let Conversion {
+        full,
+        mut prefix,
+        completions,
+        ..
+    } = conversion;
+    // The readings of `full` the first page shows when there are no completions.
+    let alone: Vec<String> = (full.iter().take(whole_rows(full.first())))
+        .map(|reading| reading.text.clone())
+        .collect();
+    let mut full = full.into_iter().peekable();
+    let mut completions = completions.into_iter().peekable();
+    let mut whole: Vec<Candidate> = Vec::new();
+    // A completion put first by the user's picks is followed by the reading it was put
+    // before, so that reading stays one row away.
+    if completion_leads {
+        whole.extend(completions.next());
+    }
+    whole.extend(full.next());
+    loop {
+        let completion_next = match (full.peek(), completions.peek()) {
+            (Some(exact), Some(completion)) => completion.cost < exact.cost,
+            (None, Some(_)) => true,
+            (_, None) => false,
         };
-        let mut full = conversion.full;
-        let later = full.split_off(first.min(full.len()));
-        self.rows.extend(full);
-        self.rows.extend(conversion.prefix);
-        self.rows.extend(later);
-        self.raw_at = self.rows.len().min(PAGE_SIZE - 1);
-        self.rows.insert(
-            self.raw_at,
-            Candidate {
-                text: self.buffer.clone(),
-                latin_len: self.buffer.len(),
-                words: Vec::new(),
-                cost: f32::INFINITY,
-            },
-        );
+        let next = match completion_next {
+            true => completions.next(),
+            false => full.next(),
+        };
+        let Some(next) = next else {
+            break;
+        };
+        whole.push(next);
+    }
+    let cap = match alone.is_empty() {
+        true => FULL_SEVERAL_WORDS,
+        false => whole_rows(whole.first()),
+    };
+    let later = whole.split_off(cap.min(whole.len()));
+    let (pushed, later): (Vec<Candidate>, Vec<Candidate>) =
+        (later.into_iter()).partition(|row| alone.contains(&row.text));
+    let room = (PAGE_SIZE - 1).saturating_sub(whole.len());
+    let prefix_later = prefix.split_off(room.min(prefix.len()));
+    let mut rows = whole;
+    rows.extend(prefix);
+    rows.extend(pushed);
+    rows.extend(prefix_later);
+    rows.extend(later);
+    let raw_at = rows.len().min(PAGE_SIZE - 1);
+    rows.insert(
+        raw_at,
+        Candidate {
+            text: buffer.to_string(),
+            latin_len: buffer.len(),
+            words: Vec::new(),
+            cost: f32::INFINITY,
+        },
+    );
+    (rows, raw_at)
+}
+
+/// How many readings of the whole buffer go before the one-word readings of its start, when
+/// the first of them is `first`.
+fn whole_rows(first: Option<&Candidate>) -> usize {
+    match first.is_some_and(|first| first.words.len() > 1) {
+        true => FULL_SEVERAL_WORDS,
+        false => FULL_ONE_WORD,
     }
 }
 

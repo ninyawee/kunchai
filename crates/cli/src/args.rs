@@ -19,6 +19,11 @@ options:
   --gate             with eval: exit 1 and print a CAUSE: line if the gates are not met
   --half tune|held   with eval: only the tuning half (even line numbers) or the held-out
                      half (odd line numbers) of the set. Tune against `tune` only.
+  --completions      with eval: also measure completions: each one-piece case that is
+                     first, typed one, two and three letters short, and the readings
+                     completions push out of the first three rows
+  --tones            with eval: also measure typed tones: each one-piece case typed with
+                     the tone digit of every syllable, of the last only, and with one wrong
   --weight name=value
                      run with one field of the decoder's Weights changed; may repeat
   -h, --help         print this";
@@ -35,6 +40,10 @@ pub enum Command {
         gold: PathBuf,
         gate: bool,
         half: Option<Half>,
+        /// Also measure completions: `eval::measure_completions`.
+        completions: bool,
+        /// Also measure typed tones: `eval::measure_tones`.
+        tones: bool,
     },
     /// Take a reading's cost apart, and an expected text's beside it.
     Explain {
@@ -99,6 +108,8 @@ pub fn parse(args: &[String]) -> Result<Invocation, String> {
     let mut lexicon: Option<PathBuf> = None;
     let mut toy = false;
     let mut gate = false;
+    let mut completions = false;
+    let mut tones = false;
     let mut help = false;
     let mut half: Option<Half> = None;
     let mut weights: Vec<(String, f32)> = Vec::new();
@@ -109,6 +120,8 @@ pub fn parse(args: &[String]) -> Result<Invocation, String> {
             "--" => positional.extend(rest.by_ref()),
             "--toy" => set_once(&mut toy, arg)?,
             "--gate" => set_once(&mut gate, arg)?,
+            "--completions" => set_once(&mut completions, arg)?,
+            "--tones" => set_once(&mut tones, arg)?,
             "-h" | "--help" => help = true,
             "--lexicon" => {
                 let path = rest.next().ok_or("`--lexicon` needs a path")?;
@@ -164,6 +177,8 @@ pub fn parse(args: &[String]) -> Result<Invocation, String> {
             gold: PathBuf::from(gold),
             gate,
             half,
+            completions,
+            tones,
         },
         Some((&"explain", [latin])) => Command::Explain {
             latin: latin.to_string(),
@@ -192,6 +207,12 @@ pub fn parse(args: &[String]) -> Result<Invocation, String> {
     }
     if half.is_some() && !matches!(command, Command::Eval { .. } | Command::Help) {
         return Err("`--half` only goes with `eval`".into());
+    }
+    if completions && !matches!(command, Command::Eval { .. } | Command::Help) {
+        return Err("`--completions` only goes with `eval`".into());
+    }
+    if tones && !matches!(command, Command::Eval { .. } | Command::Help) {
+        return Err("`--tones` only goes with `eval`".into());
     }
 
     Ok(Invocation {
@@ -278,6 +299,8 @@ mod tests {
                         gold: "gold.tsv".into(),
                         gate: true,
                         half: None,
+                        completions: false,
+                        tones: false,
                     },
                     engine: EngineChoice::Lexicon("a.bin".into()),
                     weights: Vec::new(),
@@ -297,6 +320,8 @@ mod tests {
                 gold: "gold.tsv".into(),
                 gate: false,
                 half: None,
+                completions: false,
+                tones: false,
             }
         );
     }
@@ -318,9 +343,21 @@ mod tests {
                 gold: "g.tsv".into(),
                 gate: false,
                 half: Some(Half::Held),
+                completions: false,
+                tones: false,
             }
         );
         assert_eq!(invocation.weights, [("end_weight".to_string(), 0.5)]);
+        assert_eq!(
+            command(&["eval", "g.tsv", "--tones", "--completions"]),
+            Command::Eval {
+                gold: "g.tsv".into(),
+                gate: false,
+                half: None,
+                completions: true,
+                tones: true,
+            }
+        );
         assert!(Half::Tune.holds(2) && !Half::Tune.holds(3));
         assert!(Half::Held.holds(3) && !Half::Held.holds(2));
         assert_eq!(
@@ -366,6 +403,8 @@ mod tests {
             (&["eval", "a.tsv", "b.tsv"][..], "found 2"),
             (&["decode", "kon", "--json"][..], "unknown option `--json`"),
             (&["decode", "kon", "--gate"][..], "only goes with `eval`"),
+            (&["decode", "kon", "--tones"][..], "only goes with `eval`"),
+            (&["eval", "g", "--tones", "--tones"][..], "given twice"),
             (&["repl", "--lexicon"][..], "needs a path"),
             (&["repl", "--lexicon="][..], "needs a path"),
             (&["repl", "--toy", "--toy"][..], "given twice"),

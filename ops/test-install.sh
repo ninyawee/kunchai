@@ -7,7 +7,8 @@
 #
 # Checks: the build happens under --build-dir with the checkout read-only; a stale
 # data/lexicon.bin is not installed (the lexicon is built again); a home path with & and a
-# space gives a correct Library= line; uninstall leaves only memory.tsv.
+# space gives a correct Library= line; --skip-lexicon keeps a lexicon in place and says so;
+# uninstall leaves only memory.tsv.
 set -euo pipefail
 
 if [[ $# -ne 1 ]]; then
@@ -89,6 +90,16 @@ for file in .local/lib/fcitx5/libkunchai.so .local/share/fcitx5/inputmethod/kunc
     .local/share/kunchai/LICENSE .local/share/kunchai/ATTRIBUTION.md; do
     [[ -f $fake_home/$file ]] || fail "$file was not installed"
 done
+
+echo "== --skip-lexicon keeps the lexicon in place and says it may be of another format"
+cp "$lexicon" "$scratch/lexicon-before.bin"
+run "$checkout/ops/install.sh" --build-dir "$scratch/build" --skip-lexicon \
+    >"$scratch/install-skip.log" 2>&1 || fail "install.sh --skip-lexicon failed; see $scratch/install-skip.log"
+cmp -s "$lexicon" "$scratch/lexicon-before.bin" || fail "--skip-lexicon changed the installed lexicon"
+grep -q "is kept as it is" "$scratch/install-skip.log" ||
+    fail "--skip-lexicon did not say that the lexicon in place is kept"
+! grep -q "no lexicon installed" "$scratch/install-skip.log" ||
+    fail "--skip-lexicon said no lexicon is installed, though one is"
 
 echo "== uninstall"
 echo "kon	คน	2	0" >"$fake_home/.local/share/kunchai/memory.tsv"

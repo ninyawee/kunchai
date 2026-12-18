@@ -26,6 +26,13 @@ fn type_and(session: &mut Session, engine: &mut dyn Convert, latin: &str, key: K
         .expect("the key commits")
 }
 
+/// Picks a row of the first page by its digit, as a user does: Down moves the highlight,
+/// and from then on a digit commits its row.
+fn pick_row(session: &mut Session, engine: &mut dyn Convert, digit: char) -> Option<String> {
+    session.handle_key(Key::Down, engine);
+    session.handle_key(Key::Char(digit), engine).commit
+}
+
 fn first_row(session: &mut Session, engine: &mut dyn Convert, latin: &str) -> String {
     for c in latin.chars() {
         session.handle_key(Key::Char(c), engine);
@@ -61,9 +68,12 @@ fn a_word_picked_twice_is_first_even_after_the_usual_word_was_accepted_many_time
     for _ in 0..2 {
         let at = row(&mut session, &mut engine);
         let digit = char::from(b'1' + at as u8);
+        for c in "pa".chars() {
+            session.handle_key(Key::Char(c), &mut engine);
+        }
         assert_eq!(
-            type_and(&mut session, &mut engine, "pa", Key::Char(digit)),
-            "ป่ะ"
+            pick_row(&mut session, &mut engine, digit).as_deref(),
+            Some("ป่ะ")
         );
         session.reset();
     }
@@ -129,8 +139,7 @@ fn picks_until_first(
             .position(|row| row.text == text)
             .unwrap_or_else(|| panic!("{text} is not on the first page of `{latin}`"));
         let digit = char::from(b'1' + at as u8);
-        let result = session.handle_key(Key::Char(digit), engine);
-        assert_eq!(result.commit.as_deref(), Some(text));
+        assert_eq!(pick_row(session, engine, digit).as_deref(), Some(text));
     }
     panic!("{text} is not first for `{latin}` after three picks");
 }
@@ -216,15 +225,15 @@ fn committing_word_by_word_teaches_each_word_after_the_one_before() {
         // The first word alone: it begins the first row, so it teaches nothing.
         let memory = engine.export_memory();
         let digit = digit_of(&session, "ไป");
-        let result = session.handle_key(Key::Char(digit), &mut engine);
-        assert_eq!(result.commit.as_deref(), Some("ไป"));
+        let commit = pick_row(&mut session, &mut engine, digit);
+        assert_eq!(commit.as_deref(), Some("ไป"));
         assert_eq!(engine.export_memory(), memory);
         assert_eq!(session.view().preedit, "pa");
         assert_eq!(session.left_context(), &after("ไป"));
         // The rest, after ไป.
         let digit = digit_of(&session, "ป่ะ");
-        let result = session.handle_key(Key::Char(digit), &mut engine);
-        assert_eq!(result.commit.as_deref(), Some("ป่ะ"));
+        let commit = pick_row(&mut session, &mut engine, digit);
+        assert_eq!(commit.as_deref(), Some("ป่ะ"));
         assert!(!session.is_composing());
     }
     let memory = engine.export_memory();
@@ -238,7 +247,7 @@ fn committing_word_by_word_teaches_each_word_after_the_one_before() {
         session.handle_key(Key::Char(c), &mut engine);
     }
     let digit = digit_of(&session, "ไป");
-    session.handle_key(Key::Char(digit), &mut engine);
+    pick_row(&mut session, &mut engine, digit);
     assert_eq!(session.view().rows[0].text, "ป่ะ");
     session.handle_key(Key::Space, &mut engine);
     assert_eq!(engine.export_memory(), memory);
@@ -262,8 +271,8 @@ fn a_phrase_corrected_one_word_at_a_time_is_first_within_two_rounds() {
         let rows = session.view().rows;
         let at = (rows.iter().position(|row| row.text == text))
             .unwrap_or_else(|| panic!("{text} is not in {rows:?}"));
-        let result = session.handle_key(Key::Char(char::from(b'1' + at as u8)), engine);
-        assert_eq!(result.commit.as_deref(), Some(text));
+        let commit = pick_row(session, engine, char::from(b'1' + at as u8));
+        assert_eq!(commit.as_deref(), Some(text));
     };
     let before = first_row(&mut session, &mut engine, "popainai");
     assert_ne!(before, "พ่อไปไหน");
@@ -278,7 +287,7 @@ fn a_phrase_corrected_one_word_at_a_time_is_first_within_two_rounds() {
         if session.view().rows[0].text != "ไป" {
             pick(&mut session, &mut engine, "ไป");
         } else {
-            session.handle_key(Key::Char('1'), &mut engine);
+            session.handle_key(Key::Space, &mut engine);
         }
         let rows = session.view().rows;
         if rows[0].text == "ไหน" {

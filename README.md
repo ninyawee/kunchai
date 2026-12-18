@@ -34,19 +34,26 @@ Type letters; the Latin stays underlined while candidates show in a popup.
 | Key | What it does |
 |---|---|
 | Space or Enter | Commit the highlighted candidate. No space or newline is added. |
-| 1 to 6 | Commit that candidate. |
+| 0 to 4, right after a letter | The tone of the syllable you just typed (see below). It stays in what you typed. |
 | Down, Up, Tab, Shift+Tab | Move the highlight. PageDown and PageUp turn the page. |
+| 1 to 6, after the highlight has moved | Commit that candidate of the page. |
 | Shift+Enter | Commit the Latin letters as typed. |
-| Backspace | Delete the last letter. |
+| Backspace | Delete the last letter or tone digit. |
 | Escape | Discard what is typed. |
 | `'` | Force a syllable break: `mangai` is มาไง, `man'gai` is มันใกล้. |
 | Punctuation | Commit the highlighted candidate, then type the character. |
 
-Spell the way Thai chat romanization goes: no tones, `ee` for อี, `oo` for อู, plain `k p t` for both ก/ค, ป/พ, ต/ท. `r` and `l` may swap and a cluster's second consonant may be dropped (`pai` for ปลาย). Words can run together without spaces.
+**Digits no longer pick a candidate straight away.** This changes a habit: `kon2` used to commit the second candidate and now types `kon` with a falling tone. To pick by number, move the highlight first with Down, Up or Tab, then press 1 to 6: Down then `3` commits the third candidate. Or move the highlight onto the candidate and press Space. As soon as you type or delete a letter, or pick a candidate that leaves some of your letters, digits are tones again. The popup shows the numbers 1 to 6 beside the candidates all the time, also while digits are tones.
 
-When the first candidate is wrong, pick the right one. kunchai remembers the pick: a candidate that covers everything you typed is offered first after one or two picks. A candidate that covers only the first word is remembered as a choice for that word's letters, so it also shows up for those letters inside other things you type; picking the usual word once puts that back. Accepting the first candidate teaches it nothing.
+**Typing a tone.** A digit right after a syllable says which tone it is spoken with: `0` mid (สามัญ), `1` low (เอก), `2` falling (โท), `3` high (ตรี), `4` rising (จัตวา). `ma0` is มา and `ma4` หมา; `mai2dai2` is ไม่ได้; `ka2` is ค่ะ and `ka3` คะ. `ma3` offers the words said high, มะ (as in ได้มะ) before ม้า; type `maa3` for ม้า. It is the tone you hear, not the mark you would write: ค่ะ is written with mai ek but said falling, so it is `2`. Tones are optional, and you can give one for some syllables only; without digits everything comes out as before. A digit ends its syllable, so write out a final consonant you would otherwise share with the next syllable: `sa1wat1dee0` for สวัสดี, not `sa1wa1dee0`, which reads สวะดี (`sawadee0`, with the digit only at the end, works too). A tone that fits no word is not an error: the other words are still offered, lower down. A tone typed wrong puts the right word behind the words said with that tone, and now and then off the list; delete the digit to get it back. A much commoner word of another tone can still come first (`mee1` gives มี before หมี่). The digits 5 to 9, and a second digit in a row, are not tones: like punctuation they commit the first candidate and type themselves.
+
+Spell the way Thai chat romanization goes: no tones unless you type them as digits, `ee` for อี, `oo` for อู, plain `k p t` for both ก/ค, ป/พ, ต/ท. `r` and `l` may swap and a cluster's second consonant may be dropped (`pai` for ปลาย). Words can run together without spaces.
+
+When the first candidate is wrong, pick the right one. kunchai remembers the pick: a candidate that covers everything you typed is offered first after one or two picks. A candidate that covers only the first word is remembered as a choice for that word's letters, so it also shows up for those letters inside other things you type; picking the usual word once puts that back. Accepting the first candidate teaches it nothing. A pick is remembered for the letters without their tone digits: a word picked twice at `kao4` is also the first candidate for `kao`.
 
 The last candidate on the first page is always the Latin as typed. A candidate that covers only the start of what you typed commits that word and keeps the rest.
+
+Words you have started but not finished are offered completed: `sawasd` offers สวัสดี, `kobk` ขอบคุณ. When what you typed already spells a reading in full, that reading stays first and the completions come after it, unless you picked the same completion there, after the same word, twice.
 
 ## How good it is
 
@@ -55,6 +62,7 @@ Measured on 2026-12-18 against 1,270 test cases (`eval/gold.tsv`). All but three
 - Clear cases (`must`, 1,110 of them): the right text is the first candidate 95.0% of the time, and among the first three 99.7%.
 - Over all 1,270, which include 143 slips and hard cases: 90.2% first, 98.3% among the first three.
 - The examples this project started from: 13 of 17 are first, 15 are in the first three. The four that are not, and why, are in `docs/spec.md` under "Not met yet".
+- Typed tones, on the 1,220 one-piece cases: with the right tone after every syllable the right text is first 97.8% of the time (91.2% without digits) and never lower than without; with one tone typed wrong it is still first 77.4% of the time and among the first three 94.2%. The tones are the lexicon's own, so this says what a typed tone does, not how often the lexicon's tone is right. Eight more cases, whose usual spelling writes a consonant once for two syllables (`sawadee`), lose their text when a digit is typed between those syllables.
 - A 40-letter buffer converts in about 1 ms (2 ms at worst in the measurements); the lexicon loads in about 25 ms. These were timed by hand on the real lexicon; the speed test in CI uses a made-up lexicon of the same size.
 
 Run it yourself, after building the lexicon as shown below: `cargo run --release -p kunchai-cli -- eval --lexicon data/lexicon.bin eval/gold.tsv`.

@@ -123,7 +123,11 @@ impl Convert for Fixed {
                 cost: 1.0,
             })
             .collect();
-        Conversion { full, prefix }
+        Conversion {
+            full,
+            prefix,
+            ..Conversion::default()
+        }
     }
 
     fn learn(
@@ -178,6 +182,13 @@ fn composing(text: &str) -> (Session, Recorder<ToyEngine>) {
     let mut session = Session::new();
     type_text(&mut session, &mut engine, text);
     (session, engine)
+}
+
+/// Picks a row of the first page by its digit, as a user does: Down moves the highlight,
+/// and from then on a digit commits its row.
+fn pick(session: &mut Session, engine: &mut dyn Convert, digit: char) -> KeyResult {
+    assert_eq!(session.handle_key(Key::Down, engine), consumed(None));
+    session.handle_key(Key::Char(digit), engine)
 }
 
 // ---- Keys while composing ------------------------------------------------------------------
@@ -263,22 +274,36 @@ fn shift_enter_commits_the_latin_and_does_not_learn() {
 }
 
 #[test]
-fn digits_commit_that_row_of_the_page() {
-    for (digit, expected) in [('1', "คน"), ('2', "ก้น"), ('3', "ค้น"), ('4', "kon")]
-    {
-        let (mut session, mut engine) = composing("kon");
-        assert_eq!(
-            session.handle_key(Key::Char(digit), &mut engine),
-            consumed(Some(expected)),
-            "digit {digit}"
-        );
-        assert!(!session.is_composing());
+fn once_the_highlight_has_moved_digits_commit_that_row_of_the_page() {
+    for mover in [
+        Key::Down,
+        Key::Up,
+        Key::Tab,
+        Key::ShiftTab,
+        Key::PageDown,
+        Key::PageUp,
+    ] {
+        for (digit, expected) in [('1', "คน"), ('2', "ก้น"), ('3', "ค้น"), ('4', "kon")]
+        {
+            let (mut session, mut engine) = composing("kon");
+            assert!(!session.is_choosing());
+            assert_eq!(session.handle_key(mover, &mut engine), consumed(None));
+            assert!(session.is_choosing(), "{mover:?}");
+            assert_eq!(
+                session.handle_key(Key::Char(digit), &mut engine),
+                consumed(Some(expected)),
+                "{mover:?}, then digit {digit}"
+            );
+            assert!(!session.is_composing());
+            assert!(!session.is_choosing());
+        }
     }
 }
 
 #[test]
-fn a_digit_with_no_row_is_swallowed() {
+fn a_digit_with_no_row_is_swallowed_while_choosing() {
     let (mut session, mut engine) = composing("kon");
+    session.handle_key(Key::Down, &mut engine);
     let before = session.view();
     for digit in ['5', '6'] {
         assert_eq!(
@@ -286,8 +311,240 @@ fn a_digit_with_no_row_is_swallowed() {
             consumed(None)
         );
         assert_eq!(session.view(), before);
+        assert!(session.is_choosing());
     }
     assert!(engine.learned.is_empty());
+}
+
+#[test]
+fn a_digit_from_0_to_4_right_after_a_letter_is_a_tone_while_typing() {
+    for digit in ['0', '1', '2', '3', '4'] {
+        let (mut session, mut engine) = composing("kon");
+        assert_eq!(
+            session.handle_key(Key::Char(digit), &mut engine),
+            consumed(None),
+            "digit {digit}"
+        );
+        let view = session.view();
+        assert_eq!(view.preedit, format!("kon{digit}"));
+        // The toy engine reads the digit with its word; the raw row shows it as typed.
+        assert_eq!(
+            texts(&view),
+            ["คน", "ก้น", "ค้น", format!("kon{digit}").as_str()]
+        );
+        assert_eq!(engine.last_convert().0, format!("kon{digit}"));
+        assert!(!session.is_choosing());
+        assert!(engine.learned.is_empty());
+    }
+}
+
+#[test]
+fn any_other_digit_while_typing_commits_the_first_row_and_itself() {
+    // 5 to 9 are never tones.
+    for digit in ['5', '6', '7', '8', '9'] {
+        let (mut session, mut engine) = composing("kon");
+        assert_eq!(
+            session.handle_key(Key::Char(digit), &mut engine),
+            consumed(Some(&format!("คน{digit}"))),
+            "digit {digit}"
+        );
+        assert!(!session.is_composing());
+        assert_eq!(session.left_context(), &LeftContext::default());
+        assert!(engine.learned.is_empty());
+    }
+    // 0 to 4 are not when the character before is a digit or an apostrophe.
+    for (typed, digit, committed) in [("kon2", '2', "คน2"), ("kon'", '1', "คน1")] {
+        let (mut session, mut engine) = composing(typed);
+        assert_eq!(
+            session.handle_key(Key::Char(digit), &mut engine),
+            consumed(Some(committed)),
+            "{typed} then {digit}"
+        );
+        assert!(!session.is_composing());
+    }
+}
+
+#[test]
+fn a_digit_does_not_start_a_composition() {
+    let mut engine = Recorder::new(ToyEngine::new());
+    let mut session = Session::new();
+    for digit in ['0', '2', '4', '7'] {
+        assert_eq!(
+            session.handle_key(Key::Char(digit), &mut engine),
+            passed(None)
+        );
+        assert!(!session.is_composing());
+    }
+}
+
+#[test]
+fn editing_the_buffer_goes_back_to_typing() {
+    let edits: [(Key, &str); 4] = [
+        (Key::Char('g'), "kong"),
+        (Key::Char('\''), "kon'"),
+        (Key::Backspace, "ko"),
+        (Key::Char('K'), "konK"),
+    ];
+    for (edit, preedit) in edits {
+        let (mut session, mut engine) = composing("kon");
+        session.handle_key(Key::Down, &mut engine);
+        assert!(session.is_choosing());
+        assert_eq!(session.handle_key(edit, &mut engine), consumed(None));
+        assert_eq!(session.view().preedit, preedit, "{edit:?}");
+        assert_eq!(session.view().highlight, 0);
+        assert!(!session.is_choosing(), "{edit:?}");
+    }
+    // Keys that neither move the highlight nor change the buffer change nothing.
+    let (mut session, mut engine) = composing("kon");
+    for key in [
+        Key::Left,
+        Key::Right,
+        Key::Home,
+        Key::End,
+        Key::Delete,
+        Key::Chord,
+        Key::Other,
+    ] {
+        session.handle_key(key, &mut engine);
+        assert!(!session.is_choosing(), "{key:?}");
+    }
+    session.handle_key(Key::Down, &mut engine);
+    for key in [
+        Key::Left,
+        Key::Right,
+        Key::Home,
+        Key::End,
+        Key::Delete,
+        Key::Chord,
+        Key::Other,
+    ] {
+        session.handle_key(key, &mut engine);
+        assert!(session.is_choosing(), "{key:?}");
+    }
+    // Moving away and back is still a moved highlight.
+    session.handle_key(Key::Up, &mut engine);
+    assert_eq!(session.view().highlight, 0);
+    assert!(session.is_choosing());
+    assert_eq!(
+        session.handle_key(Key::Char('2'), &mut engine),
+        consumed(Some("ก้น"))
+    );
+}
+
+#[test]
+fn backspace_removes_a_tone_digit_like_any_character() {
+    let (mut session, mut engine) = composing("mai2dee0");
+    assert_eq!(session.view().preedit, "mai2dee0");
+    assert_eq!(session.view().rows[0].text, "ไม่ดี");
+    // With the highlight moved, Backspace still edits, and typing goes on from there.
+    session.handle_key(Key::Down, &mut engine);
+    for left in ["mai2dee", "mai2de", "mai2d", "mai2", "mai"] {
+        assert_eq!(
+            session.handle_key(Key::Backspace, &mut engine),
+            consumed(None)
+        );
+        assert_eq!(session.view().preedit, left);
+        assert!(!session.is_choosing());
+    }
+    // The digit can be typed again, or another one.
+    assert_eq!(
+        session.handle_key(Key::Char('4'), &mut engine),
+        consumed(None)
+    );
+    assert_eq!(session.view().preedit, "mai4");
+    assert_eq!(
+        session.handle_key(Key::Space, &mut engine),
+        consumed(Some("ไม่"))
+    );
+    assert!(!session.is_composing());
+}
+
+#[test]
+fn a_row_that_uses_part_of_the_buffer_takes_its_tone_digit() {
+    // Rows: ไม่ดี, then ไม่ ไหม ใหม่ for `mai2`, then the raw row.
+    let (mut session, mut engine) = composing("mai2dee0");
+    assert_eq!(
+        texts(&session.view()),
+        ["ไม่ดี", "ไม่", "ไหม", "ใหม่", "mai2dee0"]
+    );
+    assert_eq!(pick(&mut session, &mut engine, '3'), consumed(Some("ไหม")));
+    // What is left starts with a letter, and the session is typing again.
+    assert_eq!(session.view().preedit, "dee0");
+    assert!(!session.is_choosing());
+    assert_eq!(engine.learned, [learned("mai2dee0", "ไหม", "ไม่ดี")]);
+    // A digit now is a tone if it can be one: here it cannot, after a digit.
+    assert_eq!(
+        session.handle_key(Key::Char('1'), &mut engine),
+        consumed(Some("ดี1"))
+    );
+    assert!(!session.is_composing());
+
+    // More typing after a pick: the digit is the tone of what was typed last.
+    let (mut session, mut engine) = composing("mai2dee");
+    assert_eq!(pick(&mut session, &mut engine, '2'), consumed(Some("ไม่")));
+    assert_eq!(session.view().preedit, "dee");
+    assert_eq!(
+        session.handle_key(Key::Char('0'), &mut engine),
+        consumed(None)
+    );
+    assert_eq!(session.view().preedit, "dee0");
+    assert_eq!(
+        session.handle_key(Key::Space, &mut engine),
+        consumed(Some("ดี"))
+    );
+}
+
+#[test]
+fn a_row_that_stops_short_of_a_digit_leaves_no_digit_at_the_start() {
+    // An engine whose row of the start uses the letters and not the digit after them.
+    let mut engine = Fixed::new(&[], &[("ไม่", 3)]);
+    let mut session = Session::new();
+    type_text(&mut session, &mut engine, "mai2'dee");
+    assert_eq!(texts(&session.view()), ["ไม่", "mai2'dee"]);
+    assert_eq!(
+        session.handle_key(Key::Space, &mut engine),
+        consumed(Some("ไม่"))
+    );
+    assert_eq!(session.view().preedit, "dee");
+}
+
+#[test]
+fn tone_digits_count_towards_the_longest_buffer() {
+    let (mut session, mut engine) = composing(&"kon".repeat(21));
+    assert_eq!(session.view().preedit.len(), 63);
+    assert_eq!(
+        session.handle_key(Key::Char('2'), &mut engine),
+        consumed(None)
+    );
+    assert_eq!(session.view().preedit.len(), 64);
+    assert!(session.view().preedit.ends_with("kon2"));
+    // Full: a letter is swallowed as before, and so is a digit that could be a tone.
+    let before = session.view();
+    assert_eq!(
+        session.handle_key(Key::Char('k'), &mut engine),
+        consumed(None)
+    );
+    assert_eq!(session.view(), before);
+    let (mut session, mut engine) = composing(&("kon".repeat(20) + "krai"));
+    assert_eq!(session.view().preedit.len(), 64);
+    let before = session.view();
+    assert_eq!(
+        session.handle_key(Key::Char('2'), &mut engine),
+        consumed(None)
+    );
+    assert_eq!(session.view(), before);
+    assert!(session.is_composing());
+}
+
+#[test]
+fn a_click_commits_its_row_in_either_state() {
+    let (mut session, mut engine) = composing("kon2");
+    assert_eq!(session.select(1, &mut engine), Some("ก้น".to_string()));
+    assert!(!session.is_composing());
+    let (mut session, mut engine) = composing("kon2");
+    session.handle_key(Key::Down, &mut engine);
+    assert_eq!(session.select(2, &mut engine), Some("ค้น".to_string()));
+    assert!(!session.is_composing());
 }
 
 #[test]
@@ -422,10 +679,7 @@ fn accepting_the_first_row_with_space_or_enter_teaches_nothing() {
 #[test]
 fn a_digit_pick_teaches_the_whole_buffer_the_pick_and_the_first_row() {
     let (mut session, mut engine) = composing("kon");
-    assert_eq!(
-        session.handle_key(Key::Char('3'), &mut engine),
-        consumed(Some("ค้น"))
-    );
+    assert_eq!(pick(&mut session, &mut engine, '3'), consumed(Some("ค้น")));
     assert_eq!(engine.learned, [learned("kon", "ค้น", "คน")]);
 }
 
@@ -444,10 +698,7 @@ fn moving_the_highlight_away_and_back_teaches_nothing() {
 #[test]
 fn the_raw_latin_row_teaches_nothing() {
     let (mut session, mut engine) = composing("kon");
-    assert_eq!(
-        session.handle_key(Key::Char('4'), &mut engine),
-        consumed(Some("kon"))
-    );
+    assert_eq!(pick(&mut session, &mut engine, '4'), consumed(Some("kon")));
     let (mut moved, mut moved_engine) = composing("kon");
     for _ in 0..3 {
         moved.handle_key(Key::Down, &mut moved_engine);
@@ -479,6 +730,7 @@ fn a_prefix_row_that_shares_a_consonant_is_taught_with_the_whole_buffer() {
                 full: vec![],
                 // วา uses "wa"; วัน also uses "wa" but reads "wan", sharing the n of "nee".
                 prefix: vec![row("วา", 2, 2), row("วัน", 2, 3)],
+                ..Conversion::default()
             }
         }
         fn learn(
@@ -493,10 +745,7 @@ fn a_prefix_row_that_shares_a_consonant_is_taught_with_the_whole_buffer() {
     let mut engine = Recorder::new(Shared);
     let mut session = Session::new();
     type_text(&mut session, &mut engine, "wanee");
-    assert_eq!(
-        session.handle_key(Key::Char('2'), &mut engine),
-        consumed(Some("วัน"))
-    );
+    assert_eq!(pick(&mut session, &mut engine, '2'), consumed(Some("วัน")));
     assert_eq!(engine.learned, [learned("wanee", "วัน", "วา")]);
     assert_eq!(session.view().preedit, "nee");
 }
@@ -797,10 +1046,7 @@ fn partial_commit_keeps_composing_the_rest() {
     let (mut session, mut engine) = composing("kraikin");
     assert_eq!(texts(&session.view()), ["ใครกิน", "ใคร", "ไกล", "kraikin"]);
 
-    assert_eq!(
-        session.handle_key(Key::Char('2'), &mut engine),
-        consumed(Some("ใคร"))
-    );
+    assert_eq!(pick(&mut session, &mut engine, '2'), consumed(Some("ใคร")));
     assert!(session.is_composing());
     let view = session.view();
     assert_eq!(view.preedit, "kin");
@@ -873,6 +1119,7 @@ fn a_reading_that_claims_no_or_too_many_bytes_uses_the_whole_buffer() {
                         cost: 0.0,
                     }],
                     prefix: vec![],
+                    ..Conversion::default()
                 }
             }
             fn learn(
@@ -927,4 +1174,147 @@ fn reset_mid_composition_discards_everything_and_commits_nothing() {
     assert!(engine.learned.is_empty(), "a reset teaches nothing");
     type_text(&mut session, &mut engine, "kai");
     assert_eq!(engine.last_convert().1, LeftContext::default());
+}
+
+/// A one-word candidate of the whole buffer with this cost.
+fn whole(text: &str, cost: f32) -> Candidate {
+    Candidate {
+        text: text.into(),
+        latin_len: 5,
+        words: vec![CandidateWord {
+            text: text.into(),
+            latin: 0..5,
+        }],
+        cost,
+    }
+}
+
+fn row_texts(conversion: Conversion) -> (Vec<String>, usize) {
+    let (rows, raw_at) = kunchai_core::session::rows("latin", conversion);
+    (rows.into_iter().map(|row| row.text).collect(), raw_at)
+}
+
+#[test]
+fn completions_join_the_whole_buffer_rows_by_cost_after_the_first_full_reading() {
+    let conversion = Conversion {
+        full: vec![whole("f0", 5.0), whole("f1", 6.0), whole("f2", 9.0)],
+        prefix: vec![whole("p0", 7.0)],
+        completions: vec![
+            whole("c0", 1.0),
+            whole("c1", 6.5),
+            whole("c2", 8.0),
+            whole("c3", 10.0),
+        ],
+        completion_first: false,
+    };
+    let (rows, raw_at) = row_texts(conversion);
+    // The first full reading leads although c0 costs less; five whole rows, as the first is
+    // one word; then the raw Latin. f2, which the first page showed without completions,
+    // starts the second page, before the prefix row; then the rest.
+    assert_eq!(
+        rows,
+        ["f0", "c0", "f1", "c1", "c2", "latin", "f2", "p0", "c3"]
+    );
+    assert_eq!(raw_at, 5);
+}
+
+#[test]
+fn a_full_reading_left_over_without_completions_stays_after_the_prefix_rows() {
+    let several = |text: &str, cost: f32| Candidate {
+        words: vec![
+            CandidateWord {
+                text: "a".into(),
+                latin: 0..2,
+            },
+            CandidateWord {
+                text: text.into(),
+                latin: 2..5,
+            },
+        ],
+        ..whole(text, cost)
+    };
+    let conversion = Conversion {
+        full: (0..5)
+            .map(|n| several(&format!("f{n}"), n as f32))
+            .collect(),
+        prefix: vec![whole("p0", 7.0), whole("p1", 8.0), whole("p2", 9.0)],
+        completions: vec![whole("c0", 0.5)],
+        completion_first: false,
+    };
+    // The first row is several words: three whole rows. f2 is pushed by c0 and starts the
+    // second page; f3 and f4 were after the prefix rows without completions and stay there.
+    assert_eq!(
+        row_texts(conversion).0,
+        [
+            "f0", "c0", "f1", "p0", "p1", "latin", "f2", "p2", "f3", "f4"
+        ]
+    );
+}
+
+#[test]
+fn with_no_full_reading_three_completions_lead_then_the_prefix_rows() {
+    let conversion = Conversion {
+        full: vec![],
+        prefix: vec![whole("p0", 1.0), whole("p1", 1.5)],
+        completions: (0..5).map(|n| whole(&format!("c{n}"), n as f32)).collect(),
+        completion_first: false,
+    };
+    assert_eq!(
+        row_texts(conversion).0,
+        ["c0", "c1", "c2", "p0", "p1", "latin", "c3", "c4"]
+    );
+}
+
+#[test]
+fn a_completion_picked_twice_goes_before_the_full_reading_that_led() {
+    let conversion = Conversion {
+        full: vec![whole("f0", 1.0), whole("f1", 2.0)],
+        prefix: vec![],
+        completions: vec![whole("c0", 9.0), whole("c1", 1.5)],
+        completion_first: true,
+    };
+    assert_eq!(row_texts(conversion).0, ["c0", "f0", "c1", "f1", "latin"]);
+    // The reading that led is second even when completions cost less than it.
+    let conversion = Conversion {
+        full: vec![whole("f0", 5.0), whole("f1", 6.0)],
+        prefix: vec![],
+        completions: vec![whole("c0", 9.0), whole("c1", 1.0), whole("c2", 2.0)],
+        completion_first: true,
+    };
+    assert_eq!(
+        row_texts(conversion).0,
+        ["c0", "f0", "c1", "c2", "f1", "latin"]
+    );
+}
+
+#[test]
+fn without_completions_the_rows_are_as_before() {
+    let several = Candidate {
+        words: vec![
+            CandidateWord {
+                text: "a".into(),
+                latin: 0..2,
+            },
+            CandidateWord {
+                text: "b".into(),
+                latin: 2..5,
+            },
+        ],
+        ..whole("ab", 1.0)
+    };
+    let conversion = Conversion {
+        full: vec![
+            several,
+            whole("f1", 2.0),
+            whole("f2", 3.0),
+            whole("f3", 4.0),
+        ],
+        prefix: vec![whole("p0", 1.0), whole("p1", 2.0)],
+        ..Conversion::default()
+    };
+    // The first reading is several words: three whole rows before the prefix rows.
+    assert_eq!(
+        row_texts(conversion).0,
+        ["ab", "f1", "f2", "p0", "p1", "latin", "f3"]
+    );
 }

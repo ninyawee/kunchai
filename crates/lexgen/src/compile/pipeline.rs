@@ -35,13 +35,31 @@
 //! 6. Totals per register are the sums of that register's word counts (listed or not), plus
 //!    `extra.tsv`'s; the number of sentences is the snapshot's.
 //!
+//! Tones ride beside all of this and decide none of it: which readings a word has, their
+//! order and their penalties are worked out from syllables alone, as before the lexicon held
+//! tones. Each reading then gets the tone of each syllable from the best source that has it
+//! (`ToneSource`, best first): the IPA the syllables were read from; else the row's
+//! respelling, read by the rules of the script; else the word's own spelling, read by those
+//! rules (`g2p_toned`). A reading composed from dictionary words takes their tones. When two
+//! rows say the same syllables with other tones (เขา rising, and high as it is said in
+//! speech), the reading is given to the sink once for each. Last, tones written by hand in
+//! `extra.tsv` (a loan said high where its letters say falling) replace those of every reading
+//! of their word with as many syllables.
+//!
 //! Everything is visited in sorted order, so the same sources give the same calls to the sink.
 
 use kunchai_core::lexicon::WordId;
-use kunchai_core::phon::{Coda, Reading, Syl, Vowel};
+use kunchai_core::phon::{Coda, Reading, Syl, Tone, TonedReading, Vowel};
 use std::collections::{BTreeMap, BTreeSet};
 
-/// The three ways to read Thai.
+/// IPA as syllables, each with the tone the IPA writes after it, if it writes one.
+pub type IpaTones = Option<Vec<(Syl, Option<Tone>)>>;
+/// A respelling as syllables, each with the tone its spelling gives by rule.
+pub type RespellingTones = Option<Vec<(Syl, Tone)>>;
+/// Readings by rule, each with the tone of every syllable.
+pub type RuleTones = Vec<(Reading, Vec<Tone>)>;
+
+/// The three ways to read Thai, each also with the tone of every syllable.
 #[derive(Clone, Copy)]
 pub struct Readers {
     /// Wiktionary IPA to syllables, tones ignored.
@@ -50,6 +68,12 @@ pub struct Readers {
     pub read_respelling: fn(&str) -> Option<Vec<Syl>>,
     /// Ordinary spelling to at most `k` readings by rule, best first, penalties relative to it.
     pub g2p: fn(&str, usize) -> Vec<Reading>,
+    /// `parse_ipa` with the tone the IPA writes after each syllable, if it writes one.
+    pub ipa_tones: fn(&str) -> IpaTones,
+    /// `read_respelling` with the tone each syllable's spelling gives by rule.
+    pub respelling_tones: fn(&str) -> RespellingTones,
+    /// `g2p` with the tone each syllable's spelling gives by rule.
+    pub g2p_tones: fn(&str, usize) -> RuleTones,
 }
 
 /// Where the lexicon goes.
@@ -60,7 +84,7 @@ pub trait Sink {
         thai: &str,
         formal: u32,
         casual: u32,
-        readings: &[Reading],
+        readings: &[TonedReading],
     ) -> Option<WordId>;
     /// Adds counts for `next` right after `prev`; `None` is a sentence boundary.
     fn add_bigram(&mut self, prev: Option<WordId>, next: Option<WordId>, formal: u32, casual: u32);
@@ -79,11 +103,14 @@ pub struct WiktionaryRow {
     pub tags: Vec<String>,
 }
 
-/// One row of `extra.tsv`. An empty `ipa` means "read it by rule".
+/// One row of `extra.tsv`. An empty `ipa` means "read it by rule". `tones`, when not empty,
+/// are the tones the word is said with, written by hand for a word whose spelling says other
+/// tones (a loan from English, said high where its letters say low or falling).
 #[derive(Clone, Debug, Default)]
 pub struct ExtraRow {
     pub word: String,
     pub ipa: String,
+    pub tones: Vec<Tone>,
     pub formal: u64,
     pub casual: u64,
 }
@@ -136,6 +163,9 @@ pub struct Settings {
     /// A split whose every piece has at least this many characters is taken over rules
     /// whatever the number of pieces.
     pub long_piece_chars: usize,
+    /// At most this many ways to tone one composed reading, when the pieces are said with
+    /// more than one tone.
+    pub max_composed_tones: usize,
 }
 
 impl Default for Settings {
@@ -149,6 +179,7 @@ impl Default for Settings {
             max_composed: 4,
             letter_name_penalty: 12.0,
             long_piece_chars: 3,
+            max_composed_tones: 4,
         }
     }
 }
@@ -175,6 +206,154 @@ impl Source {
     }
 }
 
+/// Where the tones of a reading came from, best first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ToneSource {
+    /// Tones written by hand in `extra.tsv` for a word whose spelling says other tones. They
+    /// replace the tones of every reading of the word with as many syllables.
+    ExtraTones,
+    /// The tone letters of the Wiktionary IPA the syllables were read from.
+    WiktionaryIpa,
+    /// The tone letters of an IPA written by hand in `extra.tsv`.
+    ExtraIpa,
+    /// A Wiktionary respelling, read by the rules of the script.
+    WiktionaryRespelling,
+    /// A Volubilis respelling, read by the same rules. Weaker: Volubilis respells less
+    /// carefully than Wiktionary does.
+    VolubilisRespelling,
+    /// The tones of the dictionary words the reading is composed from.
+    Parts,
+    /// The word's own spelling, read by rule (`g2p_toned`).
+    Rules,
+    /// No source gave a tone for every syllable: stored as mid.
+    Unknown,
+}
+
+impl ToneSource {
+    pub fn name(self) -> &'static str {
+        match self {
+            ToneSource::ExtraTones => "extra.tsv tones, written by hand",
+            ToneSource::WiktionaryIpa => "Wiktionary IPA",
+            ToneSource::ExtraIpa => "extra.tsv IPA",
+            ToneSource::WiktionaryRespelling => "a Wiktionary respelling, by rule",
+            ToneSource::VolubilisRespelling => "a Volubilis respelling, by rule",
+            ToneSource::Parts => "the words it is composed from",
+            ToneSource::Rules => "its spelling, by rule",
+            ToneSource::Unknown => "no source (stored as mid)",
+        }
+    }
+}
+
+/// One way to tone the syllables of a reading, and where it came from.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Toned {
+    pub tones: Vec<Tone>,
+    pub from: ToneSource,
+}
+
+/// A word's readings while the lexicon is built, each with the ways its syllables are toned
+/// (at least one). The readings, their order and their penalties never depend on the tones.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Entry {
+    pub readings: Vec<Reading>,
+    /// For each reading, at the same place: its tonings, in the order they were met.
+    pub tones: Vec<Vec<Toned>>,
+}
+
+impl Entry {
+    /// Adds `syls` unless a reading with the same syllables is there; then the lower penalty
+    /// is kept. Either way the reading gains each of `tonings` it does not have yet.
+    pub fn push(&mut self, syls: Vec<Syl>, penalty: f32, tonings: Vec<Toned>) {
+        let at = match self.readings.iter().position(|r| r.syls == syls) {
+            Some(at) => {
+                self.readings[at].penalty = self.readings[at].penalty.min(penalty);
+                at
+            }
+            None => {
+                self.readings.push(Reading { syls, penalty });
+                self.tones.push(Vec::new());
+                self.readings.len() - 1
+            }
+        };
+        for toned in tonings {
+            if !self.tones[at]
+                .iter()
+                .any(|known| known.tones == toned.tones)
+            {
+                self.tones[at].push(toned);
+            }
+        }
+    }
+
+    /// The readings as the lexicon stores them: each once for each of its tonings.
+    pub fn toned(&self) -> Vec<TonedReading> {
+        (self.readings.iter().zip(&self.tones))
+            .flat_map(|(reading, tonings)| {
+                tonings.iter().map(|toned| TonedReading {
+                    syls: reading.syls.clone(),
+                    tones: toned.tones.clone(),
+                    penalty: reading.penalty,
+                })
+            })
+            .collect()
+    }
+}
+
+/// Finds the tones of a reading: see the module note.
+struct Toner<'r> {
+    readers: &'r Readers,
+    k: usize,
+}
+
+impl Toner<'_> {
+    /// The tones the IPA writes, when it reads as exactly `syls` and tones every syllable.
+    fn ipa(&self, ipa: &str, syls: &[Syl]) -> Option<Vec<Tone>> {
+        let read = (self.readers.ipa_tones)(ipa)?;
+        (read.len() == syls.len() && read.iter().zip(syls).all(|(a, b)| a.0 == *b))
+            .then(|| {
+                read.iter()
+                    .map(|(_, tone)| *tone)
+                    .collect::<Option<Vec<Tone>>>()
+            })
+            .flatten()
+    }
+
+    /// The tones the respelling gives by rule, when it reads as exactly `syls`.
+    fn respelling(&self, respelling: &str, syls: &[Syl]) -> Option<Vec<Tone>> {
+        if respelling.is_empty() {
+            return None;
+        }
+        let read = (self.readers.respelling_tones)(respelling)?;
+        (read.len() == syls.len() && read.iter().zip(syls).all(|(a, b)| a.0 == *b))
+            .then(|| read.iter().map(|(_, tone)| *tone).collect())
+    }
+
+    /// The tones the word's spelling gives by rule to its rule reading that is exactly `syls`.
+    fn rules(&self, word: &str, syls: &[Syl]) -> Option<Vec<Tone>> {
+        (self.readers.g2p_tones)(word, self.k)
+            .into_iter()
+            .find(|(reading, tones)| reading.syls == syls && tones.len() == syls.len())
+            .map(|(_, tones)| tones)
+    }
+
+    /// The first of `sources` that gives tones, else the word's spelling by rule, else mid.
+    fn tone(
+        &self,
+        word: &str,
+        syls: &[Syl],
+        sources: &[(ToneSource, Option<Vec<Tone>>)],
+    ) -> Vec<Toned> {
+        let found = (sources.iter())
+            .find_map(|(from, tones)| Some((*from, tones.clone()?)))
+            .or_else(|| Some((ToneSource::Rules, self.rules(word, syls)?)))
+            .unwrap_or((ToneSource::Unknown, vec![Tone::Mid; syls.len()]));
+        vec![Toned {
+            tones: found.1,
+            from: found.0,
+        }]
+    }
+}
+
 /// What the build did, for the report.
 #[derive(Debug, Default, PartialEq)]
 pub struct Report {
@@ -182,6 +361,11 @@ pub struct Report {
     pub words_in: usize,
     /// Words in the lexicon, by where their readings came from.
     pub by_source: BTreeMap<Source, usize>,
+    /// Readings in the lexicon, by where their tones came from.
+    pub tones_by_source: BTreeMap<ToneSource, usize>,
+    /// Of those, the readings that say the syllables of an earlier reading of their word
+    /// with other tones.
+    pub tone_variants: usize,
     /// Words dropped for having no reading, with their formal and casual counts, most
     /// frequent first.
     pub dropped: Vec<(String, u64, u64)>,
@@ -234,6 +418,16 @@ fn push_reading(readings: &mut Vec<Reading>, syls: Vec<Syl>, penalty: f32) {
         Some(same) => same.penalty = same.penalty.min(penalty),
         None => readings.push(Reading { syls, penalty }),
     }
+}
+
+/// The rule readings of `word` as an entry, toned by rule.
+fn rule_entry(word: &str, rules: &[Reading], toner: &Toner) -> Entry {
+    let mut entry = Entry::default();
+    for rule in rules {
+        let tonings = toner.tone(word, &rule.syls, &[]);
+        entry.push(rule.syls.clone(), rule.penalty, tonings);
+    }
+    entry
 }
 
 /// An open short-a syllable: short อะ with no final consonant (any onset or cluster).
@@ -299,10 +493,7 @@ pub fn rule_readings(word: &str, readers: &Readers, k: usize) -> Vec<Reading> {
 /// The fewest dictionary words (each of two or more characters) that spell `word` exactly,
 /// as byte ranges; `None` if there is no such split into two or more words. Among splits with
 /// as few pieces, the one found first scanning from the left (longest last piece) is taken.
-pub fn split(
-    word: &str,
-    dictionary: &BTreeMap<String, Vec<Reading>>,
-) -> Option<Vec<(usize, usize)>> {
+pub fn split<T>(word: &str, dictionary: &BTreeMap<String, T>) -> Option<Vec<(usize, usize)>> {
     let bounds: Vec<usize> = word
         .char_indices()
         .map(|(i, _)| i)
@@ -339,27 +530,48 @@ pub fn split(
 }
 
 /// The readings of `word` composed from the readings of its pieces: every combination, the
-/// pieces' first readings first, at most `max` of them, penalty the sum of the pieces'.
+/// pieces' first readings first, at most `max` of them, penalty the sum of the pieces'. Each
+/// is toned as its pieces are: every combination of their tonings, the first of each piece
+/// first, at most `max_tones` for one reading.
 pub fn composed_readings(
     word: &str,
     pieces: &[(usize, usize)],
-    dictionary: &BTreeMap<String, Vec<Reading>>,
+    dictionary: &BTreeMap<String, Entry>,
     max: usize,
-) -> Vec<Reading> {
-    let options: Vec<&Vec<Reading>> = pieces
+    max_tones: usize,
+) -> Entry {
+    let options: Vec<&Entry> = pieces
         .iter()
         .map(|&(a, b)| &dictionary[&word[a..b]])
         .collect();
     let mut choice = vec![0usize; options.len()];
-    let mut out = Vec::new();
-    while out.len() < max {
+    let mut out = Entry::default();
+    while out.readings.len() < max {
         let mut syls = Vec::new();
         let mut penalty = 0.0;
+        let mut tonings: Vec<Vec<Tone>> = vec![Vec::new()];
         for (piece, &c) in options.iter().zip(&choice) {
-            syls.extend_from_slice(&piece[c].syls);
-            penalty += piece[c].penalty;
+            syls.extend_from_slice(&piece.readings[c].syls);
+            penalty += piece.readings[c].penalty;
+            // The last piece's tonings turn fastest, as its readings do.
+            tonings = (tonings.iter())
+                .flat_map(|so_far| {
+                    piece.tones[c].iter().map(move |toned| {
+                        let mut joined = so_far.clone();
+                        joined.extend_from_slice(&toned.tones);
+                        joined
+                    })
+                })
+                .take(max_tones.max(1))
+                .collect();
         }
-        push_reading(&mut out, syls, penalty);
+        let tonings = (tonings.into_iter())
+            .map(|tones| Toned {
+                tones,
+                from: ToneSource::Parts,
+            })
+            .collect();
+        out.push(syls, penalty, tonings);
         // Next combination, the last piece turning fastest.
         let mut at = options.len();
         loop {
@@ -368,7 +580,7 @@ pub fn composed_readings(
             }
             at -= 1;
             choice[at] += 1;
-            if choice[at] < options[at].len() {
+            if choice[at] < options[at].readings.len() {
                 break;
             }
             choice[at] = 0;
@@ -544,6 +756,7 @@ pub fn run(
     let mut report = Report::default();
 
     let mut extra: BTreeMap<&str, (u64, u64, Vec<&str>)> = BTreeMap::new();
+    let mut said: BTreeMap<&str, &[Tone]> = BTreeMap::new();
     for row in &sources.extra {
         if !crate::tsv::is_thai_word(&row.word) {
             return Err(format!(
@@ -556,6 +769,9 @@ pub fn run(
         entry.1 += row.casual;
         if !row.ipa.is_empty() {
             entry.2.push(&row.ipa);
+        }
+        if !row.tones.is_empty() && said.insert(&row.word, &row.tones).is_some() {
+            return Err(format!("extra.tsv: `{}` is given tones twice", row.word));
         }
     }
 
@@ -593,20 +809,25 @@ pub fn run(
     }
 
     // Dictionary readings.
-    let mut dictionary: BTreeMap<String, Vec<Reading>> = BTreeMap::new();
+    let toner = Toner {
+        readers,
+        k: settings.g2p_k,
+    };
+    let mut dictionary: BTreeMap<String, Entry> = BTreeMap::new();
     let mut source: BTreeMap<&str, Source> = BTreeMap::new();
     for &word in &candidates {
-        let mut readings = Vec::new();
+        let mut readings = Entry::default();
         let mut from = None;
         for row in wiktionary.get(word).into_iter().flatten() {
-            let syls = (!row.ipa.is_empty())
+            let from_ipa = (!row.ipa.is_empty())
                 .then(|| non_empty((readers.parse_ipa)(&row.ipa)))
-                .flatten()
-                .or_else(|| {
-                    (!row.respelling.is_empty())
-                        .then(|| non_empty((readers.read_respelling)(&row.respelling)))
-                        .flatten()
-                });
+                .flatten();
+            let read_ipa = from_ipa.is_some();
+            let syls = from_ipa.or_else(|| {
+                (!row.respelling.is_empty())
+                    .then(|| non_empty((readers.read_respelling)(&row.respelling)))
+                    .flatten()
+            });
             match syls {
                 Some(syls) => {
                     let penalty = if letters.spells_names(word, &syls) {
@@ -614,13 +835,23 @@ pub fn run(
                     } else {
                         0.0
                     };
-                    push_reading(&mut readings, syls, penalty);
+                    let ipa = read_ipa.then(|| toner.ipa(&row.ipa, &syls)).flatten();
+                    let respelt = toner.respelling(&row.respelling, &syls);
+                    let tonings = toner.tone(
+                        word,
+                        &syls,
+                        &[
+                            (ToneSource::WiktionaryIpa, ipa),
+                            (ToneSource::WiktionaryRespelling, respelt),
+                        ],
+                    );
+                    readings.push(syls, penalty, tonings);
                     from = Some(Source::Wiktionary);
                 }
                 None => report.unreadable_rows += 1,
             }
         }
-        if readings.is_empty() && volubilis.contains_key(word) {
+        if readings.readings.is_empty() && volubilis.contains_key(word) {
             let rules = (readers.g2p)(word, settings.g2p_k);
             for respelling in volubilis.get(word).into_iter().flatten() {
                 match non_empty((readers.read_respelling)(respelling)) {
@@ -635,7 +866,10 @@ pub fn run(
                         } else {
                             0.0
                         };
-                        push_reading(&mut readings, syls, penalty);
+                        let respelt = toner.respelling(respelling, &syls);
+                        let tonings =
+                            toner.tone(word, &syls, &[(ToneSource::VolubilisRespelling, respelt)]);
+                        readings.push(syls, penalty, tonings);
                         from = Some(Source::Volubilis);
                     }
                     None => report.unreadable_rows += 1,
@@ -645,11 +879,13 @@ pub fn run(
         for ipa in extra.get(word).map(|e| e.2.as_slice()).unwrap_or_default() {
             let syls = non_empty((readers.parse_ipa)(ipa))
                 .ok_or_else(|| format!("extra.tsv: cannot read the IPA `{ipa}` of `{word}`"))?;
-            push_reading(&mut readings, syls, 0.0);
+            let written = toner.ipa(ipa, &syls);
+            let tonings = toner.tone(word, &syls, &[(ToneSource::ExtraIpa, written)]);
+            readings.push(syls, 0.0, tonings);
             from = from.or(Some(Source::Extra));
         }
         if let Some(from) = from {
-            if readings.iter().any(|r| r.penalty > 0.0) {
+            if readings.readings.iter().any(|r| r.penalty > 0.0) {
                 report.letter_name_words.push(word.to_string());
             }
             dictionary.insert(word.to_string(), readings);
@@ -659,16 +895,14 @@ pub fn run(
 
     // Composition or rules for the rest. A word read only by its letters' names (สต as
     // สอ-ตอ) is no piece: สตรีม is not สอ-ตอ-รีม.
-    let pieces: BTreeMap<String, Vec<Reading>> = dictionary
+    let pieces: BTreeMap<String, Entry> = dictionary
         .iter()
-        .filter(|(_, readings)| {
-            readings
-                .iter()
-                .any(|r| r.penalty < settings.letter_name_penalty)
+        .filter(|(_, entry)| {
+            (entry.readings.iter()).any(|r| r.penalty < settings.letter_name_penalty)
         })
-        .map(|(word, readings)| (word.clone(), readings.clone()))
+        .map(|(word, entry)| (word.clone(), entry.clone()))
         .collect();
-    let mut lexicon: BTreeMap<&str, Vec<Reading>> = BTreeMap::new();
+    let mut lexicon: BTreeMap<&str, Entry> = BTreeMap::new();
     for &word in &candidates {
         if let Some(readings) = dictionary.get(word) {
             lexicon.insert(word, readings.clone());
@@ -702,7 +936,13 @@ pub fn run(
                 } else {
                     settings.join_cost * (split.len() - 1) as f32
                 };
-                let readings = composed_readings(word, &split, &pieces, settings.max_composed);
+                let readings = composed_readings(
+                    word,
+                    &split,
+                    &pieces,
+                    settings.max_composed,
+                    settings.max_composed_tones,
+                );
                 (cost, readings, split.iter().all(long))
             })
         };
@@ -718,14 +958,15 @@ pub fn run(
                         let links = |c: &Reading| {
                             rule.syls.len() > c.syls.len() && adds_short_a(&c.syls, &rule.syls)
                         };
-                        if readings.iter().any(links) {
-                            push_reading(&mut readings, rule.syls.clone(), rule.penalty);
+                        if readings.readings.iter().any(links) {
+                            let tonings = toner.tone(word, &rule.syls, &[]);
+                            readings.push(rule.syls.clone(), rule.penalty, tonings);
                         }
                     }
                 }
                 Some((Source::Composed, readings))
             }
-            _ if !rules.is_empty() => Some((Source::Rules, rules)),
+            _ if !rules.is_empty() => Some((Source::Rules, rule_entry(word, &rules, &toner))),
             _ => None,
         };
         match chosen {
@@ -734,6 +975,30 @@ pub fn run(
                 source.insert(word, from);
             }
             None => report.dropped.push((word.to_string(), 0, 0)),
+        }
+    }
+
+    // Tones written by hand replace those of every reading with as many syllables. They come
+    // last and change no reading, so no other word is read differently for them.
+    for (&word, &tones) in &said {
+        let entry = lexicon.get_mut(word).ok_or_else(|| {
+            format!("extra.tsv: `{word}` is given tones but is not in the lexicon")
+        })?;
+        let mut fitted = false;
+        for (reading, tonings) in entry.readings.iter().zip(entry.tones.iter_mut()) {
+            if reading.syls.len() == tones.len() {
+                *tonings = vec![Toned {
+                    tones: tones.to_vec(),
+                    from: ToneSource::ExtraTones,
+                }];
+                fitted = true;
+            }
+        }
+        if !fitted {
+            return Err(format!(
+                "extra.tsv: `{word}` is given {} tones, and no reading of it has as many syllables",
+                tones.len()
+            ));
         }
     }
 
@@ -765,7 +1030,7 @@ pub fn run(
         .sort_by(|a, b| (b.1 + b.2).cmp(&(a.1 + a.2)).then_with(|| a.0.cmp(&b.0)));
 
     let mut ids: BTreeMap<&str, WordId> = BTreeMap::new();
-    for (&word, readings) in &lexicon {
+    for (&word, entry) in &lexicon {
         let (extra_formal, extra_casual) = extra.get(word).map_or((0, 0), |e| (e.0, e.1));
         let formal = formal_words.get(word).copied().unwrap_or(0);
         let casual = casual_words.get(word).copied().unwrap_or(0);
@@ -773,11 +1038,17 @@ pub fn run(
             word,
             saturate(formal + extra_formal),
             saturate(casual + extra_casual),
-            readings,
+            &entry.toned(),
         );
         if let Some(id) = id {
             ids.insert(word, id);
             *report.by_source.entry(source[word]).or_default() += 1;
+            for tonings in &entry.tones {
+                report.tone_variants += tonings.len().saturating_sub(1);
+                for toned in tonings {
+                    *report.tones_by_source.entry(toned.from).or_default() += 1;
+                }
+            }
             report.formal_covered += formal + extra_formal;
             report.casual_covered += casual + extra_casual;
         }
@@ -859,6 +1130,14 @@ impl Report {
         ));
         for (source, count) in &self.by_source {
             out.push_str(&format!("  from {}: {count}\n", source.name()));
+        }
+        let readings: usize = self.tones_by_source.values().sum();
+        out.push_str(&format!(
+            "readings in the lexicon: {readings}, of which {} say the syllables of another reading of their word with other tones\n",
+            self.tone_variants
+        ));
+        for (source, count) in &self.tones_by_source {
+            out.push_str(&format!("  tones from {}: {count}\n", source.name()));
         }
         out.push_str(&format!(
             "dictionary rows no reader could read: {}\n",

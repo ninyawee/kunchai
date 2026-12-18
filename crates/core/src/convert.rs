@@ -43,6 +43,32 @@ pub struct Conversion {
     /// shorter, so that the letter starts the next word, unless the first reading of the whole
     /// buffer reads it at the longer (see `decode::STARTS_THE_NEXT_WORD`).
     pub prefix: Vec<Candidate>,
+    /// Readings of the whole buffer whose last word is a lexicon word the user has not
+    /// finished typing, best first, at most
+    /// [`COMPLETION_LIMIT`](crate::decode::COMPLETION_LIMIT), none repeating a text in
+    /// `full` or `prefix`. Each uses the whole buffer. Their costs compare with those of
+    /// `full`. See docs/spec.md, "Decoder".
+    pub completions: Vec<Candidate>,
+    /// True when the first of `completions` was picked at least twice for its letters after
+    /// the same word: it is then shown before the readings of `full`.
+    pub completion_first: bool,
+}
+
+impl Conversion {
+    /// Whether the first row shown is the first completion: when it was picked twice there
+    /// (`completion_first`), or when no reading spells every letter.
+    pub fn completion_leads(&self) -> bool {
+        !self.completions.is_empty() && (self.completion_first || self.full.is_empty())
+    }
+
+    /// The row shown first: the first completion when `completion_leads`, otherwise the
+    /// first reading of `full`.
+    pub fn first(&self) -> Option<&Candidate> {
+        match self.completion_leads() {
+            true => self.completions.first(),
+            false => self.full.first(),
+        }
+    }
 }
 
 /// What was committed just before the buffer, as far as the session knows.
@@ -57,8 +83,9 @@ pub struct LeftContext {
 
 /// An engine: ranks readings of a Latin buffer and learns from what the user picks.
 pub trait Convert {
-    /// Ranks readings of `latin`, which is ASCII letters and apostrophes, at most
-    /// [`MAX_BUFFER`] bytes, in the case the user typed.
+    /// Ranks readings of `latin`, which is ASCII letters, apostrophes and tone digits (`0`
+    /// to `4`, each right after a letter: the tone the syllable that ends there is said
+    /// with), at most [`MAX_BUFFER`] bytes, in the case the user typed.
     fn convert(&self, latin: &str, left: &LeftContext) -> Conversion;
 
     /// Tells the engine the user deliberately chose `picked` for the buffer `latin`, typed

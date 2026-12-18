@@ -13,25 +13,25 @@ If your change does not fit a row, stop and ask. Do not make a second place for 
 | The sound inventory and its 16-bit packing | `crates/core/src/phon.rs` | core |
 | The float functions the core needs without the standard library | `crates/core/src/num.rs` | core |
 | Thai spelling to sound: IPA, respelling, rules; which characters a word is written with | `crates/core/src/thai.rs`, `crates/core/src/thai/` | core |
-| Which Latin spellings mean which sounds, and their costs | `crates/core/src/latin.rs`, `crates/core/src/latin/` | core |
+| Which Latin spellings mean which sounds, and their costs; what a buffer may hold, tone digits included | `crates/core/src/latin.rs`, `crates/core/src/latin/` | core |
 | The lexicon's byte format, reading and writing it | `crates/core/src/lexicon.rs`, `crates/core/src/lexicon/` | core |
 | Ranking: paths, costs, weights | `crates/core/src/decode.rs`, `crates/core/src/decode/`, `crates/core/src/engine.rs` | core |
 | What the engine remembers of the user's picks | `crates/core/src/memory.rs` | core |
 | The seam between ranking and presentation | `crates/core/src/convert.rs` | core |
-| What each key does, which candidates show, and the page size | `crates/core/src/session.rs` (`crates/ffi/include/kunchai.h` repeats the page size for C++; a test compares them) | core |
+| What each key does, when a digit is a tone and when it picks a row, which candidates show and in what order (`session::rows`), and the page size | `crates/core/src/session.rs` (`crates/ffi/include/kunchai.h` repeats the page size for C++; a test compares them) | core |
 | A stand-in engine for tests that are not about ranking | `crates/core/src/toy.rs` | core |
-| Turning upstream files into snapshots, and snapshots into `lexicon.bin` | `crates/lexgen/` | data |
+| Turning upstream files into snapshots, and snapshots into `lexicon.bin`; which source a reading's tones come from | `crates/lexgen/` | data |
 | The snapshots themselves | `data/sources/` | data |
 | Where each snapshot came from, its date, hash and licence | `data/SOURCES.md` | data |
 | The licence of the data and who must be credited | `data/LICENSE`, `data/ATTRIBUTION.md` | data |
-| Words and readings written by hand | `data/sources/extra.tsv` | data |
+| Words, readings and tones written by hand | `data/sources/extra.tsv` | data |
 | What a right answer is | `eval/gold.tsv` | Ben, or an agent that has not seen the decoder's output for the case |
 | How the evaluation set is laid out and who may change it | `eval/README.md` | Ben, through a pull request |
 | The command line | `crates/cli/` | shell |
 | The C ABI; where the lexicon is looked for; the user's memory file | `crates/ffi/` (the command line reads the lexicon file it is given itself) | shell |
 | The fcitx5 addon, its `.conf` files and its tests | `fcitx5/` | shell |
 | Installing on a machine | `ops/` | shell |
-| The evaluation gates and the user examples not met yet | `crates/cli/src/eval.rs` | shell |
+| The evaluation gates, the completion measure, the tone measure, and the user examples not met yet | `crates/cli/src/eval.rs` | shell |
 | The gates run on the real lexicon, and their ratchets | `crates/cli/tests/gates_real.rs` | shell |
 | The repo's rules as tests | `ci/guard/src/lib.rs` | ops |
 | The proof that each rule bites | `ci/guard/tests/break_it.rs` | ops |

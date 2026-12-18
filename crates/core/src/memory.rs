@@ -14,7 +14,8 @@
 //! spelling <TAB> word before <TAB> thai word <TAB> times picked <TAB> lift <TAB> when last picked
 //! ```
 //!
-//! The spelling is lower-case letters only. The word before is the word before it in what
+//! The spelling is lower-case letters only: the apostrophes and tone digits typed with them
+//! are not kept. The word before is the word before it in what
 //! the user picked or, for the first word of a pick, the word the buffer followed; it is
 //! empty when no word was known, and the entry then holds whatever comes before. The lift
 //! is how much cheaper the word is made, in hundredths of a nat. "When" is not a time: it
@@ -22,7 +23,7 @@
 //! when room runs out. Lines of any other shape, such as the four-field lines of earlier versions,
 //! are skipped.
 
-use crate::convert::MAX_BUFFER;
+use crate::latin::Buffer;
 use crate::num;
 use crate::prelude::*;
 use alloc::collections::BTreeMap;
@@ -89,18 +90,12 @@ impl UserMemory {
     }
 
     /// The letters of `latin` in lower case, or `None` if that is not a spelling to remember:
-    /// no letters, anything but ASCII letters and apostrophes, or longer than a buffer.
+    /// no letters, or not a buffer (`Buffer::parse` says what a buffer may hold). Tone digits
+    /// are left out like apostrophes: a word is remembered for its letters, whatever tone was
+    /// typed with them.
     pub fn spelling(latin: &str) -> Option<String> {
-        let ok = |byte: u8| byte.is_ascii_alphabetic() || byte == b'\'';
-        if latin.len() > MAX_BUFFER || !latin.bytes().all(ok) {
-            return None;
-        }
-        let letters: String = latin
-            .chars()
-            .filter(char::is_ascii_alphabetic)
-            .map(|letter| letter.to_ascii_lowercase())
-            .collect();
-        (!letters.is_empty()).then_some(letters)
+        let buffer = Buffer::parse(latin)?;
+        (!buffer.is_empty()).then(|| buffer.letters().to_string())
     }
 
     /// Records that the user picked `text` for `latin` after the word `before` (empty for
@@ -407,6 +402,7 @@ fn text_is_storable(text: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::convert::MAX_BUFFER;
 
     fn entry<'m>(memory: &'m UserMemory, spelling: &str, text: &str) -> Option<&'m Pick> {
         memory
@@ -420,7 +416,7 @@ mod tests {
         let mut memory = UserMemory::new();
         memory.record("Pa", "", "ป่ะ", 1.0, 0.5);
         memory.record("p'a", "", "ป่ะ", 1.0, 0.5);
-        memory.record("pa", "", "ป่า", 1.0, 0.5);
+        memory.record("pa1", "", "ป่า", 1.0, 0.5);
         memory.record("pa", "ไป", "ป่า", 1.0, 0.5);
         let picks = memory.picks("pa");
         assert_eq!(picks.len(), 3);
@@ -442,7 +438,12 @@ mod tests {
         let mut memory = UserMemory::new();
         memory.record("", "", "คน", 1.0, 1.0);
         memory.record("'", "", "คน", 1.0, 1.0);
-        memory.record("kon1", "", "คน", 1.0, 1.0);
+        memory.record("kon5", "", "คน", 1.0, 1.0);
+        // Tone digits only where a buffer may hold them: right after a letter.
+        for not_a_buffer in ["kon44", "4kon", "kon'4", "k'4on"] {
+            assert_eq!(UserMemory::spelling(not_a_buffer), None, "{not_a_buffer}");
+            memory.record(not_a_buffer, "", "คน", 1.0, 1.0);
+        }
         memory.record("kon", "", "", 1.0, 1.0);
         memory.record("kon", "", "ค\tน", 1.0, 1.0);
         memory.record("kon", "ค\tน", "คน", 1.0, 1.0);

@@ -107,6 +107,18 @@ impl Engine {
         picked: &Candidate,
     ) -> (Standing, Option<Candidate>) {
         let conversion = self.convert(latin, left);
+        if let Some(completion) = completion_in(&conversion, picked) {
+            // A completion is compared with the other completions: it cannot lead the
+            // readings of the whole buffer by its cost, only by being picked twice.
+            let rival = (conversion.completions.iter()).find(|row| row.text != picked.text);
+            let standing = match rival {
+                Some(rival) if completion.cost >= rival.cost => {
+                    Standing::Behind(completion.cost - rival.cost)
+                }
+                _ => Standing::Leads,
+            };
+            return (standing, rival.cloned());
+        }
         let whole =
             picked.words.len() > 1 || picked.latin_len >= latin.trim_end_matches('\'').len();
         let first_word = picked.words.first();
@@ -177,7 +189,7 @@ impl Engine {
     ) {
         let fine = |engine: &Engine| {
             let conversion = engine.convert(latin, left);
-            (conversion.full.first())
+            (conversion.first())
                 .is_none_or(|first| first.text == over.text || first.text == picked.text)
         };
         if fine(self) {
@@ -216,6 +228,15 @@ impl Engine {
     }
 }
 
+/// The completion of `conversion` that `picked` is, if it is one: a row with its text among
+/// the completions and not among the readings that spell every letter.
+fn completion_in<'c>(conversion: &'c Conversion, picked: &Candidate) -> Option<&'c Candidate> {
+    if conversion.full.iter().any(|row| row.text == picked.text) {
+        return None;
+    }
+    (conversion.completions.iter()).find(|row| row.text == picked.text)
+}
+
 impl Convert for Engine {
     fn convert(&self, latin: &str, left: &LeftContext) -> Conversion {
         self.decoder().convert(latin, left)
@@ -244,10 +265,21 @@ impl Convert for Engine {
     /// a reading that is neither `over` nor `picked`. No entry is lifted past
     /// `UserMemory::MAX_LIFT`.
     ///
-    /// Without `over`, the engine compares `picked` with its own first reading of `latin`:
+    /// A completion is compared with the other completions of the buffer: it is lifted the
+    /// whole way at once until it leads them, and it is counted even when it does already,
+    /// since a completion picked twice is shown before the readings that spell every letter
+    /// (`Conversion::completion_first`). Picked over a reading that spells every letter, it
+    /// replaces nothing: that reading's words are not forgotten. A row picked over a
+    /// completion shown first that way is always learned.
+    ///
+    /// Without `over`, the engine compares `picked` with its own first row for `latin`:
     /// a row that already leads teaches nothing, and with no reading at all every word of
     /// `picked` is remembered. A word the lexicon does not have, or whose range does not
     /// lie in `latin`, is not remembered.
+    ///
+    /// Tone digits in `latin` are not part of what is remembered: an entry is kept under
+    /// the letters alone. A row with a word that contradicts a typed tone teaches nothing:
+    /// the memory could not make it lead there, and either the digit or the row was a slip.
     fn learn(
         &mut self,
         latin: &str,
@@ -255,6 +287,9 @@ impl Convert for Engine {
         picked: &Candidate,
         over: Option<&Candidate>,
     ) {
+        if self.decoder().contradicts(latin, picked) {
+            return;
+        }
         let whole =
             picked.words.len() > 1 || picked.latin_len >= latin.trim_end_matches('\'').len();
         // A word picked from the start of the buffer that no reading of the whole buffer
@@ -263,14 +298,25 @@ impl Convert for Engine {
         let readable = whole
             || (picked.words.first())
                 .is_some_and(|word| self.decoder().begins_a_reading(latin, word));
-        if readable && self.behind(latin, left, picked) == Standing::Leads {
+        // A completion that leads the other completions is still counted: picked twice, it
+        // goes before the readings that spell every letter. And a reading picked over a
+        // completion that was put first that way is learned whatever its cost, so that the
+        // completion's entries are forgotten.
+        let conversion = self.convert(latin, left);
+        let completion = completion_in(&conversion, picked).is_some();
+        let settled = conversion.completion_first;
+        if readable
+            && !completion
+            && !settled
+            && self.behind(latin, left, picked) == Standing::Leads
+        {
             return;
         }
         let own;
         let over = match over {
             Some(over) => Some(over),
             None => {
-                own = self.convert(latin, left).full.into_iter().next();
+                own = self.convert(latin, left).first().cloned();
                 own.as_ref()
             }
         };
@@ -293,7 +339,11 @@ impl Convert for Engine {
         let over_keys = over.map(keys).unwrap_or_default();
         let covered = picked.words.iter().map(|word| word.latin.end).max();
         let covered = covered.unwrap_or(picked.latin_len);
-        if let Some(over) = over {
+        // A completion picked over a reading that spells every letter does not replace it:
+        // that reading's words are not forgotten.
+        let replaces =
+            !completion || over.is_none_or(|over| completion_in(&conversion, over).is_some());
+        if let Some(over) = over.filter(|_| replaces) {
             for (word, key) in over.words.iter().zip(&over_keys) {
                 let Some((letters, before, text)) = key else {
                     continue;
@@ -303,7 +353,13 @@ impl Convert for Engine {
                 }
             }
         }
+        // A completion teaches only the word it completes. The words before it spell their
+        // letters in full, so an entry for one of them would change the readings of those
+        // letters wherever they are typed, by what a completion trails the other completions
+        // and not by what a reading would need.
+        let completed = picked_keys.last().cloned().flatten();
         let new: Vec<Key> = (picked_keys.iter().flatten())
+            .filter(|key| !completion || Some(*key) == completed.as_ref())
             .filter(|key| !over_keys.contains(&Some((*key).clone())))
             .filter(|(letters, _, text)| {
                 self.lexicon.find(text).is_some() && UserMemory::spelling(letters).is_some()
@@ -367,7 +423,9 @@ impl Convert for Engine {
             // A first pick moves part of the way while the engine's own choice still leads.
             let over_leads =
                 (rival.as_ref().zip(over)).is_some_and(|(rival, over)| rival.text == over.text);
-            if fresh && over_leads {
+            // A completion is lifted the whole way at once: it leads only the other
+            // completions, never a reading that spells every letter.
+            if fresh && over_leads && !completion {
                 if round > 0 {
                     break;
                 }

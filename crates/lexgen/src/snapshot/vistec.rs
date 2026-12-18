@@ -246,7 +246,7 @@ mod tests {
         );
         let candidates = Candidates::parse(
             "word\ttag\nมา\tword\nไป\tword\n",
-            "word\tipa\tformal\tcasual\tnote\nนะ\t\t0\t9\tparticle\n",
+            "word\tipa\ttones\tformal\tcasual\tnote\nนะ\t\t\t0\t9\tparticle\n",
         )
         .unwrap();
         // Four sentences; ไหน is not a candidate.

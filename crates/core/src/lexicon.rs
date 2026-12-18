@@ -4,14 +4,14 @@
 //! A lexicon is built once by `LexiconBuilder` (in `kunchai-lexgen`, or in a test) into bytes,
 //! and read back by `Lexicon::from_bytes`. The byte format belongs to this module alone.
 //!
-//! # File format, version 1
+//! # File format, version 2
 //!
 //! Integers are little-endian. A *varint* is an unsigned LEB128 number: seven bits a byte, low
 //! bits first, the top bit set on every byte but the last.
 //!
 //! ```text
 //! magic      8 bytes   "KUNCHAI\0"
-//! version    u32       1
+//! version    u32       2
 //! words      varint    number of words, W
 //! totals     4 varint  formal tokens, casual tokens, formal sentences, casual sentences
 //! W words, in ascending byte order of their text:
@@ -20,6 +20,7 @@
 //!     readings   varint number of readings (at least 1), then for each:
 //!                    varint number of syllables (at least 1)
 //!                    that many u16: `Syl::bits`
+//!                    that many bytes: `Tone::id`, the tone of each syllable in order
 //!                    f32: the penalty, finite and not negative
 //! rows       varint    number of words that have at least one pair after them
 //! each row, in ascending order of the first word:
@@ -33,11 +34,15 @@
 //!
 //! A word's id is its position in the word list. The id W stands for the sentence boundary:
 //! as a first word it is the start of a sentence, as a second word the end of one.
+//!
+//! Version 1 had no tones: a reading was its syllables and its penalty. A version 1 file is
+//! refused (`LexiconError::UnsupportedVersion`), since a tone cannot be made up when the file
+//! is read; the lexicon is built again from `data/sources`.
 
 use crate::prelude::*;
 mod sounds;
 
-use crate::phon::{Reading, Syl};
+use crate::phon::{Syl, Tone, TonedReading};
 use alloc::collections::BTreeMap;
 
 pub use sounds::{SoundIndex, SoundNode, Sounding};
@@ -63,7 +68,7 @@ impl core::fmt::Display for LexiconError {
             LexiconError::BadMagic => write!(f, "not a kunchai lexicon file"),
             LexiconError::UnsupportedVersion(v) => write!(
                 f,
-                "lexicon format version {v} is not supported by this build"
+                "the lexicon file has format version {v} and this build reads only version {FORMAT_VERSION}: build the lexicon again with `kunchai-lexgen build`, or install kunchai again with `ops/install.sh`"
             ),
             LexiconError::Corrupt(what) => write!(f, "lexicon file is damaged: {what}"),
         }
@@ -99,7 +104,7 @@ pub struct Totals {
 pub const MAGIC: &[u8; 8] = b"KUNCHAI\0";
 
 /// The format version this build writes and reads.
-pub const FORMAT_VERSION: u32 = 1;
+pub const FORMAT_VERSION: u32 = 2;
 
 /// The builder's own id for the sentence boundary. Word ids stay below it.
 const BOUNDARY: u32 = u32::MAX;
@@ -107,7 +112,7 @@ const BOUNDARY: u32 = u32::MAX;
 struct BuilderWord {
     text: String,
     counts: Counts,
-    readings: Vec<Reading>,
+    readings: Vec<TonedReading>,
 }
 
 /// Collects words and counts, then writes the lexicon bytes.
@@ -153,26 +158,29 @@ impl LexiconBuilder {
     }
 
     /// Adds a word. Adding a word that is already there adds its counts and merges its
-    /// readings (same syllables keep the lower penalty) and returns the same id.
+    /// readings (same syllables and tones keep the lower penalty) and returns the same id.
     /// A word with no reading cannot be typed and is refused: returns `None`.
     ///
-    /// A reading with no syllables, or with a penalty that is not a finite number, is not a
-    /// reading and is dropped; a negative penalty is stored as 0. A word whose text is empty
-    /// or holds a control character is refused.
+    /// A reading with no syllables, without exactly one tone for each syllable, or with a
+    /// penalty that is not a finite number, is not a reading and is dropped; a negative
+    /// penalty is stored as 0. A word whose text is empty or holds a control character is
+    /// refused.
     pub fn add_word(
         &mut self,
         thai: &str,
         formal: u32,
         casual: u32,
-        readings: &[Reading],
+        readings: &[TonedReading],
     ) -> Option<WordId> {
         if thai.is_empty() || thai.chars().any(char::is_control) {
             return None;
         }
         let usable = || {
-            readings
-                .iter()
-                .filter(|reading| !reading.syls.is_empty() && reading.penalty.is_finite())
+            readings.iter().filter(|reading| {
+                !reading.syls.is_empty()
+                    && reading.tones.len() == reading.syls.len()
+                    && reading.penalty.is_finite()
+            })
         };
         let id = match self.by_text.get(thai) {
             Some(&id) => id,
@@ -198,10 +206,14 @@ impl LexiconBuilder {
             } else {
                 0.0
             };
-            match word.readings.iter_mut().find(|r| r.syls == reading.syls) {
+            let same = |known: &&mut TonedReading| {
+                known.syls == reading.syls && known.tones == reading.tones
+            };
+            match word.readings.iter_mut().find(same) {
                 Some(known) => known.penalty = known.penalty.min(penalty),
-                None => word.readings.push(Reading {
+                None => word.readings.push(TonedReading {
                     syls: reading.syls.clone(),
+                    tones: reading.tones.clone(),
                     penalty,
                 }),
             }
@@ -312,6 +324,7 @@ impl LexiconBuilder {
                 for syl in &reading.syls {
                     out.extend_from_slice(&syl.bits().to_le_bytes());
                 }
+                out.extend(reading.tones.iter().map(|tone| tone.id()));
                 out.extend_from_slice(&reading.penalty.to_le_bytes());
             }
         }
@@ -428,7 +441,7 @@ impl<'a> Bytes<'a> {
 
 /// The fewest bytes a word, a reading and a pair can take in the file.
 const WORD_BYTES: usize = 12;
-const READING_BYTES: usize = 7;
+const READING_BYTES: usize = 8;
 const PAIR_BYTES: usize = 3;
 
 /// A read-only lexicon.
@@ -439,6 +452,8 @@ pub struct Lexicon {
     reading_start: Vec<u32>,
     syl_start: Vec<u32>,
     syls: Vec<Syl>,
+    /// The tone of each syllable of `syls`, at the same place.
+    tones: Vec<Tone>,
     penalties: Vec<f32>,
     row_start: Vec<u32>,
     pair_next: Vec<u32>,
@@ -500,6 +515,7 @@ impl Lexicon {
         let mut reading_start = vec![0u32];
         let mut syl_start = vec![0u32];
         let mut syls = Vec::new();
+        let mut tones = Vec::new();
         let mut penalties = Vec::new();
         let mut last_text: &[u8] = &[];
         for _ in 0..words {
@@ -524,7 +540,7 @@ impl Lexicon {
                 return corrupt("a word has no reading");
             }
             for _ in 0..readings {
-                let length = file.count(2, "a reading's number of syllables")?;
+                let length = file.count(3, "a reading's number of syllables")?;
                 if length == 0 {
                     return corrupt("a reading has no syllable");
                 }
@@ -534,6 +550,12 @@ impl Lexicon {
                         return corrupt("a syllable has a sound that does not exist");
                     };
                     syls.push(syl);
+                }
+                for &id in file.take(length as usize, "a reading's tones")? {
+                    let Some(tone) = Tone::from_id(id) else {
+                        return corrupt("a syllable has a tone that does not exist");
+                    };
+                    tones.push(tone);
                 }
                 syl_start.push(syls.len() as u32);
                 let mut penalty = [0u8; 4];
@@ -607,6 +629,7 @@ impl Lexicon {
             reading_start,
             syl_start,
             syls,
+            tones,
             penalties,
             row_start,
             pair_next,
@@ -662,15 +685,39 @@ impl Lexicon {
             .unwrap_or_default()
     }
 
-    /// The ways a word is said, in the order they were added: syllables and penalty.
-    pub fn readings(&self, word: WordId) -> impl Iterator<Item = (&[Syl], f32)> {
+    /// The ways a word is said, in the order they were added: syllables, the tone of each,
+    /// and the penalty.
+    pub fn readings(&self, word: WordId) -> impl Iterator<Item = (&[Syl], &[Tone], f32)> {
         let word = word.0 as usize;
         let range = if word < self.len() {
             self.reading_start[word]..self.reading_start[word + 1]
         } else {
             0..0
         };
-        range.map(|reading| (self.reading_syls(reading), self.penalties[reading as usize]))
+        range.map(|reading| {
+            (
+                self.reading_syls(reading),
+                self.reading_tones(reading),
+                self.penalties[reading as usize],
+            )
+        })
+    }
+
+    /// The numbers of a word's readings, for `reading_syls`. Empty for an id this lexicon
+    /// does not have.
+    pub fn reading_numbers(&self, word: WordId) -> core::ops::Range<u32> {
+        let word = word.0 as usize;
+        if word < self.len() {
+            self.reading_start[word]..self.reading_start[word + 1]
+        } else {
+            0..0
+        }
+    }
+
+    /// The penalty of the reading with this number. 0 for a number this lexicon does not
+    /// have.
+    pub fn reading_penalty(&self, reading: u32) -> f32 {
+        self.penalties.get(reading as usize).copied().unwrap_or(0.0)
     }
 
     /// The number of readings over all words.
@@ -686,6 +733,16 @@ impl Lexicon {
             return &[];
         }
         &self.syls[self.syl_start[reading] as usize..self.syl_start[reading + 1] as usize]
+    }
+
+    /// The tone of each syllable of the reading with this number, in the order of
+    /// `reading_syls`. Empty for a number this lexicon does not have.
+    pub fn reading_tones(&self, reading: u32) -> &[Tone] {
+        let reading = reading as usize;
+        if reading >= self.penalties.len() {
+            return &[];
+        }
+        &self.tones[self.syl_start[reading] as usize..self.syl_start[reading + 1] as usize]
     }
 
     /// The number of word tokens each register's counts were taken from.
@@ -763,9 +820,12 @@ mod tests {
         Syl::new(onset, Glide::None, vowel, long, coda)
     }
 
-    fn reading(syls: &[Syl], penalty: f32) -> Reading {
-        Reading {
+    fn reading(syls: &[Syl], penalty: f32) -> TonedReading {
+        TonedReading {
             syls: syls.to_vec(),
+            tones: (0..syls.len())
+                .map(|at| Tone::ALL[at % Tone::COUNT])
+                .collect(),
             penalty,
         }
     }
@@ -825,6 +885,10 @@ mod tests {
         while let Some(node) = pending.pop() {
             for sounding in sounds.soundings(node) {
                 assert!(!lexicon.reading_syls(sounding.reading).is_empty());
+                assert_eq!(
+                    lexicon.reading_tones(sounding.reading).len(),
+                    lexicon.reading_syls(sounding.reading).len()
+                );
                 assert!(!lexicon.text(sounding.word).is_empty());
                 soundings += 1;
             }
@@ -856,6 +920,43 @@ mod tests {
             refused > 0,
             "no change was caught by the reader's own checks"
         );
+    }
+
+    #[test]
+    fn a_tone_id_above_the_last_tone_is_refused() {
+        // Two files that differ only in the tone of one syllable: the first byte that differs
+        // is that tone.
+        let one = |tone: Tone| {
+            let kon = syl(Onset::Kh, Vowel::O, false, Coda::N);
+            let mut builder = LexiconBuilder::new();
+            builder.set_totals(10, 10);
+            let reading = TonedReading {
+                syls: vec![kon],
+                tones: vec![tone],
+                penalty: 0.0,
+            };
+            builder.add_word("คน", 9, 9, &[reading]);
+            builder.build()
+        };
+        let (mid, rising) = (one(Tone::Mid), one(Tone::Rising));
+        let body = mid.len() - 8;
+        let at = (0..body)
+            .find(|&at| mid[at] != rising[at])
+            .expect("the tone is stored");
+        assert_eq!((mid[at], rising[at]), (Tone::Mid.id(), Tone::Rising.id()));
+        assert!(Lexicon::from_bytes(&rising).is_ok());
+        for id in [Tone::COUNT as u8, 0x7f, 0xff] {
+            let mut bytes = mid.clone();
+            bytes[at] = id;
+            reseal(&mut bytes);
+            assert_eq!(
+                Lexicon::from_bytes(&bytes).err(),
+                Some(LexiconError::Corrupt(
+                    "a syllable has a tone that does not exist".into()
+                )),
+                "tone id {id}"
+            );
+        }
     }
 
     #[test]

@@ -11,6 +11,13 @@ use alloc::collections::VecDeque;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct SoundNode(u32);
 
+impl SoundNode {
+    /// The node's number: see `SoundIndex::node`.
+    pub fn number(self) -> usize {
+        self.0 as usize
+    }
+}
+
 /// A word said exactly as the syllables that lead to a node.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Sounding {
@@ -135,6 +142,24 @@ impl SoundIndex {
     pub fn soundings(&self, node: SoundNode) -> &[Sounding] {
         let node = node.0 as usize;
         &self.soundings[self.sounding_start[node] as usize..self.sounding_start[node + 1] as usize]
+    }
+
+    /// The node with this number. Nodes are numbered from the root, 0, breadth first, so a
+    /// node's number is always larger than its parent's. `None` past the last node.
+    pub fn node(&self, number: usize) -> Option<SoundNode> {
+        (number < self.len()).then_some(SoundNode(number as u32))
+    }
+
+    /// Where the words said exactly as the syllables that lead to this node sit among all
+    /// of them, for `sounding`.
+    pub fn sounding_range(&self, node: SoundNode) -> core::ops::Range<u32> {
+        let node = node.0 as usize;
+        self.sounding_start[node]..self.sounding_start[node + 1]
+    }
+
+    /// The word said one way, by its place among all of them (`sounding_range`).
+    pub fn sounding(&self, at: u32) -> Sounding {
+        self.soundings[at as usize]
     }
 
     /// The number of nodes, the root included.

@@ -400,7 +400,7 @@ fn nothing_covers_a_buffer_the_lexicon_cannot_spell() {
     // Nothing reads the rest, so each word goes by its own cost: ไกล is `klai`, and `krai`
     // spells it only by crossing r for l.
     assert_eq!(texts(&conversion.prefix), ["ใคร", "กระ", "ไกล"]);
-    for unreadable in ["zzz", "", "'", "krai1", "krai kin", "ใคร"] {
+    for unreadable in ["zzz", "", "'", "krai5", "1krai", "krai kin", "ใคร"] {
         let conversion = convert(&engine, unreadable);
         assert_eq!(conversion, Default::default(), "{unreadable:?}");
     }

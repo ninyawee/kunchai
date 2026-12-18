@@ -179,7 +179,7 @@ mod tests {
         for word in words {
             text.push_str(&format!("{word}\tword\n"));
         }
-        Candidates::parse(&text, "word\tipa\tformal\tcasual\tnote\n").unwrap()
+        Candidates::parse(&text, "word\tipa\ttones\tformal\tcasual\tnote\n").unwrap()
     }
 
     #[test]

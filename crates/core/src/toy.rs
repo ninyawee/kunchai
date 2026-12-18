@@ -1,6 +1,7 @@
 //! A stand-in engine with a dozen words, for tests of everything that is not ranking: the
 //! session, the C ABI, the fcitx5 addon, the command line. It knows each word under exactly
-//! one spelling and splits a buffer greedily, longest spelling first.
+//! one spelling and splits a buffer greedily, longest spelling first. A tone digit `0` to `4`
+//! after a spelling goes with its word and changes nothing else: the toy knows no tones.
 
 use crate::convert::{Candidate, CandidateWord, Conversion, Convert, LeftContext};
 use crate::prelude::*;
@@ -36,7 +37,11 @@ impl ToyEngine {
             .iter()
             .filter(|(spelling, _)| latin[at..].starts_with(spelling))
             .max_by_key(|(spelling, _)| spelling.len())
-            .map(|(spelling, thai)| (spelling.len(), *thai))
+            .map(|(spelling, thai)| {
+                let end = at + spelling.len();
+                let tone = matches!(latin.as_bytes().get(end), Some(b'0'..=b'4'));
+                (spelling.len() + usize::from(tone), *thai)
+            })
     }
 }
 
@@ -127,6 +132,24 @@ mod tests {
         let texts: Vec<&str> = conversion.full.iter().map(|c| c.text.as_str()).collect();
         assert_eq!(texts, ["คน", "ก้น", "ค้น"]);
         assert!(conversion.prefix.is_empty());
+    }
+
+    #[test]
+    fn a_tone_digit_goes_with_the_word_before_it() {
+        let engine = ToyEngine::new();
+        let conversion = engine.convert("mai2dee0", &LeftContext::default());
+        assert_eq!(conversion.full[0].text, "ไม่ดี");
+        assert_eq!(conversion.full[0].latin_len, 8);
+        assert_eq!(conversion.full[0].words[0].latin, 0..4);
+        assert_eq!(conversion.full[0].words[1].latin, 4..8);
+        assert_eq!(conversion.prefix[0].latin_len, 4);
+        // A digit that is no tone is not read.
+        assert!(
+            engine
+                .convert("mai7", &LeftContext::default())
+                .full
+                .is_empty()
+        );
     }
 
     #[test]
