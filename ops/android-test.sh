@@ -10,9 +10,10 @@
 # and selected with `ime`; keys are tapped at the rectangles the debug build reports, and a
 # debug-only activity reports what its fields hold), then the same from a hardware keyboard (two
 # external keyboards made with `uinput`, one left with the layout Android gives it and one set
-# to Thai Kedmanee, typed on with the on-screen keyboard hidden), then the setup screen. The
-# typing cases change the emulator's settings (rotation, dark mode, "Use on-screen keyboard"),
-# give the second keyboard its layout and delete the app's memory.tsv.
+# to Thai Kedmanee, typed on with the on-screen keyboard hidden, where the bar alone is on
+# screen), then the setup screen. The typing cases change the emulator's settings (rotation,
+# dark mode, "Use on-screen keyboard"), give the second keyboard its layout and delete the
+# app's memory.tsv.
 #
 # Every Android tool is kept private to this checkout: the AVD, adb's keys and the debug
 # keystore live under target/android-home, adb talks to its own server on port 5038, and the
@@ -146,6 +147,7 @@ fields() { on am broadcast -a org.saacoop.kunchai.debug.FIELDS -p "$app" "$@" | 
 field() { fields | awk -F'\t' -v n="$1" '$2 == n'; }
 text_of() { field "$1" | cut -f7-; }
 composing_of() { field "$1" | cut -f4; }
+focused_of() { field "$1" | cut -f3; }
 actions_of() { field "$1" | cut -f6; }
 kv() { printf '%s\n' "$1" | awk -F'\t' -v line="$2" -v k="$3" '$1 == line { for (i = 2; i <= NF; i++) if (index($i, k "=") == 1) { print substr($i, length(k) + 2); exit } }'; }
 row_text() { printf '%s\n' "$1" | awk -F'\t' -v n="$2" '$1 == "row" && $2 == n { print $7; exit }'; }
@@ -213,10 +215,13 @@ begin() {
     fields --ez clear true --es focus "$1" >/dev/null
     wait_keyboard "${2:-1}" || echo "  (the keyboard did not come up for field $1)"
 }
+# The typing activity, or the setup screen, in front: on top of the one task the two share,
+# with the other finished if it was above.
 open_activity() {
-    on am start -W -n "$activity" >/dev/null
+    on am start -W --activity-clear-top --activity-single-top -n "$activity" >/dev/null
     sleep 1
 }
+open_setup() { on am start -W --activity-clear-top --activity-single-top -n "$app/org.saacoop.kunchai.MainActivity" >/dev/null; }
 
 on ime enable "$ime" >/dev/null 2>&1 || { sleep 2; on ime enable "$ime" >/dev/null; }
 on ime set "$ime" >/dev/null
@@ -225,8 +230,9 @@ on settings put secure show_ime_with_hard_keyboard 1
 on settings put system accelerometer_rotation 0
 on settings put system user_rotation 0
 on cmd uimode night no >/dev/null
-# A known memory: none. The engine reads it when the service starts, so the process goes too.
-on run-as "$app" rm -f files/kunchai/memory.tsv
+# A known memory: none, and the mode key as a new install has it, on kunchai. The service
+# reads both when it starts, so the process goes too.
+on run-as "$app" rm -f files/kunchai/memory.tsv shared_prefs/keyboard.xml
 kill_app() {
     local pid
     pid=$(on pidof "$app" || true)
@@ -320,30 +326,36 @@ declare -A hk_code=(
     [f]=33 [g]=34 [h]=35 [j]=36 [k]=37 [l]=38 [z]=44 [x]=45 [c]=46 [v]=47 [b]=48 [n]=49 [m]=50
     [1]=2 [2]=3 [3]=4 [4]=5 [5]=6 [6]=7 [7]=8 [8]=9 [9]=10 [0]=11
     [space]=57 [enter]=28 [backspace]=14 [esc]=1 [tab]=15 [caps]=58 [shift]=42 [down]=108 [period]=52
+    [slash]=53
 )
 # hk <keyboard> <key>...: presses and releases each key on keyboard 1 or 2. A word of letters
-# and digits is typed key by key; +name holds a key down and -name lets it go.
+# and digits is typed key by key; +name holds a key down, -name lets it go, and ~seconds waits.
+# Each event is written by itself and the wait between two is made here: the `delay` command of
+# Android 15's uinput delays nothing, so events written together arrive microseconds apart.
 hk() {
-    local id=$1 t i out="" n=0
+    local id=$1 t i
     shift
-    hk_event() { out+="{\"id\": $id, \"command\": \"inject\", \"events\": [1, ${hk_code[$1]}, $2, 0, 0, 0]}"$'\n'"{\"id\": $id, \"command\": \"delay\", \"duration\": 30}"$'\n'; n=$((n + 1)); }
+    hk_event() {
+        printf '{"id": %s, "command": "inject", "events": [1, %s, %s, 0, 0, 0]}\n' "$id" "${hk_code[$1]}" "$2" >&"$hk"
+        sleep 0.03
+    }
     for t in "$@"; do
         case "$t" in
             +*) hk_event "${t#+}" 1 ;;
             -*) hk_event "${t#-}" 0 ;;
+            "~"*) sleep "${t#"~"}" ;;
             *)
                 if [ -n "${hk_code[$t]:-}" ]; then hk_event "$t" 1; hk_event "$t" 0
                 else for ((i = 0; i < ${#t}; i++)); do hk_event "${t:i:1}" 1; hk_event "${t:i:1}" 0; done; fi ;;
         esac
     done
-    printf '%s' "$out" >&"$hk"
-    # uinput waits between the events itself; wait for it here.
-    sleep "$(awk -v n="$n" 'BEGIN { print n * 0.03 + 0.3 }')"
+    sleep 0.3
 }
 # What the debug build says of the keyboard named $1: `latin` (its layout types Latin letters)
 # and `k` (the character its K key gives, in hex).
 hardware() { printf '%s\n' "$1" | awk -F'\t' -v name="name=$2" -v k="$3" '$1 == "hardware" && $NF == name { for (i = 2; i < NF; i++) if (index($i, k "=") == 1) { print substr($i, length(k) + 2); exit } }'; }
-# Empties every field and focuses field $1, with no keyboard on screen to wait for.
+# Empties every field and focuses field $1, asking for the keyboard as a tap on the field does,
+# with no keys on screen to wait for.
 begin_hard() {
     local i
     fields --ez clear true --es focus "$1" >/dev/null
@@ -371,6 +383,31 @@ wait_strip() {
     echo "keyboard attached=$(kv "$d" keyboard attached) keys=$(kv "$d" keyboard keys), first row <$(row_text "$d" 0)>, window on screen=$(ime_on_screen)"
     return 1
 }
+# The ids of the keys the keyboard reports, on one line.
+bar_keys() { printf '%s\n' "$1" | awk -F'\t' '$1 == "key" { printf "%s%s", sep, $2; sep = " " }'; }
+# Waits until the bar is on screen with no candidates: the mode key alone, saying kunchai ($1 = 1)
+# or plain Latin ($1 = 0); prints what is there.
+wait_bar() {
+    local i d
+    for i in $(seq 1 30); do
+        d=$(dump)
+        if [ "$(kv "$d" keyboard attached)" = 1 ] && [ "$(kv "$d" keyboard keys)" = 0 ] \
+            && [ "$(kv "$d" keyboard kunchai)" = "$1" ] && [ "$(bar_keys "$d")" = mode ] && ! grep -q '^row' <<<"$d" \
+            && [ "$(ime_on_screen)" = 1 ]; then return 0; fi
+        sleep 0.2
+    done
+    echo "keyboard attached=$(kv "$d" keyboard attached) keys=$(kv "$d" keyboard keys) kunchai=$(kv "$d" keyboard kunchai), its keys <$(bar_keys "$d")>, rows $(grep -c '^row' <<<"$d" || true), window on screen=$(ime_on_screen)"
+    return 1
+}
+# The display's rotation in degrees, as the window manager has it.
+rotation() { on dumpsys window displays | sed -n 's/.*mDisplayRotation=ROTATION_\([0-9]*\).*/\1/p' | head -1; }
+# The centre of the first thing on screen whose text holds $1, read with uiautomator.
+text_xy() {
+    on uiautomator dump /sdcard/kunchai-ui.xml >/dev/null 2>&1 || true
+    on cat /sdcard/kunchai-ui.xml 2>/dev/null | tr '>' '\n' \
+        | sed -n "s/.* text=\"[^\"]*$1[^\"]*\".* bounds=\"\[\([0-9]*\),\([0-9]*\)\]\[\([0-9]*\),\([0-9]*\)\]\".*/\1 \2 \3 \4/p" \
+        | awk 'NR == 1 { print int(($1 + $3) / 2), int(($2 + $4) / 2) }'
+}
 
 for _ in $(seq 1 20); do
     d=$(dump); [ -n "$(hardware "$d" "$hk_us" k)" ] && [ -n "$(hardware "$d" "$hk_thai" k)" ] && break
@@ -394,6 +431,19 @@ else
     # "Use on-screen keyboard" off, as on a phone with a keyboard attached: no keys on screen.
     on settings put secure show_ime_with_hard_keyboard 0
     for _ in $(seq 1 20); do [ "$(kv "$(dump)" ime suppressed)" = 1 ] && break; sleep 0.25; done
+    # The bar comes when the app asks for the keyboard, before any key: from Android 16 a
+    # request the service made for itself afterwards would not reach it. First an activity that
+    # asks as it opens (the typing activity does: an implicit request, which Android's own rule
+    # refuses while a hardware keyboard is there), then a field that asks as a tap on it does.
+    on input keyevent KEYCODE_HOME; sleep 1; open_activity
+    if why=$(wait_bar 1); then pass "with the on-screen keyboard off, an activity that asks for the keyboard as it opens gets the bar"
+    else flunk "with the on-screen keyboard off, an activity that asks for the keyboard as it opens gets the bar" "$why"; fi
+    hk 1 esc; sleep 0.5
+    [ "$(ime_on_screen)" != 1 ] && pass "Escape with no buffer puts the bar away" \
+        || flunk "Escape with no buffer puts the bar away" "the input method's window is on screen"
+    begin_hard plain
+    if why=$(wait_bar 1); then pass "with the on-screen keyboard off, a field that asked for the keyboard gets the bar with the mode key"
+    else flunk "with the on-screen keyboard off, a field that asked for the keyboard gets the bar with the mode key" "$why"; fi
     for kb in 1 2; do
         [ "$kb" = 1 ] && on_kb="on a hardware keyboard" || on_kb="on a Thai-layout hardware keyboard"
         begin_hard plain; hk $kb kon
@@ -401,6 +451,8 @@ else
         if why=$(wait_strip "คน"); then pass "$on_kb, the strip alone comes on screen with the candidates"
         else flunk "$on_kb, the strip alone comes on screen with the candidates" "$why"; fi
         hk $kb space; check "$on_kb, kon then Space gives คน" plain "คน" -1,-1
+        if why=$(wait_bar 1); then pass "$on_kb, the bar stays after the commit, with the mode key"
+        else flunk "$on_kb, the bar stays after the commit, with the mode key" "$why"; fi
         begin_hard plain; hk $kb ma4 space; check "$on_kb, ma4 then Space gives หมา" plain "หมา" -1,-1
         begin_hard plain; hk $kb mai2dai2 space; check "$on_kb, mai2dai2 then Space gives ไม่ได้" plain "ไม่ได้" -1,-1
         begin_hard nolearn; hk $kb kon down; sleep 0.3; d=$(dump); second=$(row_text "$d" 1)
@@ -417,13 +469,89 @@ else
         begin_hard plain; hk $kb +shift k -shift on; check "$on_kb, Shift types a capital into the buffer" plain Kon 0,3
         hk $kb esc caps kon caps; check "$on_kb, Caps Lock types capitals into the buffer" plain KON 0,3
         hk $kb esc
+        # A key held down repeats, and the repeats go into the one buffer.
+        begin_hard plain; hk $kb +a "~1.2" -a; held=$(text_of plain)
+        if [[ "$held" =~ ^aaaa+$ ]] && [ "$(composing_of plain)" = "0,${#held}" ]; then pass "$on_kb, a key held down repeats into the buffer"
+        else flunk "$on_kb, a key held down repeats into the buffer" "got <$held> composing <$(composing_of plain)>"; fi
+        hk $kb esc
+        # The key-up of a key the keyboard took is taken too, also when the app restarts input
+        # in between: alone, the key-up of Enter would move the focus to the next field.
+        begin_hard plain; hk $kb kon +enter; fields --es restart plain >/dev/null; hk $kb -enter
+        check "$on_kb, Enter held while the app restarts input still commits once" plain "คน" -1,-1
+        [ "$(focused_of plain)" = 1 ] && pass "$on_kb, ... and its key-up does not reach the app (the focus stays)" \
+            || flunk "$on_kb, ... and its key-up does not reach the app (the focus stays)" "focused: $(fields | awk -F'\t' '$3 == 1 { print $2 }')"
     done
-    # Fields that compose nothing get the keys as the keyboard's own layout types them.
+
+    # Fields that compose nothing. A keyboard with a Latin layout types through that layout;
+    # one with a Thai layout is still typed by position, so a password is the Latin on the keys.
     begin_hard password 0; hk 1 kon1; check "on a hardware keyboard, a password field gets the keys as they are" password kon1 -1,-1
+    [ "$(ime_on_screen)" != 1 ] && pass "the bar is not on screen in a field that can compose nothing" \
+        || flunk "the bar is not on screen in a field that can compose nothing" "the input method's window is on screen"
     begin_hard number 0; hk 1 123; check "on a hardware keyboard, a number field takes digits" number 123 -1,-1
-    begin_hard password 0; hk 2 kon; check "a Thai-layout keyboard types its own characters into a password field" password "านื" -1,-1
-    [ "$(ime_on_screen)" != 1 ] && pass "the strip is not on screen in a field that composes nothing" \
-        || flunk "the strip is not on screen in a field that composes nothing" "the input method's window is on screen"
+    begin_hard password 0; hk 2 +shift k -shift on1; check "a Thai-layout keyboard types Latin into a password field, by position" password "Kon1" -1,-1
+    begin_hard number 0; hk 2 123; check "a Thai-layout keyboard types digits into a number field" number 123 -1,-1
+    begin_hard url 0; hk 2 kon period com slash; check "a Thai-layout keyboard types Latin into a URL field" url "kon.com/" -1,-1
+    if why=$(wait_bar 0); then pass "a URL field, which starts in plain Latin, has the bar with the mode key"
+    else flunk "a URL field, which starts in plain Latin, has the bar with the mode key" "$why"; fi
+
+    # Plain Latin from the bar's mode key, the only key the bar has: the mode can be seen and
+    # changed with no touch keyboard, and it is kept as the touch keyboard's is.
+    begin_hard plain; wait_bar 1 >/dev/null || true
+    tap mode || true
+    if why=$(wait_bar 0); then pass "a tap on the bar's mode key switches to plain Latin, and the bar says so"
+    else flunk "a tap on the bar's mode key switches to plain Latin, and the bar says so" "$why"; fi
+    hk 2 kon space; check "in plain Latin a Thai-layout keyboard types Latin, by position" plain "kon " -1,-1
+    begin_hard plain 0
+    if why=$(wait_bar 0); then pass "plain Latin is kept for the next field, with the bar on screen"
+    else flunk "plain Latin is kept for the next field, with the bar on screen" "$why"; fi
+    hk 1 kon space; tap mode || true
+    if why=$(wait_bar 1); then pass "a tap on the bar's mode key goes back to kunchai"
+    else flunk "a tap on the bar's mode key goes back to kunchai" "$why"; fi
+    hk 1 kon space; check "... and the keys compose again" plain "kon คน" -1,-1
+    # The cases after these need kunchai, whatever happened above.
+    if [ "$(kv "$(dump)" ime latin)" = 1 ]; then
+        tap mode || { on run-as "$app" rm -f shared_prefs/keyboard.xml; kill_app; open_activity; }
+    fi
+
+    # Landscape: the bar is made again and sits above the navigation bar's buttons.
+    on settings put system user_rotation 1
+    for _ in $(seq 1 20); do [ "$(rotation)" = 90 ] && break; sleep 0.5; done
+    sleep 1
+    begin_hard plain; hk 1 kon
+    if why=$(wait_strip "คน"); then
+        d=$(dump)
+        [ "$(kv "$d" keyboard insetBottom)" -gt 0 ] 2>/dev/null && [ "$(kv "$d" keyboard width)" -gt 2000 ] 2>/dev/null \
+            && pass "in landscape, the strip alone is on screen above the navigation bar" \
+            || flunk "in landscape, the strip alone is on screen above the navigation bar" "$(printf '%s\n' "$d" | grep '^keyboard')"
+    else flunk "in landscape, the strip alone is on screen above the navigation bar" "$why"; fi
+    hk 1 space; check "in landscape, kon then Space on a hardware keyboard gives คน" plain "คน" -1,-1
+    on settings put system user_rotation 0
+    for _ in $(seq 1 20); do [ "$(rotation)" = 0 ] && break; sleep 0.5; done
+    sleep 1
+
+    # The service's process starts again and its first bar is in another activity, after a real
+    # tap on that field: the bar must be above the navigation bar's buttons there too. (The
+    # keyboard view is made when the bar is first shown, in a window made before.)
+    kill_app
+    open_setup
+    xy=""
+    for _ in $(seq 1 20); do xy=$(text_xy "Type here"); [ -n "$xy" ] && break; sleep 0.5; done
+    if [ -z "$xy" ]; then
+        flunk "a tap on the setup screen's field brings the bar" "no field with the hint 'Type here' on screen"
+    else
+        on input tap $xy
+        if why=$(wait_bar 1); then pass "a tap on the setup screen's field brings the bar, before any key"
+        else flunk "a tap on the setup screen's field brings the bar, before any key" "$why"; fi
+        hk 1 kon
+        if why=$(wait_strip "คน"); then
+            d=$(dump)
+            [ "$(kv "$d" keyboard insetBottom)" -gt 0 ] 2>/dev/null \
+                && pass "the service's first bar in another activity is above the navigation bar (its bottom inset is $(kv "$d" keyboard insetBottom) px)" \
+                || flunk "the service's first bar in another activity is above the navigation bar" "$(printf '%s\n' "$d" | grep '^keyboard' | cut -f1-12)"
+        else flunk "the service's first bar in another activity is above the navigation bar" "$why"; fi
+        hk 1 esc
+    fi
+    open_activity
 
     # "Use on-screen keyboard" on: the touch keyboard stays, and its strip shows the candidates.
     on settings put secure show_ime_with_hard_keyboard 1
@@ -514,7 +642,7 @@ echo "KEYBOARD: $passed passed, $failed failed"
 
 # ---- The setup screen --------------------------------------------------------------------------
 echo "== setup screen"
-on am start -W -n "$app/org.saacoop.kunchai.MainActivity" >/dev/null
+open_setup
 screen() { on uiautomator dump /sdcard/kunchai-ui.xml >/dev/null 2>&1 || true; on cat /sdcard/kunchai-ui.xml 2>/dev/null || true; }
 shown=""
 for _ in $(seq 1 20); do shown=$(screen); grep -q 'In use' <<<"$shown" && break; sleep 0.5; done

@@ -4,7 +4,8 @@
 // tab-separated, the text with \ and newlines escaped. Extras: `focus <name>` focuses a field and
 // shows the keyboard; `clear true` empties every field; `uncompose <name>` drops the field's
 // composing region as an app would (clearComposingText in a batch edit; its text stays); `select <n>` puts the focused field's
-// cursor at n, as a tap in the text would.
+// cursor at n, as a tap in the text would; `restart <name>` restarts input in the field, as an
+// app does when it changes the text itself.
 package org.saacoop.kunchai
 
 import android.app.Activity
@@ -55,6 +56,9 @@ class TypingTestActivity : Activity() {
                         it.clearComposingText()
                         it.endBatchEdit()
                     }
+                }
+                intent.getStringExtra("restart")?.let { name ->
+                    fields[name]?.let { (getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager).restartInput(it) }
                 }
                 if (intent.hasExtra("select")) {
                     val at = intent.getIntExtra("select", 0)
