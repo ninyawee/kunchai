@@ -279,10 +279,12 @@ fn a_buffer_with_tone_digits_gives_a_well_formed_conversion_and_the_same_one_twi
     assert!(covered >= 400, "only {covered} of 1200 buffers were read");
 }
 
-/// A tone digit does two things and no more: it ends a syllable as an apostrophe does, and
-/// it adds the tone cost to the words that say that syllable with another tone.
+/// A tone digit does three things and no more: it ends a syllable as an apostrophe does; it
+/// lets a final consonant typed right after it also close that syllable, as the same letters
+/// with no digit would; and it adds the tone cost to the words that say that syllable with
+/// another tone. With an apostrophe after it, the second is gone.
 #[test]
-fn a_tone_digit_is_an_apostrophe_and_a_cost() {
+fn a_tone_digit_is_an_apostrophe_a_shared_final_and_a_cost() {
     let made = make_lexicon(3_000, 30_000);
     let engine = Engine::new(&made.bytes).expect("the made lexicon");
     let free = Weights {
@@ -292,32 +294,71 @@ fn a_tone_digit_is_an_apostrophe_and_a_cost() {
     let costless = Engine::with_weights(&made.bytes, free).expect("the made lexicon");
     let mut random = Random(0x5be0_cd19_137e_2179);
     let left = LeftContext::default();
-    let (mut moved, mut dearer) = (0, 0);
+    let (mut moved, mut dearer, mut shared) = (0, 0, 0);
     for round in 0..600 {
         let latin = toned_buffer(&made, &mut random, round);
-        let apostrophes: String = (latin.chars())
+        // The same with an apostrophe after every digit, which keeps the final from sharing,
+        // and with the digits then apostrophes too: the same length, letter for letter.
+        let mut fenced = String::new();
+        let mut chars = latin.chars().peekable();
+        while let Some(c) = chars.next() {
+            fenced.push(c);
+            if c.is_ascii_digit() && chars.peek().is_some_and(char::is_ascii_alphabetic) {
+                fenced.push('\'');
+            }
+        }
+        if fenced.len() > kunchai_core::convert::MAX_BUFFER {
+            continue;
+        }
+        let apostrophes: String = (fenced.chars())
             .map(|c| if c.is_ascii_digit() { '\'' } else { c })
             .collect();
-        // Costing nothing, the digits are apostrophes. (A completion is not compared when
-        // a digit follows the last letter: the syllable before it is then typed in full, which
-        // an apostrophe does not say.)
+        // Costing nothing, the fenced digits are apostrophes. (A completion is not compared
+        // when a digit follows the last letter: the syllable before it is then typed in full,
+        // which an apostrophe does not say.)
         let (with, plain) = (
-            costless.convert(&latin, &left),
+            costless.convert(&fenced, &left),
             costless.convert(&apostrophes, &left),
         );
-        assert_eq!(with.full, plain.full, "{latin}");
-        assert_eq!(with.prefix, plain.prefix, "{latin}");
-        let last_typed = latin.trim_end_matches('\'');
+        assert_eq!(with.full, plain.full, "{fenced}");
+        assert_eq!(with.prefix, plain.prefix, "{fenced}");
+        let last_typed = fenced.trim_end_matches('\'');
         if !last_typed.ends_with(|c: char| c.is_ascii_digit()) {
-            assert_eq!(with.completions, plain.completions, "{latin}");
+            assert_eq!(with.completions, plain.completions, "{fenced}");
+        }
+        // Not fenced, the digits give every reading the fenced ones give, at no more cost,
+        // and a reading they give besides shares a final consonant across a digit.
+        let open = costless.convert(&latin, &left);
+        for row in &with.full {
+            let read = costless.explain_text(&latin, &left, &row.text);
+            let read = read.unwrap_or_else(|| panic!("{latin}: {} is not spelled", row.text));
+            assert!(read.total <= row.cost + 1e-3, "{latin}: {}", row.text);
+        }
+        for row in &open.full {
+            let fenced_cost = costless.explain_text(&fenced, &left, &row.text);
+            if fenced_cost.is_some_and(|read| (read.total - row.cost).abs() < 1e-3) {
+                continue;
+            }
+            let read = costless
+                .explain_text(&latin, &left, &row.text)
+                .expect("a reading");
+            let at_a_digit =
+                |end: &usize| latin.as_bytes().get(*end).is_some_and(u8::is_ascii_digit);
+            assert!(
+                (read.words.iter())
+                    .any(|word| word.shares_consonant && word.syllable_ends.iter().any(at_a_digit)),
+                "{latin}: {} is read only across a digit, and shares no final there",
+                row.text
+            );
+            shared += 1;
         }
         // At its cost, no reading is cheaper than it is with apostrophes, and the first
         // reading moves only to one that the apostrophes also give.
-        let toned = engine.convert(&latin, &left);
+        let toned = engine.convert(&fenced, &left);
         for row in &toned.full {
             let bare = engine.explain_text(&apostrophes, &left, &row.text);
-            let bare = bare.unwrap_or_else(|| panic!("{latin}: {} is not spelled", row.text));
-            assert!(row.cost >= bare.total - 1e-3, "{latin}: {}", row.text);
+            let bare = bare.unwrap_or_else(|| panic!("{fenced}: {} is not spelled", row.text));
+            assert!(row.cost >= bare.total - 1e-3, "{fenced}: {}", row.text);
             dearer += usize::from(row.cost > bare.total + 1.0);
         }
         moved += usize::from(
@@ -329,6 +370,10 @@ fn a_tone_digit_is_an_apostrophe_and_a_cost() {
         "the tone cost was added to only {dearer} readings"
     );
     assert!(moved >= 5, "the digits changed only {moved} first readings");
+    assert!(
+        shared >= 20,
+        "only {shared} readings shared a final across a digit"
+    );
 }
 
 /// The tones in the lexicon do nothing until a digit is typed: over buffers without digits,
