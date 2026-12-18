@@ -525,15 +525,42 @@ void testLayouts(Instance *instance, Harness &h) {
     typeKeys(h, {thK});
     FCITX_ASSERT(h.preedit() == "k") << h.preedit();
     FCITX_ASSERT(h.key("Escape"));
-    // The Escape key, Shift+Insert (Omarchy's emoji picker and clipboard history) and
-    // Ctrl+V on the Escape key's keycode start no run: the 1 key after them, Kedmanee ๅ on
-    // keycode 10, is still the real keyboard's.
-    for (const Key &k : {latin(FcitxKey_Escape, 9), latin(FcitxKey_Insert, 9, KeyState::Shift),
-                         latin(FcitxKey_v, 9, KeyState::Ctrl)}) {
+    // A real keyboard has only Escape on keycode 9, or Caps Lock with caps:swapescape.
+    // Neither starts a run: the 1 key after them, Kedmanee ๅ on keycode 10, is still the
+    // real keyboard's.
+    for (const Key &k : {latin(FcitxKey_Escape, 9), latin(FcitxKey_Caps_Lock, 9)}) {
         FCITX_ASSERT(!h.key(k)) << k.toString();
         h.expect("1");
         FCITX_ASSERT(h.key(thai(0x0e45, kCode1)));
     }
+    // Every other key there is the first key of a wtype call, whatever it is: a modifier
+    // key (voxtype's wtype -P Shift_L -p Shift_L), Insert with Shift or alone, a letter
+    // with Ctrl, Tab with Alt. The Thai text after it is passed on as sent, also ภ and ถ on
+    // the 4 and 5 keys' keycodes, where Kedmanee has them.
+    for (const Key &k :
+         {latin(FcitxKey_Shift_L, 9), latin(FcitxKey_Insert, 9, KeyState::Shift),
+          latin(FcitxKey_Insert, 9), latin(FcitxKey_a, 9, KeyState::Ctrl),
+          latin(FcitxKey_Tab, 9, KeyState::Alt)}) {
+        FCITX_ASSERT(!h.key(k)) << k.toString();
+        passed({{0x0e02, 10}, {0x0e31, 11}, {0x0e1a, 12}, {0x0e20, 13}, {0x0e16, 14}});
+        h.expect("2");
+        FCITX_ASSERT(h.key(th2));
+    }
+    // A modifier key on any other keycode is not looked at and ends nothing: Shift pressed
+    // on the real keyboard while wtype is typing leaves the rest of the call alone.
+    passed({{0x0e02, 9}, {0x0e31, 10}, {0x0e1a, 11}, {0x0e23, 12}});
+    FCITX_ASSERT(!h.key(latin(FcitxKey_Shift_L, 50)));
+    passed({{0x0e20, 13}, {0x0e16, 14}});
+    h.expect("2");
+    FCITX_ASSERT(h.key(th2));
+    // What that costs: Omarchy's emoji picker and clipboard history send Shift+Insert on
+    // keycode 9 and stop, so the 1 key pressed right after a paste is taken for the next
+    // key of that call and gives ๅ. Any other key is read right.
+    FCITX_ASSERT(!h.key(latin(FcitxKey_Insert, 9, KeyState::Shift)));
+    FCITX_ASSERT(!h.key(thai(0x0e45, kCode1)));
+    typeKeys(h, {thK});
+    FCITX_ASSERT(h.preedit() == "k") << h.preedit();
+    FCITX_ASSERT(h.key("Escape"));
     h.assertIdle();
 
     // Other scripts go by keysym, as they always did: the Russian keys for привет, a Greek

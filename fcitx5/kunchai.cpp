@@ -275,14 +275,14 @@ constexpr uint32_t kEscapeCode = 9;
 //
 // A virtual keyboard brings its own keymap. wtype gives each new key of a call the next
 // keycode up from the Escape key's (9, 10, 11, ...) and a key it has sent before the same
-// keycode again. So a key other than Escape on keycode 9, without a shortcut modifier,
-// starts a run of virtual keys, and the run goes on while each key is either what the run
-// put on that keycode or a new key on the next one. Any other key ends it. A key on keycode
-// 9 that repeats a run's first key may be that run's or the first of a new call, so both
-// runs are kept until a key fits only one. Insert does not start a run: Omarchy's emoji
-// picker and clipboard history send Shift+Insert there and stop, and the run would take
-// the 1 key typed next for one of theirs. The keys of a run go by keysym and leave the
-// guess alone.
+// keycode again. So any key on keycode 9 that is not Escape or Caps Lock, which is all a
+// real keyboard has there, starts a run of virtual keys: a character, a named key, a key
+// with a shortcut modifier, or a modifier key itself (wtype -P Shift_L). The run goes on
+// while each key is either what the run put on that keycode or a new key on the next one.
+// Any other key ends it; a modifier key on another keycode is not looked at and ends
+// nothing. A key on keycode 9 that repeats a run's first key may be that run's or the first
+// of a new call, so both runs are kept until a key fits only one. The keys of a run go by
+// keysym and leave the guess alone.
 //
 // The other keys set the guess:
 // - a Thai character at a key where one of the layouts gives it: read by position from now
@@ -298,17 +298,16 @@ public:
     void observe(const fcitx::Key &key, const PositionalLayouts &layouts) {
         positionalBefore_ = positional_;
         virtual_ = false;
-        if (key.isModifier()) {
+        const uint32_t code = key.code();
+        const fcitx::KeySym sym = key.sym();
+        const bool startsRun = code == kEscapeCode && sym != FcitxKey_Escape &&
+                               sym != FcitxKey_Caps_Lock;
+        if (key.isModifier() && !startsRun) {
             return;
         }
         const fcitx::KeyStates held = key.states();
         const bool chord =
             held.testAny(kChordStates) || held.test(fcitx::KeyState::Mod5);
-        const uint32_t code = key.code();
-        const fcitx::KeySym sym = key.sym();
-        const bool startsRun = code == kEscapeCode && !chord &&
-                               sym != FcitxKey_Escape &&
-                               sym != FcitxKey_Caps_Lock && sym != FcitxKey_Insert;
         // Keep the runs this key continues, extended by it if it is new, each once.
         std::vector<Run> kept;
         for (Run &run : runs_) {
