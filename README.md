@@ -19,9 +19,9 @@ ops/install.sh    # builds, then installs for your user only; no root, no config
 ops/enable.sh     # adds kunchai to your fcitx5 input methods; asks before it changes the list
 ```
 
-Then switch to kunchai with Super+I. After that, a tap on Left Shift goes to plain Latin and back. Both keys are Omarchy's defaults, read from its configuration; they have not yet been tried with kunchai on Hyprland (see "How good it is").
+Then switch to kunchai with Super+I. After that, a tap on Left Shift goes to fcitx5's keyboard input method and back; that types what the system layout gives, so it is plain Latin only while the layout is a Latin one. Both keys are Omarchy's defaults, read from its configuration; they have not yet been tried with kunchai on Hyprland (see "How good it is").
 
-kunchai reads the letter keys as a US keyboard even when the system layout is Thai (for example a `us,th` layout switched with Caps Lock), so the layout can stay where it is. fcitx5 keeps a separate input method for each window; to have one choice everywhere, set `ShareInputState=All` under `[Behavior]` in `~/.config/fcitx5/config`.
+kunchai reads the letter keys as a US keyboard even when the system layout is Thai (for example a `us,th` layout switched with Caps Lock), so the layout can stay where it is. Right after the switch to Thai, the 2 and 3 keys and a few shifted keys give the Thai layout's punctuation until the first letter is typed (see the known limits in `docs/spec.md`). fcitx5 keeps a separate input method for each window; to have one choice everywhere, set `ShareInputState=All` under `[Behavior]` in `~/.config/fcitx5/config`.
 
 To remove it, run `ops/disable.sh`, which takes kunchai out of the input method list and asks first, then `ops/uninstall.sh`. That removes what `install.sh` put in place and keeps what kunchai learned from your picks: `~/.local/share/kunchai/memory.tsv`, and any `memory.tsv.unreadable-*` file set aside because it could not be read.
 
