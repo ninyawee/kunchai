@@ -23,7 +23,7 @@
 extern "C" {
 #endif
 
-#define KUNCHAI_ABI_VERSION 2u
+#define KUNCHAI_ABI_VERSION 3u
 
 /* Rows on one page of candidates: the session's page size. */
 #define KUNCHAI_PAGE_SIZE 6
@@ -141,6 +141,10 @@ bool kunchai_session_row_is_raw(const KunchaiSession *session, size_t row);
 size_t kunchai_session_highlight(const KunchaiSession *session);
 bool kunchai_session_has_prev_page(const KunchaiSession *session);
 bool kunchai_session_has_next_page(const KunchaiSession *session);
+/* True while the digits 1 to 6 pick rows of the page: the highlight has been
+ * moved since the buffer last changed. False while typing, when a digit is a
+ * tone, and when not composing. Show row numbers only while it is true. */
+bool kunchai_session_is_choosing(const KunchaiSession *session);
 
 #ifdef __cplusplus
 }
