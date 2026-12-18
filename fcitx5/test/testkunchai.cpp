@@ -58,6 +58,10 @@ public:
         return frontend_->call<ITestFrontend::sendKeyEvent>(uuid_, key, false);
     }
 
+    void release(const Key &key) {
+        frontend_->call<ITestFrontend::sendKeyEvent>(uuid_, key, true);
+    }
+
     void type(std::string_view text) {
         for (char c : text) {
             const std::string name(1, c);
@@ -753,6 +757,18 @@ void testLayouts(Instance *instance, Harness &h) {
     passed({{0x0e02, 9}, {0x0e31, 10}, {0x0e1a, 11}, {0x0e23, 12}});
     FCITX_ASSERT(!h.key(latin(FcitxKey_Shift_L, 50)));
     passed({{0x0e20, 13}, {0x0e16, 14}});
+    h.expect("2");
+    FCITX_ASSERT(h.key(th2));
+    // A key release is not looked at either: a key of the real keyboard let go while wtype
+    // is typing (a push-to-talk key) leaves the rest of the call alone.
+    passed({{0x0e02, 9}, {0x0e31, 10}, {0x0e1a, 11}, {0x0e23, 12}});
+    h.release(thK);
+    passed({{0x0e20, 13}, {0x0e16, 14}});
+    h.expect("2");
+    FCITX_ASSERT(h.key(th2));
+    // A Thai character on a key where no Thai layout has it (ก on the 1 key's keycode) leaves
+    // reading by position on: the 2 key after it is still 2. (Below: nor does it turn it on.)
+    FCITX_ASSERT(!h.key(thai(0x0e01, kCode1)));
     h.expect("2");
     FCITX_ASSERT(h.key(th2));
     // What a run costs: it has no end in time, so after a call of one key (here Return) the
