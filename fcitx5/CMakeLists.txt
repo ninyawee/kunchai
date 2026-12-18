@@ -10,6 +10,10 @@ project(kunchai VERSION 0.1.0 LANGUAGES CXX)
 find_package(Fcitx5Core 5.1.12 REQUIRED)
 # C++20, -Wall -Wextra, hidden visibility, -Wl,--no-undefined.
 include("${FCITX_INSTALL_CMAKECONFIG_DIR}/Fcitx5Utils/Fcitx5CompilerSettings.cmake")
+# libxkbcommon, which fcitx5 itself links: the addon compiles the Thai layouts it
+# reads by position.
+find_package(PkgConfig REQUIRED)
+pkg_check_modules(XKBCommon REQUIRED IMPORTED_TARGET xkbcommon)
 
 option(ENABLE_TEST "Build and register the in-process fcitx5 tests" ON)
 
@@ -44,7 +48,7 @@ set_target_properties(kunchai-ffi PROPERTIES
 
 # ---- The addon ----------------------------------------------------------------------------
 add_fcitx5_addon(kunchai kunchai.cpp)
-target_link_libraries(kunchai PRIVATE Fcitx5::Core kunchai-ffi)
+target_link_libraries(kunchai PRIVATE Fcitx5::Core PkgConfig::XKBCommon kunchai-ffi)
 # Only fcitx_addon_factory_instance_kunchai is exported; the Rust symbols stay inside.
 target_link_options(kunchai PRIVATE "LINKER:--exclude-libs,ALL")
 
@@ -65,4 +69,5 @@ if (ENABLE_TEST)
     target_link_libraries(testkunchai PRIVATE Fcitx5::Core Fcitx5::Module::TestFrontend)
     add_dependencies(testkunchai kunchai)
     add_test(NAME testkunchai COMMAND testkunchai)
+    add_test(NAME testkunchai-no-layouts COMMAND testkunchai --no-layouts)
 endif()

@@ -39,7 +39,7 @@ fn every_header_function_is_exported_and_every_export_is_declared() {
         })
         .collect();
     let exported = functions(SOURCE, "extern \"C\" fn ");
-    assert!(exported.len() >= 20, "found only {exported:?}");
+    assert!(exported.len() >= 25, "found only {exported:?}");
     assert_eq!(declared, exported);
 }
 

@@ -21,7 +21,7 @@ use kunchai_core::session::{Key, Session, View};
 use host::{EngineKind, Env, Host, Options};
 
 /// Bumped whenever a signature or a constant of `include/kunchai.h` changes.
-pub const KUNCHAI_ABI_VERSION: u32 = 2;
+pub const KUNCHAI_ABI_VERSION: u32 = 3;
 
 /// The key codes of `kunchai_session_key`, as named in the header.
 pub const KEY_CODES: &[(&str, u32)] = &[
@@ -580,6 +580,16 @@ pub unsafe extern "C" fn kunchai_session_has_prev_page(session: *const KunchaiSe
 pub unsafe extern "C" fn kunchai_session_has_next_page(session: *const KunchaiSession) -> bool {
     // SAFETY: forwarded from this function's own contract.
     unsafe { read(session, false, |s| s.view.has_next_page) }
+}
+
+/// See `include/kunchai.h`.
+///
+/// # Safety
+/// `session` is null or live.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kunchai_session_is_choosing(session: *const KunchaiSession) -> bool {
+    // SAFETY: forwarded from this function's own contract.
+    unsafe { read(session, false, |s| s.view.choosing) }
 }
 
 /// Wraps an engine built in Rust as an engine object, for tests that need an engine with
