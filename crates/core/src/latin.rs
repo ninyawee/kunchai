@@ -834,6 +834,41 @@ mod tests {
         assert!(spell("wa'nee", 0).iter().all(|s| s.stop <= 2));
     }
 
+    /// The cost of reading the end of `latin` from `start` as the beginning of `syl`.
+    fn begins(latin: &str, start: usize, syl: Syl) -> Option<f32> {
+        let table = SpellingTable::new();
+        let buffer = Buffer::parse(latin).expect("letters and apostrophes");
+        table.begun(&buffer, start)?.cost(&table, syl)
+    }
+
+    #[test]
+    fn the_end_of_a_buffer_can_begin_a_syllable() {
+        let dee = plain(Onset::D, Vowel::I, true, Coda::None);
+        let khun = plain(Onset::Kh, Vowel::U, false, Coda::N);
+        let chop = plain(Onset::Ch, Vowel::Oo, true, Coda::P);
+        // A first consonant alone, whole or begun: `d` of ดี, `k` of `kh`.
+        assert_eq!(begins("sawasd", 5, dee), Some(0.0));
+        assert_eq!(begins("kobk", 3, khun), Some(0.0));
+        // Into the vowel: `khu` of `khun`, `cho` of `chop`.
+        assert_eq!(begins("khobkhu", 4, khun), Some(0.0));
+        assert!(begins("cho", 0, chop).is_some());
+        // Nothing left begins anything.
+        assert_eq!(begins("sawas", 5, dee), Some(0.0));
+        // Letters that cannot start a spelling of the syllable.
+        assert_eq!(begins("sawasd", 5, khun), None);
+        assert_eq!(begins("sawasd", 4, dee), None);
+        // An ending must still be able to follow what is typed of it.
+        let dok = plain(Onset::D, Vowel::O, false, Coda::K);
+        assert_eq!(begins("adoo", 1, dok), None);
+        // Too many letters, or an apostrophe among them.
+        let table = SpellingTable::new();
+        let long = Buffer::parse("abcdefgh").expect("letters");
+        assert!(table.begun(&long, 0).is_none());
+        let broken = Buffer::parse("k'h").expect("letters");
+        assert!(table.begun(&broken, 0).is_none());
+        assert!(table.begun(&broken, 1).is_some());
+    }
+
     #[test]
     fn a_buffer_keeps_byte_positions_of_what_was_typed() {
         let buffer = Buffer::parse("Wan'Nee").expect("letters and an apostrophe");

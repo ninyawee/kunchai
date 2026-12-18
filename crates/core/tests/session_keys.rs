@@ -934,3 +934,98 @@ fn reset_mid_composition_discards_everything_and_commits_nothing() {
     type_text(&mut session, &mut engine, "kai");
     assert_eq!(engine.last_convert().1, LeftContext::default());
 }
+
+/// A one-word candidate of the whole buffer with this cost.
+fn whole(text: &str, cost: f32) -> Candidate {
+    Candidate {
+        text: text.into(),
+        latin_len: 5,
+        words: vec![CandidateWord {
+            text: text.into(),
+            latin: 0..5,
+        }],
+        cost,
+    }
+}
+
+fn row_texts(conversion: Conversion) -> (Vec<String>, usize) {
+    let (rows, raw_at) = kunchai_core::session::rows("latin", conversion);
+    (rows.into_iter().map(|row| row.text).collect(), raw_at)
+}
+
+#[test]
+fn completions_join_the_whole_buffer_rows_by_cost_after_the_first_full_reading() {
+    let conversion = Conversion {
+        full: vec![whole("f0", 5.0), whole("f1", 6.0), whole("f2", 9.0)],
+        prefix: vec![whole("p0", 7.0)],
+        completions: vec![
+            whole("c0", 1.0),
+            whole("c1", 6.5),
+            whole("c2", 8.0),
+            whole("c3", 10.0),
+        ],
+        completion_first: false,
+    };
+    let (rows, raw_at) = row_texts(conversion);
+    // The first full reading leads although c0 costs less; five whole rows, as the first is
+    // one word; then the prefix row; then the raw Latin; then the rest.
+    assert_eq!(
+        rows,
+        ["f0", "c0", "f1", "c1", "c2", "latin", "p0", "f2", "c3"]
+    );
+    assert_eq!(raw_at, 5);
+}
+
+#[test]
+fn with_no_full_reading_completions_lead() {
+    let conversion = Conversion {
+        full: vec![],
+        prefix: vec![whole("p0", 1.0)],
+        completions: vec![whole("c0", 3.0), whole("c1", 4.0)],
+        completion_first: false,
+    };
+    assert_eq!(row_texts(conversion).0, ["c0", "c1", "p0", "latin"]);
+}
+
+#[test]
+fn a_completion_picked_twice_goes_before_the_full_readings() {
+    let conversion = Conversion {
+        full: vec![whole("f0", 1.0), whole("f1", 2.0)],
+        prefix: vec![],
+        completions: vec![whole("c0", 9.0), whole("c1", 1.5)],
+        completion_first: true,
+    };
+    assert_eq!(row_texts(conversion).0, ["c0", "f0", "c1", "f1", "latin"]);
+}
+
+#[test]
+fn without_completions_the_rows_are_as_before() {
+    let several = Candidate {
+        words: vec![
+            CandidateWord {
+                text: "a".into(),
+                latin: 0..2,
+            },
+            CandidateWord {
+                text: "b".into(),
+                latin: 2..5,
+            },
+        ],
+        ..whole("ab", 1.0)
+    };
+    let conversion = Conversion {
+        full: vec![
+            several,
+            whole("f1", 2.0),
+            whole("f2", 3.0),
+            whole("f3", 4.0),
+        ],
+        prefix: vec![whole("p0", 1.0), whole("p1", 2.0)],
+        ..Conversion::default()
+    };
+    // The first reading is several words: three whole rows before the prefix rows.
+    assert_eq!(
+        row_texts(conversion).0,
+        ["ab", "f1", "f2", "p0", "p1", "latin", "f3"]
+    );
+}

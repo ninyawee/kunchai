@@ -18,7 +18,7 @@ If your change does not fit a row, stop and ask. Do not make a second place for 
 | Ranking: paths, costs, weights | `crates/core/src/decode.rs`, `crates/core/src/decode/`, `crates/core/src/engine.rs` | core |
 | What the engine remembers of the user's picks | `crates/core/src/memory.rs` | core |
 | The seam between ranking and presentation | `crates/core/src/convert.rs` | core |
-| What each key does, which candidates show, and the page size | `crates/core/src/session.rs` (`crates/ffi/include/kunchai.h` repeats the page size for C++; a test compares them) | core |
+| What each key does, which candidates show and in what order (`session::rows`), and the page size | `crates/core/src/session.rs` (`crates/ffi/include/kunchai.h` repeats the page size for C++; a test compares them) | core |
 | A stand-in engine for tests that are not about ranking | `crates/core/src/toy.rs` | core |
 | Turning upstream files into snapshots, and snapshots into `lexicon.bin` | `crates/lexgen/` | data |
 | The snapshots themselves | `data/sources/` | data |
@@ -31,7 +31,7 @@ If your change does not fit a row, stop and ask. Do not make a second place for 
 | The C ABI; where the lexicon is looked for; the user's memory file | `crates/ffi/` (the command line reads the lexicon file it is given itself) | shell |
 | The fcitx5 addon, its `.conf` files and its tests | `fcitx5/` | shell |
 | Installing on a machine | `ops/` | shell |
-| The evaluation gates and the user examples not met yet | `crates/cli/src/eval.rs` | shell |
+| The evaluation gates, the completion measure, and the user examples not met yet | `crates/cli/src/eval.rs` | shell |
 | The gates run on the real lexicon, and their ratchets | `crates/cli/tests/gates_real.rs` | shell |
 | The repo's rules as tests | `ci/guard/src/lib.rs` | ops |
 | The proof that each rule bites | `ci/guard/tests/break_it.rs` | ops |
