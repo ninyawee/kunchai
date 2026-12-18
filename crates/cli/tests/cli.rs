@@ -244,6 +244,18 @@ fn eval_runs_the_real_set() {
 }
 
 #[test]
+fn the_tone_measure_needs_the_real_engine_and_says_so_before_anything_is_printed() {
+    let ran = kunchai(&["eval", "--toy", "--tones", &real_gold()], "");
+    assert_ne!(ran.code, EXIT_OK);
+    assert_eq!(ran.out, "");
+    assert!(
+        ran.err.contains("`--tones` needs the real engine"),
+        "{}",
+        ran.err
+    );
+}
+
+#[test]
 fn a_missing_file_is_an_error_not_a_crash() {
     let dir = scratch("missing_files");
     let nowhere = dir.join("nowhere").to_str().unwrap().to_string();

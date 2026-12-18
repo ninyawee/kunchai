@@ -4,7 +4,8 @@
 //! piece before it as left context, and the results are joined with the same spaces. This is
 //! what `decode`, `repl` and `eval` all do with their input.
 
-use kunchai_core::convert::{Conversion, Convert, LeftContext, MAX_BUFFER};
+use kunchai_core::convert::{Conversion, Convert, LeftContext};
+use kunchai_core::latin::Buffer;
 
 /// One space-separated piece of a line, and what the engine offered for it.
 #[derive(Clone, PartialEq, Debug)]
@@ -12,7 +13,8 @@ pub struct Chunk {
     /// The piece as typed.
     pub latin: String,
     /// The context the piece was converted with. `None` when it was not given to the engine:
-    /// it is empty, too long, or holds something other than letters and apostrophes.
+    /// it is empty, too long, or holds something other than letters, apostrophes and tone
+    /// digits.
     pub left: Option<LeftContext>,
     /// What the engine offered. Empty when the piece was not given to the engine.
     pub conversion: Conversion,
@@ -43,12 +45,11 @@ impl Chunk {
     }
 }
 
-/// True when `piece` is something an engine accepts: ASCII letters and apostrophes, at least
-/// one and at most `MAX_BUFFER` bytes.
+/// True when `piece` is something an engine accepts (`Buffer::parse`): ASCII letters,
+/// apostrophes and tone digits `0` to `4`, each digit right after a letter; at least one
+/// and at most `MAX_BUFFER` bytes.
 pub fn is_buffer(piece: &str) -> bool {
-    !piece.is_empty()
-        && piece.len() <= MAX_BUFFER
-        && piece.bytes().all(|b| b.is_ascii_alphabetic() || b == b'\'')
+    !piece.is_empty() && Buffer::parse(piece).is_some()
 }
 
 /// Converts `line` piece by piece, with the left context a session gives when the line is
@@ -99,7 +100,7 @@ pub fn joined(chunks: &[Chunk]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kunchai_core::convert::{Candidate, CandidateWord};
+    use kunchai_core::convert::{Candidate, CandidateWord, MAX_BUFFER};
     use kunchai_core::session::{Key, Session};
     use kunchai_core::toy::ToyEngine;
     use std::cell::RefCell;
@@ -291,10 +292,11 @@ mod tests {
         let too_long = "k".repeat(MAX_BUFFER + 1);
         let longest = "k".repeat(MAX_BUFFER);
         let engine = Recorder::new(&[("kin", &["กิน"])]);
-        let line = format!("kin2 กิน kin! {too_long} {longest} mai'ao KIN");
+        let line = format!("kin5 กิน kin! {too_long} {longest} mai'ao KIN 2kin kin22 kin2");
         let chunks = convert_line(&engine, &line);
         let sent: Vec<String> = engine.seen().into_iter().map(|(latin, _)| latin).collect();
-        assert_eq!(sent, [longest.as_str(), "mai'ao", "KIN"]);
+        // A digit is taken only as a tone: 0 to 4, right after a letter.
+        assert_eq!(sent, [longest.as_str(), "mai'ao", "KIN", "kin2"]);
         assert_eq!(joined(&chunks), line);
         assert_eq!(chunks[0].left, None);
         assert_eq!(engine.seen()[0].1, unknown());
