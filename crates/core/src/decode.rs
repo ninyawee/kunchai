@@ -724,7 +724,12 @@ impl Decoder<'_> {
         };
         if prev != NO_CONTEXT && prev != self.lexicon.boundary() {
             let before = self.lexicon.text(WordId(prev));
-            if (picks.iter()).any(|pick| pick.before == before && spelled(&pick.text).is_some()) {
+            // An entry of a completion has letters that do not spell its word; whether they
+            // do is asked of the letters, not of this buffer, whose apostrophes may forbid a
+            // word the letters spell.
+            let letters = buffer.letters();
+            if (picks.iter()).any(|pick| pick.before == before && self.spells(letters, &pick.text))
+            {
                 return;
             }
         }

@@ -700,3 +700,70 @@ fn a_settled_completion_is_followed_by_the_reading_that_led() {
         assert_eq!(shown(&engine, latin, &none)[..2], [want.to_string(), led]);
     }
 }
+
+/// Docs/spec.md, "Learning": of a completion only the word it completes is remembered. The
+/// words before it spell their letters in full, so an entry for one would change the
+/// readings of those letters in other buffers; picked twice, a completion of several words
+/// leaves the readings of its buffer, and the rows of another buffer that begins with the
+/// same letters, as they were.
+#[test]
+fn a_completion_of_several_words_teaches_only_the_word_it_completes() {
+    let mut engine = engine();
+    let pai = left_after(&mut engine, Some("pai"));
+    let before = engine.convert("chanthabu", &pai);
+    let completion = (before.completions.iter())
+        .find(|row| row.words.len() == 2)
+        .expect("a completion of two words");
+    assert_eq!(completion.words.len(), 2, "{}", completion.text);
+    let text = completion.text.clone();
+    let (first_word, completed) = (
+        completion.words[0].text.clone(),
+        completion.words[1].text.clone(),
+    );
+    let elsewhere = shown(&engine, "chanpai", &pai);
+    for _ in 0..2 {
+        pick_after(&mut engine, Some("pai"), "chanthabu", &text);
+    }
+    let memory = engine.export_memory();
+    assert_eq!(
+        memory.lines().count(),
+        1,
+        "CAUSE: picking {text} twice remembered more than the word it completes: {memory}"
+    );
+    assert!(
+        memory.contains(&format!("\t{first_word}\t{completed}\t")),
+        "CAUSE: the entry is not {completed} after {first_word}: {memory}"
+    );
+    assert_eq!(
+        engine.convert("chanthabu", &pai).full,
+        before.full,
+        "CAUSE: picking the completion {text} changed the readings of its buffer"
+    );
+    assert_eq!(
+        shown(&engine, "chanpai", &pai),
+        elsewhere,
+        "CAUSE: picking the completion {text} changed the rows of `chanpai`"
+    );
+    assert_eq!(shown(&engine, "chanthabu", &pai)[0], text);
+}
+
+/// Docs/spec.md, "Learning": the favourite reading steps back where the user picked another
+/// word for the same letters after the same word. Whether an entry is such a pick, and not a
+/// completion's, is asked of the letters: an apostrophe in the buffer, which forbids that
+/// word here, does not turn the entry into a completion's and bring the favourite back.
+#[test]
+fn an_apostrophe_does_not_make_a_reading_entry_a_completion_entry() {
+    let mut engine = engine();
+    for _ in 0..2 {
+        pick_after(&mut engine, None, "kanglang", "แข็งแรง");
+    }
+    pick_after(&mut engine, Some("pai"), "kanglang", "กลั่นแกล้ง");
+    let none = left_after(&mut engine, None);
+    let pai = left_after(&mut engine, Some("pai"));
+    assert_eq!(shown(&engine, "kang'lang", &none)[0], "แข็งแรง");
+    assert_ne!(
+        shown(&engine, "kang'lang", &pai)[0],
+        "แข็งแรง",
+        "CAUSE: after ไป, where another word was picked for these letters, the favourite leads"
+    );
+}

@@ -20,7 +20,7 @@ options:
   --half tune|held   with eval: only the tuning half (even line numbers) or the held-out
                      half (odd line numbers) of the set. Tune against `tune` only.
   --completions      with eval: also measure completions: each one-piece case that is
-                     first, typed one and two letters short, and the cases whose text
+                     first, typed one, two and three letters short, and the readings
                      completions push out of the first three rows
   --weight name=value
                      run with one field of the decoder's Weights changed; may repeat

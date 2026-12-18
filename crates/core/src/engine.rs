@@ -346,7 +346,13 @@ impl Convert for Engine {
                 }
             }
         }
+        // A completion teaches only the word it completes. The words before it spell their
+        // letters in full, so an entry for one of them would change the readings of those
+        // letters wherever they are typed, by what a completion trails the other completions
+        // and not by what a reading would need.
+        let completed = picked_keys.last().cloned().flatten();
         let new: Vec<Key> = (picked_keys.iter().flatten())
+            .filter(|key| !completion || Some(*key) == completed.as_ref())
             .filter(|key| !over_keys.contains(&Some((*key).clone())))
             .filter(|(letters, _, text)| {
                 self.lexicon.find(text).is_some() && UserMemory::spelling(letters).is_some()
