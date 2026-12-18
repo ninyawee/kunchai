@@ -23,7 +23,7 @@
 extern "C" {
 #endif
 
-#define KUNCHAI_ABI_VERSION 3u
+#define KUNCHAI_ABI_VERSION 4u
 
 /* Rows on one page of candidates: the session's page size. */
 #define KUNCHAI_PAGE_SIZE 6
@@ -120,6 +120,12 @@ bool kunchai_session_key(KunchaiSession *session, KunchaiEngine *engine,
  * when something was committed (read it with kunchai_session_commit). */
 bool kunchai_session_select(KunchaiSession *session, KunchaiEngine *engine,
                             size_t row);
+
+/* Whether this session's picks teach the engine; true for a new session. A shell
+ * turns it off for a field that asks for no personalized learning; the
+ * session then composes and commits as before and its picks are not
+ * remembered. Kept across kunchai_session_reset. */
+void kunchai_session_set_learning(KunchaiSession *session, bool learning);
 
 /* Discards the buffer and the left context; commits nothing. */
 void kunchai_session_reset(KunchaiSession *session);

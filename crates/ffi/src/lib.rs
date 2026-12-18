@@ -1,5 +1,6 @@
-//! C ABI over kunchai-core, for the fcitx5 addon. See docs/spec.md, "fcitx5 addon", and the
-//! header `include/kunchai.h`, which is written by hand and must match this file.
+//! C ABI over kunchai-core, for the fcitx5 addon and the Android shell. See docs/spec.md,
+//! "fcitx5 addon" and "Android shell", and the header `include/kunchai.h`, which is written by
+//! hand and must match this file.
 //!
 //! Two kinds of object cross the boundary: an engine (`KunchaiEngine`), one per addon and
 //! shared by every text field, and a session (`KunchaiSession`), one per text field. Every
@@ -16,12 +17,13 @@ use std::ffi::{CStr, c_char};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
 
+use kunchai_core::convert::{Candidate, Conversion, Convert, LeftContext};
 use kunchai_core::session::{Key, Session, View};
 
 use host::{EngineKind, Env, Host, Options};
 
 /// Bumped whenever a signature or a constant of `include/kunchai.h` changes.
-pub const KUNCHAI_ABI_VERSION: u32 = 3;
+pub const KUNCHAI_ABI_VERSION: u32 = 4;
 
 /// The key codes of `kunchai_session_key`, as named in the header.
 pub const KEY_CODES: &[(&str, u32)] = &[
@@ -126,6 +128,27 @@ pub struct KunchaiSession {
     view: View,
     commit: String,
     dead: bool,
+    /// Whether this session's picks teach the engine; see `kunchai_session_set_learning`.
+    learning: bool,
+}
+
+/// An engine seen through a session that must not teach it: it converts as the engine does and
+/// forgets every pick.
+struct NoLearning<'a>(&'a mut dyn Convert);
+
+impl Convert for NoLearning<'_> {
+    fn convert(&self, latin: &str, left: &LeftContext) -> Conversion {
+        self.0.convert(latin, left)
+    }
+
+    fn learn(
+        &mut self,
+        _latin: &str,
+        _left: &LeftContext,
+        _picked: &Candidate,
+        _over: Option<&Candidate>,
+    ) {
+    }
 }
 
 impl KunchaiSession {
@@ -135,7 +158,27 @@ impl KunchaiSession {
             view: View::default(),
             commit: String::new(),
             dead: false,
+            learning: true,
         }
+    }
+
+    /// Runs `change` with the engine, or with the engine behind [`NoLearning`] when this
+    /// session does not learn, as [`KunchaiSession::update`] does.
+    fn update_with<T>(
+        &mut self,
+        engine: &mut KunchaiEngine,
+        fallback: T,
+        change: impl FnOnce(&mut Session, &mut dyn Convert) -> (T, Option<String>),
+    ) -> T {
+        let learning = self.learning;
+        self.update(fallback, |s| {
+            let engine = engine.host.engine();
+            if learning {
+                change(s, engine)
+            } else {
+                change(s, &mut NoLearning(engine))
+            }
+        })
     }
 
     /// Runs `change` on the session and caches the resulting view and commit. A panic marks
@@ -403,8 +446,8 @@ pub unsafe extern "C" fn kunchai_session_key(
         return false;
     };
     let key = key_from_code(key, codepoint);
-    session.update(false, |s| {
-        let result = s.handle_key(key, engine.host.engine());
+    session.update_with(engine, false, |s, engine| {
+        let result = s.handle_key(key, engine);
         (result.consumed, result.commit)
     })
 }
@@ -423,10 +466,25 @@ pub unsafe extern "C" fn kunchai_session_select(
     let Some((session, engine)) = (unsafe { borrow_both(session, engine) }) else {
         return false;
     };
-    session.update(false, |s| {
-        let commit = s.select(row, engine.host.engine());
+    session.update_with(engine, false, |s, engine| {
+        let commit = s.select(row, engine);
         (commit.is_some(), commit)
     })
+}
+
+/// See `include/kunchai.h`.
+///
+/// # Safety
+/// `session` is null or live and not in use by another call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kunchai_session_set_learning(
+    session: *mut KunchaiSession,
+    learning: bool,
+) {
+    // SAFETY: null or live per the contract, with no other reference during this call.
+    if let Some(session) = unsafe { session.as_mut() } {
+        session.learning = learning;
+    }
 }
 
 /// See `include/kunchai.h`.
