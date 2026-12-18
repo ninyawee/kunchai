@@ -514,7 +514,7 @@ fn a_failed_save_names_the_file() {
 #[test]
 fn a_loaded_lexicon_is_described() {
     use kunchai_core::lexicon::LexiconBuilder;
-    use kunchai_core::phon::{Coda, Glide, Onset, Reading, Syl, Vowel};
+    use kunchai_core::phon::{Coda, Glide, Onset, Syl, Tone, TonedReading, Vowel};
     let data = scratch("info");
     let mut builder = LexiconBuilder::new();
     builder.set_totals(100, 0);
@@ -524,8 +524,9 @@ fn a_loaded_lexicon_is_described() {
             "คน",
             10,
             0,
-            &[Reading {
+            &[TonedReading {
                 syls: vec![khon],
+                tones: vec![Tone::Mid],
                 penalty: 0.0,
             }],
         )

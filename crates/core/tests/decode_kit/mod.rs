@@ -5,7 +5,9 @@
 //! First consonants: `k kh ng c ch s y d t th n b p ph f m r l w h`, or nothing (`c` is จ,
 //! `ch` is ช). A cluster adds `r`, `l` or `w`. Vowels: `a i ue u e ae o oo oe` and the
 //! diphthongs `ia uea ua` (`ue` is อึ, `ae` is แอ, `oo` is ออ, `oe` is เออ); `:` after the
-//! vowel makes it long. Finals: `k t p n m ng y w`.
+//! vowel makes it long. Finals: `k t p n m ng y w`. A digit at the end of a syllable is its
+//! tone, as a user types it (0 mid, 1 low, 2 falling, 3 high, 4 rising): `ma:4` is หมา. A
+//! syllable with no digit is said mid.
 
 #![allow(dead_code)]
 
@@ -14,7 +16,7 @@ pub mod made;
 use kunchai_core::convert::{Candidate, Conversion, Convert, LeftContext};
 use kunchai_core::engine::Engine;
 use kunchai_core::lexicon::{LexiconBuilder, WordId};
-use kunchai_core::phon::{Coda, Glide, Onset, Reading, Syl, Vowel};
+use kunchai_core::phon::{Coda, Glide, Onset, Syl, Tone, TonedReading, Vowel};
 use std::collections::BTreeMap;
 
 const ONSETS: &[(&str, Onset)] = &[
@@ -77,7 +79,15 @@ fn take<'t, T: Copy>(table: &[(&str, T)], text: &'t str) -> Option<(T, &'t str)>
         .find_map(|&(written, value)| Some((value, text.strip_prefix(written)?)))
 }
 
-fn syl(written: &str) -> Syl {
+fn syl(written: &str) -> (Syl, Tone) {
+    let (written, tone) = match written.as_bytes().last() {
+        Some(digit @ b'0'..=b'9') => (
+            &written[..written.len() - 1],
+            Tone::from_id(digit - b'0')
+                .unwrap_or_else(|| panic!("no tone {} in the syllable `{written}`", digit - b'0')),
+        ),
+        _ => (written, Tone::Mid),
+    };
     let (onset, rest) = take(ONSETS, written).expect("the empty onset always matches");
     let (glide, rest) = match take(GLIDES, rest) {
         Some((glide, after)) if onset != Onset::None && take(VOWELS, after).is_some() => {
@@ -96,19 +106,30 @@ fn syl(written: &str) -> Syl {
         .find(|(ending, _)| *ending == rest)
         .unwrap_or_else(|| panic!("`{rest}` is not a final, in the syllable `{written}`"))
         .1;
-    Syl::new(onset, glide, vowel, long, coda)
+    (Syl::new(onset, glide, vowel, long, coda), tone)
 }
 
 /// The syllables written in `sounds`: see the module note.
 pub fn syls(sounds: &str) -> Vec<Syl> {
-    sounds.split('.').map(syl).collect()
+    sounds.split('.').map(|written| syl(written).0).collect()
+}
+
+/// The tone of each syllable written in `sounds`.
+pub fn tones(sounds: &str) -> Vec<Tone> {
+    sounds.split('.').map(|written| syl(written).1).collect()
 }
 
 /// A reading of `sounds` with no penalty.
-pub fn reading(sounds: &str) -> Reading {
-    Reading {
+pub fn reading(sounds: &str) -> TonedReading {
+    reading_with(sounds, 0.0)
+}
+
+/// A reading of `sounds` with a penalty.
+pub fn reading_with(sounds: &str, penalty: f32) -> TonedReading {
+    TonedReading {
         syls: syls(sounds),
-        penalty: 0.0,
+        tones: tones(sounds),
+        penalty,
     }
 }
 
@@ -152,10 +173,7 @@ impl Lex {
         casual: u32,
         penalty: f32,
     ) -> Lex {
-        let reading = Reading {
-            syls: syls(sounds),
-            penalty,
-        };
+        let reading = reading_with(sounds, penalty);
         let id = self
             .builder
             .add_word(thai, formal, casual, &[reading])

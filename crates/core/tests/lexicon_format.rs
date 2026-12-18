@@ -4,11 +4,11 @@
 #[path = "decode_kit/mod.rs"]
 mod kit;
 
-use kit::{reading, syls};
+use kit::{reading, reading_with, syls, tones};
 use kunchai_core::lexicon::{
     Counts, FORMAT_VERSION, Lexicon, LexiconBuilder, LexiconError, MAGIC, Totals, WordId,
 };
-use kunchai_core::phon::Reading;
+use kunchai_core::phon::{Tone, TonedReading};
 
 fn small() -> LexiconBuilder {
     let mut builder = LexiconBuilder::new();
@@ -20,15 +20,9 @@ fn small() -> LexiconBuilder {
         "ผล",
         120,
         15,
-        &[
-            reading("phon"),
-            Reading {
-                syls: syls("phon.la"),
-                penalty: 1.25,
-            },
-        ],
+        &[reading("phon4"), reading_with("phon4.la3", 1.25)],
     );
-    let may = builder.add_word("ไหม", 80, 260, &[reading("may")]);
+    let may = builder.add_word("ไหม", 80, 260, &[reading("may4"), reading("may3")]);
     builder.add_bigram(khon, di, 70, 12);
     builder.add_bigram(None, khon, 40, 9);
     builder.add_bigram(di, may, 0, 31);
@@ -42,7 +36,8 @@ fn what_is_built_is_read_back() {
     let lexicon = Lexicon::from_bytes(&small().build()).expect("a lexicon");
     assert_eq!(lexicon.len(), 4);
     assert!(!lexicon.is_empty());
-    assert_eq!(lexicon.reading_count(), 5);
+    // ไหม is said rising, or high as a question particle: two readings of one syllable.
+    assert_eq!(lexicon.reading_count(), 6);
     assert_eq!(lexicon.pair_count(), 5);
     assert_eq!(
         lexicon.totals(),
@@ -76,11 +71,27 @@ fn what_is_built_is_read_back() {
             casual: 15
         }
     );
-    let readings: Vec<(Vec<_>, f32)> = lexicon
-        .readings(id("ผล"))
-        .map(|(syls, penalty)| (syls.to_vec(), penalty))
-        .collect();
-    assert_eq!(readings, [(syls("phon"), 0.0), (syls("phon.la"), 1.25)]);
+    let readings = |thai: &str| -> Vec<(Vec<_>, Vec<Tone>, f32)> {
+        lexicon
+            .readings(id(thai))
+            .map(|(syls, tones, penalty)| (syls.to_vec(), tones.to_vec(), penalty))
+            .collect()
+    };
+    assert_eq!(
+        readings("ผล"),
+        [
+            (syls("phon"), vec![Tone::Rising], 0.0),
+            (syls("phon.la"), vec![Tone::Rising, Tone::High], 1.25)
+        ]
+    );
+    assert_eq!(
+        readings("ไหม"),
+        [
+            (syls("may"), vec![Tone::Rising], 0.0),
+            (syls("may"), vec![Tone::High], 0.0)
+        ]
+    );
+    assert_eq!(readings("คน"), [(syls("khon"), tones("khon"), 0.0)]);
 
     let pair = |prev: Option<&str>, next: Option<&str>| lexicon.pair(prev.map(id), next.map(id));
     let counts = |formal, casual| Counts { formal, casual };
@@ -129,7 +140,8 @@ fn the_sound_index_leads_from_syllables_to_words() {
     assert_eq!(walk("khon"), Some(vec![("คน", 0.0)]));
     assert_eq!(walk("phon"), Some(vec![("ผล", 0.0)]));
     assert_eq!(walk("phon.la"), Some(vec![("ผล", 1.25)]));
-    assert_eq!(walk("may"), Some(vec![("ไหม", 0.0)]));
+    // Tones are not part of the walk: both ways to say ไหม sit at the one place.
+    assert_eq!(walk("may"), Some(vec![("ไหม", 0.0), ("ไหม", 0.0)]));
     assert_eq!(walk("kon"), None);
     assert_eq!(walk("phon.la.may"), None);
     assert!(sounds.soundings(sounds.root()).is_empty());
@@ -144,25 +156,17 @@ fn the_same_inputs_give_the_same_bytes_in_any_order() {
     assert_eq!(small().build(), bytes);
 
     let mut builder = LexiconBuilder::new();
-    let may = builder.add_word("ไหม", 80, 260, &[reading("may")]);
+    let may = builder.add_word("ไหม", 80, 260, &[reading("may4"), reading("may3")]);
     let di = builder.add_word("ดี", 850, 300, &[reading("di:")]);
     builder.add_bigram(may, None, 22, 140);
     builder.set_sentences(4_000, 1_200);
-    let phon = builder.add_word("ผล", 120, 15, &[reading("phon")]);
+    let phon = builder.add_word("ผล", 120, 15, &[reading("phon4")]);
     let khon = builder.add_word("คน", 900, 400, &[reading("khon")]);
     builder.add_bigram(phon, di, 3, 0);
     builder.add_bigram(di, may, 0, 31);
     builder.add_bigram(None, khon, 40, 9);
     builder.add_bigram(khon, di, 70, 12);
-    let again = builder.add_word(
-        "ผล",
-        0,
-        0,
-        &[Reading {
-            syls: syls("phon.la"),
-            penalty: 1.25,
-        }],
-    );
+    let again = builder.add_word("ผล", 0, 0, &[reading_with("phon4.la3", 1.25)]);
     assert_eq!(again, phon);
     builder.set_totals(50_000, 9_000);
     assert_eq!(builder.build(), bytes);
@@ -171,13 +175,11 @@ fn the_same_inputs_give_the_same_bytes_in_any_order() {
 #[test]
 fn adding_a_word_again_adds_its_counts_and_merges_its_readings() {
     let mut builder = LexiconBuilder::new();
-    let penalised = |penalty: f32| Reading {
-        syls: syls("phon"),
-        penalty,
-    };
+    let penalised = |penalty: f32| reading_with("phon4", penalty);
     let first = builder.add_word("ผล", 100, 10, &[penalised(2.0)]);
-    let second = builder.add_word("ผล", 20, 5, &[penalised(0.5), reading("phon.la")]);
-    let third = builder.add_word("ผล", 1, 1, &[penalised(3.0)]);
+    let second = builder.add_word("ผล", 20, 5, &[penalised(0.5), reading("phon4.la3")]);
+    // The same syllables said with another tone are another reading, with its own penalty.
+    let third = builder.add_word("ผล", 1, 1, &[penalised(3.0), reading_with("phon0", 4.0)]);
     assert!(first.is_some());
     assert_eq!((first, first), (second, third));
     builder.add_bigram(first, None, 4, 0);
@@ -192,11 +194,18 @@ fn adding_a_word_again_adds_its_counts_and_merges_its_readings() {
             casual: 16
         }
     );
-    let readings: Vec<(Vec<_>, f32)> = lexicon
+    let readings: Vec<(Vec<_>, Vec<Tone>, f32)> = lexicon
         .readings(word)
-        .map(|(syls, penalty)| (syls.to_vec(), penalty))
+        .map(|(syls, tones, penalty)| (syls.to_vec(), tones.to_vec(), penalty))
         .collect();
-    assert_eq!(readings, [(syls("phon"), 0.5), (syls("phon.la"), 0.0)]);
+    assert_eq!(
+        readings,
+        [
+            (syls("phon"), vec![Tone::Rising], 0.5),
+            (syls("phon.la"), vec![Tone::Rising, Tone::High], 0.0),
+            (syls("phon"), vec![Tone::Mid], 4.0)
+        ]
+    );
     assert_eq!(
         lexicon.pair(Some(word), None),
         Counts {
@@ -210,15 +219,21 @@ fn adding_a_word_again_adds_its_counts_and_merges_its_readings() {
 fn a_word_that_cannot_be_typed_or_stored_is_refused() {
     let mut builder = LexiconBuilder::new();
     assert_eq!(builder.add_word("คน", 5, 5, &[]), None);
-    let no_syllables = Reading {
+    let no_syllables = TonedReading {
         syls: Vec::new(),
+        tones: Vec::new(),
         penalty: 0.0,
     };
     assert_eq!(builder.add_word("คน", 5, 5, &[no_syllables]), None);
-    let not_a_cost = |penalty: f32| Reading {
-        syls: syls("khon"),
-        penalty,
-    };
+    // One tone for each syllable, no fewer and no more.
+    for tones in [Vec::new(), vec![Tone::Mid, Tone::Mid]] {
+        let wrong = TonedReading {
+            tones,
+            ..reading("khon")
+        };
+        assert_eq!(builder.add_word("คน", 5, 5, &[wrong]), None);
+    }
+    let not_a_cost = |penalty: f32| reading_with("khon", penalty);
     assert_eq!(builder.add_word("คน", 5, 5, &[not_a_cost(f32::NAN)]), None);
     assert_eq!(
         builder.add_word("คน", 5, 5, &[not_a_cost(f32::INFINITY)]),
@@ -233,7 +248,7 @@ fn a_word_that_cannot_be_typed_or_stored_is_refused() {
     let mut builder = LexiconBuilder::new();
     builder.add_word("คน", 5, 5, &[not_a_cost(-3.0)]);
     let lexicon = Lexicon::from_bytes(&builder.build()).expect("a lexicon");
-    let penalties: Vec<f32> = lexicon.readings(WordId(0)).map(|(_, p)| p).collect();
+    let penalties: Vec<f32> = lexicon.readings(WordId(0)).map(|(_, _, p)| p).collect();
     assert_eq!(penalties, [0.0]);
 }
 
@@ -293,6 +308,16 @@ fn bytes_that_are_not_a_lexicon_are_refused_by_name() {
         Lexicon::from_bytes(&other_version).err(),
         Some(LexiconError::UnsupportedVersion(FORMAT_VERSION + 1))
     );
+    // A file of the format before tones is refused by its version, whatever follows it,
+    // with words that say what to do.
+    let mut version_one = bytes.clone();
+    version_one[8..12].copy_from_slice(&1u32.to_le_bytes());
+    let refused = Lexicon::from_bytes(&version_one).err();
+    assert_eq!(refused, Some(LexiconError::UnsupportedVersion(1)));
+    let message = refused.expect("refused").to_string();
+    assert!(message.contains("format version 1"), "{message}");
+    assert!(message.contains("kunchai-lexgen build"), "{message}");
+    assert!(message.contains("ops/install.sh"), "{message}");
     let mut longer = bytes.clone();
     longer.push(0);
     assert!(matches!(
@@ -388,7 +413,7 @@ fn the_format_is_compact() {
     }
     let bytes = builder.build();
     let lexicon = Lexicon::from_bytes(&bytes).expect("a lexicon");
-    let words = 2_000 * ("กาดีก".len() + 2 + 2 + 1 + 1 + 4 + 4);
+    let words = 2_000 * ("กาดีก".len() + 2 + 2 + 1 + 1 + 4 + 2 + 4);
     let per_pair = (bytes.len() - words) as f64 / lexicon.pair_count() as f64;
     assert!(lexicon.pair_count() > 39_000);
     assert!(

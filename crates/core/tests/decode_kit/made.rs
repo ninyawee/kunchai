@@ -5,9 +5,13 @@
 //! a skew that gives the commonest syllable some thirty one-syllable words when there are
 //! 60,000 words, as toneless Thai has. Each word comes with the way this user would type it
 //! (bare `k p t`, no vowel length), so a buffer of them is as ambiguous as real input.
+//!
+//! Tones are not drawn: each follows from the word's number, the syllable and its place, so
+//! the words and their sounds are what they were before the lexicon held tones. Every
+//! seventh word is also said a second way that differs only in tone.
 
 use kunchai_core::lexicon::LexiconBuilder;
-use kunchai_core::phon::{Coda, Glide, Onset, Reading, Syl, Vowel};
+use kunchai_core::phon::{Coda, Glide, Onset, Syl, Tone, TonedReading, Vowel};
 
 /// A repeatable source of numbers: the same seed gives the same run.
 pub struct Random(pub u64);
@@ -162,6 +166,18 @@ pub struct Made {
     pub bytes: Vec<u8>,
     /// Each word as typed, commonest words first.
     pub spellings: Vec<String>,
+    /// The same words typed with the tone digit of their first reading after every syllable.
+    pub toned: Vec<String>,
+}
+
+/// The tones word `number` is said with when its syllables are `syls`; `shift` gives another
+/// way to say the same syllables.
+fn tones_of(number: usize, syls: &[Syl], shift: usize) -> Vec<Tone> {
+    (syls.iter().enumerate())
+        .map(|(at, syl)| {
+            Tone::ALL[(number + at * 3 + usize::from(syl.bits()) + shift) % Tone::COUNT]
+        })
+        .collect()
 }
 
 /// A lexicon of `words` words, a third of them with a second reading, and about `pairs`
@@ -179,6 +195,7 @@ pub fn make_lexicon(words: usize, pairs: usize) -> Made {
     let mut builder = LexiconBuilder::new();
     let mut ids = Vec::with_capacity(words);
     let mut spellings = vec![String::new(); words];
+    let mut toned = vec![String::new(); words];
     let mut tokens = 0u64;
     for number in 0..words {
         let length = random.weighted(&[(1usize, 9), (2, 38), (3, 28), (4, 15), (5, 6), (6, 4)]);
@@ -194,13 +211,30 @@ pub fn make_lexicon(words: usize, pairs: usize) -> Made {
         let casual = (400_000 / ((rank * 31 + 7) % words + 1)) as u32;
         tokens += u64::from(formal);
         typed_word(&syls, &mut spellings[rank]);
-        let mut readings = vec![Reading { syls, penalty: 0.0 }];
+        let first_tones = tones_of(number, &syls, 0);
+        for (&syl, tone) in syls.iter().zip(&first_tones) {
+            typed(syl, &mut toned[rank]);
+            toned[rank].push(char::from(b'0' + tone.id()));
+        }
+        let other_tones = (number % 7 == 0).then(|| TonedReading {
+            syls: syls.clone(),
+            tones: tones_of(number, &syls, 2),
+            penalty: 0.0,
+        });
+        let mut readings = vec![TonedReading {
+            syls,
+            tones: first_tones,
+            penalty: 0.0,
+        }];
         if number % 3 == 0 {
-            readings.push(Reading {
-                syls: said(&mut random),
+            let syls = said(&mut random);
+            readings.push(TonedReading {
+                tones: tones_of(number, &syls, 1),
+                syls,
                 penalty: 1.5,
             });
         }
+        readings.extend(other_tones);
         ids.push(builder.add_word(&name(number), formal, casual, &readings));
     }
     builder.set_totals(tokens * 2, tokens / 5);
@@ -227,6 +261,7 @@ pub fn make_lexicon(words: usize, pairs: usize) -> Made {
     Made {
         bytes: builder.build(),
         spellings,
+        toned,
     }
 }
 

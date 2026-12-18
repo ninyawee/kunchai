@@ -83,8 +83,67 @@ fn readings_of(lexicon: &kunchai_core::lexicon::Lexicon, word: &str) -> Vec<Stri
         .unwrap_or_else(|| panic!("{word} is not a word"));
     lexicon
         .readings(id)
-        .map(|(syls, penalty)| format!("{}@{penalty}", kunchai_core::phon::show(syls)))
+        .map(|(syls, _, penalty)| format!("{}@{penalty}", kunchai_core::phon::show(syls)))
         .collect()
+}
+
+/// The word's readings, each as the tone digits of its syllables: `04` is mid, rising.
+fn tones_of(lexicon: &kunchai_core::lexicon::Lexicon, word: &str) -> Vec<String> {
+    let id = lexicon
+        .find(word)
+        .unwrap_or_else(|| panic!("{word} is not a word"));
+    lexicon
+        .readings(id)
+        .map(|(_, tones, _)| tones.iter().map(|t| char::from(b'0' + t.id())).collect())
+        .collect()
+}
+
+#[test]
+fn every_reading_has_its_tones_from_the_best_source_that_has_them() {
+    use kunchai_core::lexicon::Lexicon;
+    let (report, bytes) = build_lexicon(&sources(), &Settings::default()).expect("the build");
+    let lexicon = Lexicon::from_bytes(&bytes).expect("the lexicon loads");
+    // From Wiktionary's IPA: the tone a word is said with, not the one it is written with.
+    for (word, tones) in [
+        ("มา", &["0"][..]),
+        ("ม้า", &["3"]),
+        ("หมา", &["4"]),
+        ("ใหม่", &["1"]),
+        ("ไม่", &["2"]),
+        ("รัก", &["3"]),
+        ("มาก", &["2"]),
+        ("หก", &["1"]),
+        ("คะ", &["3"]),
+        ("น้ำ", &["3", "3"]),
+        ("อนาคต", &["103"]),
+        ("หนังสือ", &["44"]),
+        // Said two ways that differ only in tone: two readings.
+        ("เขา", &["4", "3"]),
+        ("ไหม", &["4", "3"]),
+        ("ฉัน", &["4", "3"]),
+        ("ค่ะ", &["2", "1"]),
+        // Written by hand in extra.tsv.
+        ("ป้ะ", &["3"]),
+        ("เด๋ว", &["4"]),
+        // Read by rule, from a row of extra.tsv with no reading.
+        ("ป่ะ", &["1"]),
+        // Composed from dictionary words, with their tones.
+        ("ปลายประสาท", &["011"]),
+    ] {
+        assert_eq!(tones_of(&lexicon, word), tones, "{word}");
+    }
+    // Every reading has tones, and nearly all come from a source and not from the fallback.
+    use kunchai_lexgen::ToneSource;
+    let total: usize = report.tones_by_source.values().sum();
+    assert_eq!(total, lexicon.reading_count());
+    let unknown = report.tones_by_source.get(&ToneSource::Unknown);
+    assert_eq!(unknown, None, "readings with no tone source");
+    let from = |source: ToneSource| report.tones_by_source.get(&source).copied().unwrap_or(0);
+    assert!(from(ToneSource::WiktionaryIpa) > 22_000, "{report:?}");
+    assert!(from(ToneSource::VolubilisRespelling) > 11_000);
+    assert!(from(ToneSource::Parts) > 18_000);
+    assert!(from(ToneSource::Rules) > 20_000);
+    assert!(report.tone_variants > 400, "{}", report.tone_variants);
 }
 
 #[test]
