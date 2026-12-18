@@ -458,6 +458,15 @@ void testLayouts(Instance *instance, Harness &h) {
 
     // A chord stays a chord, and is passed on.
     FCITX_ASSERT(!h.key(thai(0x0e32, kCodeK, KeyState::Ctrl)));
+    // A key with AltGr goes by keysym, as the layout's own third character would, and says
+    // nothing about the layout: after a Greek letter typed with it (QWERTZ has Ω on
+    // AltGr+Shift+Q), the Thai 2 key is still read by position.
+    FCITX_ASSERT(!h.key(thai(0x0e32, kCodeK, KeyState::Mod5)));
+    FCITX_ASSERT(!h.key(latin(FcitxKey_Greek_OMEGA, kCodeQ,
+                              KeyStates{KeyState::Shift, KeyState::Mod5})));
+    h.assertIdle();
+    h.expect("2");
+    FCITX_ASSERT(h.key(th2));
     // Keycode 0 and keycodes outside the block (on-screen and virtual keyboards) go by
     // keysym, and a Latin letter from them leaves the guess as it was.
     FCITX_ASSERT(h.key(latin(FcitxKey_x, 0)));
@@ -493,8 +502,9 @@ void testLayouts(Instance *instance, Harness &h) {
     FCITX_ASSERT(h.key("Escape"));
     auto passed = [&h](std::initializer_list<std::pair<uint32_t, int>> keys) {
         for (const auto &[c, code] : keys) {
-            const Key k = c >= 0xe00 && c <= 0xe7f ? thai(c, code)
-                                                   : latin(static_cast<KeySym>(c), code);
+            // A character beyond ASCII by its code point; ASCII and named keys by keysym.
+            const Key k = c >= 0x80 && c < 0xff00 ? thai(c, code)
+                                                  : latin(static_cast<KeySym>(c), code);
             FCITX_ASSERT(!h.key(k)) << k.toString() << " at " << code;
         }
         h.assertIdle();
@@ -511,6 +521,16 @@ void testLayouts(Instance *instance, Harness &h) {
     // The first key of the real keyboard after it ends the run and is read by position.
     h.expect("2");
     FCITX_ASSERT(h.key(th2));
+    // กขคกงภ: the second ก, on keycode 9 again, may be the first key of a new call, but the
+    // run it came from is kept too, so ง and ภ after it (ภ on the 4 key's keycode, where
+    // Kedmanee has it) are still that run's.
+    passed({{0x0e01, 9}, {0x0e02, 10}, {0x0e04, 11}, {0x0e01, 9}, {0x0e07, 12},
+            {0x0e20, 13}});
+    // The keys of a run say nothing about the layout: after Russian text from wtype (да,
+    // with а on the 1 key's keycode), the Thai 3 key's minus is still read by position.
+    passed({{0x0434, 9}, {0x0430, 10}});
+    h.expect("3");
+    FCITX_ASSERT(h.key(latin(FcitxKey_minus, kCode3)));
     // A new call that starts with the same key as the last one: its next keys are its own.
     passed({{0x0e2a, 9}, {0x0e27, 10}});
     passed({{0x0e2a, 9}, {0x0e45, 10}, {'/', 11}});
@@ -586,6 +606,19 @@ void testLayouts(Instance *instance, Harness &h) {
     FCITX_ASSERT(h.key(latin(FcitxKey_Down, kCodeDown)));
     h.expect("ก้น");
     FCITX_ASSERT(h.key(th2));
+    // A Thai layout on the item: fcitx turns the US keys into Thai ones itself. kunchai
+    // does not read them back by position, so fcitx types them as Thai (it commits the
+    // character of a converted key no engine took).
+    setKunchaiLayout(instance, "th");
+    instance->setCurrentInputMethod(ic, "kunchai", false);
+    for (const auto &[k, typed] :
+         {std::pair<Key, const char *>{latin(FcitxKey_k, kCodeK), "า"},
+          {latin(FcitxKey_o, kCodeO), "น"},
+          {latin(FcitxKey_n, kCodeN), "ื"}}) {
+        h.expect(typed);
+        FCITX_ASSERT(h.key(k)) << k.toString();
+        h.assertIdle();
+    }
     // A layout on the item that is the group's own is no conversion: read by position.
     setKunchaiLayout(instance, "us");
     instance->setCurrentInputMethod(ic, "kunchai", false);
@@ -599,6 +632,9 @@ void testLayouts(Instance *instance, Harness &h) {
     typeKeys(h, {thai(0x0e19, kCodeK), thai(0x0e27, kCodeO), thai(0x0e04, kCodeN)});
     FCITX_ASSERT(h.preedit() == "kon") << h.preedit();
     FCITX_ASSERT(h.key("Escape"));
+    // TIS-820.2538: its 1 key gives ฿, where Kedmanee has ๅ and Pattachote an equals sign.
+    h.expect("1");
+    FCITX_ASSERT(h.key(thai(0x0e3f, kCode1)));
 
     // Dvorak: the US c, s, l positions give k, o, n. A letter of a Latin layout means the
     // layout is read by keysym, so the slash on the [ key is not taken for that key's
@@ -628,8 +664,11 @@ void testLayouts(Instance *instance, Harness &h) {
     FCITX_ASSERT(h.key("Escape"));
 
     // Other input methods are not changed: keyboard-us passes the Thai keys on. What was
-    // typed there still tells kunchai the layout, so the slash on its 2 key after the
-    // switch is read by position.
+    // typed there still tells kunchai the layout: a Latin letter in kunchai turned reading
+    // by position off, the Thai letter under keyboard-us turns it on again, so the minus
+    // on the 3 key after the switch back is read by position.
+    FCITX_ASSERT(h.key(usQ));
+    FCITX_ASSERT(h.key("Escape"));
     instance->setCurrentInputMethod(ic, "keyboard-us", false);
     FCITX_ASSERT(!h.key(thK));
     FCITX_ASSERT(!h.key(th2));
@@ -660,6 +699,11 @@ void testLayouts(Instance *instance, Harness &h) {
     // is, since wtype puts a slash on that keycode too (12/05 gives it keycode 11).
     FCITX_ASSERT(h.key(usQ));
     FCITX_ASSERT(h.key("Escape"));
+    FCITX_ASSERT(!h.key(th2));
+    // A Thai character on a key where no Thai layout has it (ก on the 1 key's keycode, as a
+    // virtual keyboard can send it) does not turn reading by position on: the slash after
+    // it is still passed on.
+    FCITX_ASSERT(!h.key(thai(0x0e01, kCode1)));
     FCITX_ASSERT(!h.key(th2));
     // A minus on the minus key is a minus.
     FCITX_ASSERT(!h.key(latin(FcitxKey_minus, kCodeMinus)));
