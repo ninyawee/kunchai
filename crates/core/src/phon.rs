@@ -3,9 +3,10 @@
 //! A Thai syllable, without tone, is an onset, an optional glide (the second consonant of a
 //! cluster), a vowel with a length, and a coda. Thai spelling is turned into these (`thai`),
 //! typed Latin is matched against these (`latin`), and the lexicon stores them (`lexicon`).
-//! A syllable carries no tone and the lexicon stores none. `Tone` names the five tones, and
-//! `thai` works out the tone of each syllable beside it (`thai::parse_ipa_toned`,
-//! `thai::read_respelling_toned`, `thai::g2p_toned`).
+//! A syllable carries no tone. `Tone` names the five tones; `thai` works out the tone of each
+//! syllable beside it (`thai::parse_ipa_toned`, `thai::read_respelling_toned`,
+//! `thai::g2p_toned`), and the lexicon stores one tone beside each syllable of a reading
+//! (`TonedReading`).
 
 use crate::prelude::*;
 use core::fmt;
@@ -310,6 +311,17 @@ impl fmt::Debug for Syl {
 #[derive(Clone, PartialEq, Debug)]
 pub struct Reading {
     pub syls: Vec<Syl>,
+    pub penalty: f32,
+}
+
+/// One way to say a word as the lexicon stores it: the syllables, the tone each is said with,
+/// and the penalty of a `Reading`. Two ways to say a word that differ only in tone (เขา said
+/// rising or high) are two of these.
+#[derive(Clone, PartialEq, Debug)]
+pub struct TonedReading {
+    pub syls: Vec<Syl>,
+    /// One tone for each syllable, in order.
+    pub tones: Vec<Tone>,
     pub penalty: f32,
 }
 

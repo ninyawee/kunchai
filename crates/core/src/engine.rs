@@ -276,6 +276,10 @@ impl Convert for Engine {
     /// a row that already leads teaches nothing, and with no reading at all every word of
     /// `picked` is remembered. A word the lexicon does not have, or whose range does not
     /// lie in `latin`, is not remembered.
+    ///
+    /// Tone digits in `latin` are not part of what is remembered: an entry is kept under
+    /// the letters alone. A row with a word that contradicts a typed tone teaches nothing:
+    /// the memory could not make it lead there, and either the digit or the row was a slip.
     fn learn(
         &mut self,
         latin: &str,
@@ -283,6 +287,9 @@ impl Convert for Engine {
         picked: &Candidate,
         over: Option<&Candidate>,
     ) {
+        if self.decoder().contradicts(latin, picked) {
+            return;
+        }
         let whole =
             picked.words.len() > 1 || picked.latin_len >= latin.trim_end_matches('\'').len();
         // A word picked from the start of the buffer that no reading of the whole buffer

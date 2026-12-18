@@ -28,7 +28,8 @@ pp. 1317–1325):
 pronunciation fields were kept (the hyphenated Thai respelling, the IPA string and a few
 labels such as "bound form" or "colloquial"); definitions, translations, examples and all other
 fields were dropped; headwords not written purely in Thai script were dropped; repeated
-pronunciations were merged and labels were renamed into one short English vocabulary.
+pronunciations were merged and labels were renamed into one short English vocabulary. The built
+`lexicon.bin` holds, from these fields, each word's syllables and the tone of each.
 
 ## Volubilis
 
@@ -40,7 +41,8 @@ pronunciations were merged and labels were renamed into one short English vocabu
 
 **Changes made.** Only the Thai headword and its `SYLLAB` respelling were kept; entries that
 are not one Thai-script word, or whose respelling is missing or cut short, were dropped;
-whitespace and brackets were removed and alternatives split.
+whitespace and brackets were removed and alternatives split. The built `lexicon.bin` holds, from
+the respelling, the syllables and their tones of words Wiktionary does not have.
 
 ## VISTEC-TP-TH-2021
 

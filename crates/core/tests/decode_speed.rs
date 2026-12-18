@@ -1,5 +1,8 @@
 //! The speed gates of docs/spec.md, on a made-up lexicon the size of the real one: 60,000
-//! words, 80,000 readings, a million word pairs (`decode_kit/made.rs` says how it is made).
+//! words, 80,000 readings over their letters, a million word pairs (`decode_kit/made.rs` says
+//! how it is made). Every seventh word is also said a second way that differs only in tone,
+//! far more often than in the real lexicon (one word in 130), which brings the readings to
+//! 88,600.
 //! Run with
 //! `cargo test --release -p kunchai-core --test decode_speed -- --ignored --nocapture`.
 
@@ -28,6 +31,24 @@ fn buffers(made: &Made, letters: usize, count: usize, seed: u64) -> Vec<String> 
             buffer.push_str(&made.spellings[random.skewed(8_000, 2.0)]);
         }
         if buffer.len() == letters {
+            found.push(buffer);
+        }
+    }
+    found
+}
+
+/// Buffers of exactly `letters` letters and as many tone digits as they have syllables: each
+/// a run of words typed with the tone of every syllable.
+fn toned_buffers(made: &Made, letters: usize, count: usize, seed: u64) -> Vec<String> {
+    let mut random = Random(seed);
+    let typed = |buffer: &str| buffer.bytes().filter(u8::is_ascii_alphabetic).count();
+    let mut found = Vec::new();
+    while found.len() < count {
+        let mut buffer = String::new();
+        while typed(&buffer) < letters {
+            buffer.push_str(&made.toned[random.skewed(8_000, 2.0)]);
+        }
+        if typed(&buffer) == letters && buffer.len() <= MAX_BUFFER {
             found.push(buffer);
         }
     }
@@ -156,6 +177,37 @@ fn the_lexicon_loads_and_buffers_convert_within_the_spec() {
         );
     }
 
+    // The same with a tone digit after every syllable: the letters are what is searched, so
+    // the limits are those of the same number of letters.
+    for (letters, limit, median) in gates {
+        let buffers = toned_buffers(&made, letters, 200, 0xbb67_ae85 + letters as u64);
+        let timing = time_buffers(&engine, &buffers);
+        println!(
+            "{letters} letters with tone digits: median {:?}, worst {:?} ({}), {} of {} covered",
+            timing.median,
+            timing.worst,
+            timing.worst_buffer,
+            timing.covered,
+            buffers.len()
+        );
+        assert_eq!(
+            timing.covered,
+            buffers.len(),
+            "a buffer of whole words typed with their tones has a reading"
+        );
+        assert!(
+            timing.worst < limit,
+            "{} took {:?}, over the {limit:?} allowed for {letters} letters",
+            timing.worst_buffer,
+            timing.worst
+        );
+        assert!(
+            timing.median < median,
+            "the median at {letters} letters with tone digits is {:?}, over the {median:?} allowed",
+            timing.median
+        );
+    }
+
     // Buffers that end in the middle of a word, so that the last word is completed: whole
     // words, then the first two to four letters of another.
     for (letters, limit, median) in gates {
@@ -258,6 +310,33 @@ fn the_lexicon_loads_and_buffers_convert_within_the_spec() {
     assert!(
         timing.worst < Duration::from_millis(15),
         "{} took {:?}: the search bounds do not hold a worst case",
+        timing.worst_buffer,
+        timing.worst
+    );
+
+    // The same kind of buffer with digits: a tone after every syllable, right or wrong, and
+    // a single digit at the end of a buffer that is otherwise as hard as it gets.
+    let toned_hard: Vec<String> = ["ka1", "a0", "kan2", "pai3", "kra4", "o1", "tang0"]
+        .iter()
+        .map(|part| part.repeat(MAX_BUFFER / part.len()))
+        .chain(["ka", "a", "kan", "ng"].iter().map(|part| {
+            let mut buffer = part.repeat(MAX_BUFFER / part.len());
+            buffer.truncate(MAX_BUFFER - 1);
+            let letter = buffer
+                .trim_end_matches(|c: char| !c.is_ascii_alphabetic())
+                .len();
+            buffer.truncate(letter);
+            buffer + "2"
+        }))
+        .collect();
+    let timing = time_buffers(&engine, &toned_hard);
+    println!(
+        "{MAX_BUFFER} characters with tone digits, worst cases: median {:?}, worst {:?} ({})",
+        timing.median, timing.worst, timing.worst_buffer
+    );
+    assert!(
+        timing.worst < Duration::from_millis(15),
+        "{} took {:?}: the search bounds do not hold a worst case with digits",
         timing.worst_buffer,
         timing.worst
     );

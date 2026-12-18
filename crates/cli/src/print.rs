@@ -1,7 +1,9 @@
 //! What the commands print.
 
 use crate::chunks::{Chunk, joined};
-use crate::eval::{CompletionMeasure, Gates, MUST_FIRST_PERCENT, MUST_TOP3_PERCENT, Report, Tally};
+use crate::eval::{
+    CompletionMeasure, Gates, MUST_FIRST_PERCENT, MUST_TOP3_PERCENT, Report, Tally, ToneMeasure,
+};
 use crate::gold::{GateClass, Kind};
 use kunchai_core::convert::{Candidate, MAX_BUFFER};
 use kunchai_core::decode::Explanation;
@@ -15,7 +17,7 @@ pub fn decode(chunks: &[Chunk], out: &mut dyn Write) -> io::Result<()> {
         let Some(left) = &chunk.left else {
             writeln!(
                 out,
-                "{}  (not given to the engine: more than {MAX_BUFFER} letters, or something other than letters and apostrophes)",
+                "{}  (not given to the engine: more than {MAX_BUFFER} characters, or something other than letters, apostrophes and a tone digit 0 to 4 right after a letter)",
                 chunk.latin
             )?;
             writeln!(out, "  kept as typed")?;
@@ -227,6 +229,110 @@ pub fn completions(measure: &CompletionMeasure, out: &mut dyn Write) -> io::Resu
     Ok(())
 }
 
+/// Prints the tone measure: where the expected text stands among the rows without digits,
+/// with every tone typed, with the last only and with one wrong; what the digits gain; the
+/// cases left out; and the cases the digits move down.
+pub fn tones(measure: &ToneMeasure, out: &mut dyn Write) -> io::Result<()> {
+    writeln!(out)?;
+    writeln!(
+        out,
+        "tones: one-piece cases typed with tone digits (rows as a session shows them)"
+    )?;
+    writeln!(
+        out,
+        "{:<26}{:>6}  {:>14}  {:>14}  {:>14}",
+        "", "tries", "first row", "first 3 rows", "first page"
+    )?;
+    for (name, tally) in [
+        ("without digits", &measure.plain),
+        ("every tone typed", &measure.every),
+        ("last tone only", &measure.last),
+        ("one tone wrong", &measure.one_wrong),
+        ("shared final, no digits", &measure.shared_plain),
+        ("shared final, every tone", &measure.shared_every),
+    ] {
+        let percent = |part: usize| shown(percent_of(part, tally.cases));
+        writeln!(
+            out,
+            "{:<26}{:>6}  {:>6} {:>7}  {:>6} {:>7}  {:>6} {:>7}",
+            name,
+            tally.cases,
+            tally.first,
+            percent(tally.first),
+            tally.top3,
+            percent(tally.top3),
+            tally.page,
+            percent(tally.page)
+        )?;
+    }
+    let gain = |with: usize, without: usize| with as i64 - without as i64;
+    for (name, tally) in [
+        ("every tone typed", &measure.every),
+        ("the last tone only", &measure.last),
+    ] {
+        writeln!(
+            out,
+            "{name} against no digits: first row {:+} cases, first 3 rows {:+}, first page {:+}",
+            gain(tally.first, measure.plain.first),
+            gain(tally.top3, measure.plain.top3),
+            gain(tally.page, measure.plain.page)
+        )?;
+    }
+    writeln!(
+        out,
+        "one tone wrong is tried once for each syllable of each case, that syllable given another tone"
+    )?;
+    writeln!(
+        out,
+        "shared final: the cases whose letters share a final consonant between two syllables, kept apart; a digit after the first syllable's own letters ends it before the consonant"
+    )?;
+    writeln!(
+        out,
+        "not measured: {} cases of several pieces, {} the letters do not spell, {} too long with digits",
+        measure.several_pieces, measure.unread, measure.too_long
+    )?;
+    let place = |row: Option<usize>| match row {
+        Some(row) => format!("row {}", row + 1),
+        None => "not in the rows".to_string(),
+    };
+    let lists = [
+        (
+            "lower in the rows with every tone typed than without",
+            &measure.worse,
+        ),
+        (
+            "shared final, every tone typed, against no digits",
+            &measure.shared,
+        ),
+    ];
+    for (name, list) in lists {
+        writeln!(out, "{name}: {}", list.len())?;
+        list_rows(list, &place, out)?;
+    }
+    Ok(())
+}
+
+/// One line for each case: its line, Latin, Latin with digits, text, and its rows.
+fn list_rows(
+    list: &[crate::eval::Worse],
+    place: &dyn Fn(Option<usize>) -> String,
+    out: &mut dyn Write,
+) -> io::Result<()> {
+    for worse in list {
+        writeln!(
+            out,
+            "  {}\t{}\t{}\t{}\t{} -> {}",
+            worse.case.line,
+            worse.case.latin,
+            worse.typed,
+            worse.case.thai,
+            place(worse.plain),
+            place(worse.toned)
+        )?;
+    }
+    Ok(())
+}
+
 fn percent_of(part: usize, whole: usize) -> Option<f64> {
     (whole > 0).then(|| part as f64 * 100.0 / whole as f64)
 }
@@ -291,10 +397,13 @@ fn explained(out: &mut dyn Write, label: &str, found: Option<Explanation>) -> io
         found.text, found.total, found.end
     )?;
     for word in &found.words {
-        let reading: Vec<String> = word.reading.iter().map(|syl| syl.to_string()).collect();
+        // Each syllable with the digit of the tone the reading says it with.
+        let reading: Vec<String> = (word.reading.iter().zip(&word.tones))
+            .map(|(syl, tone)| format!("{syl}{}", tone.id()))
+            .collect();
         writeln!(
             out,
-            "    {:<12} {:<14} count {:.2}{}  spelling {:.2}  penalty {:.2}  word {:.2}{}",
+            "    {:<12} {:<14} count {:.2}{}  spelling {:.2}  penalty {:.2}  word {:.2}{}{}",
             word.text,
             reading.join("."),
             word.count,
@@ -302,6 +411,11 @@ fn explained(out: &mut dyn Write, label: &str, found: Option<Explanation>) -> io
             word.spelling,
             word.penalty,
             word.word,
+            if word.tone > 0.0 {
+                format!("  tone {:.2}", word.tone)
+            } else {
+                String::new()
+            },
             if word.memory > 0.0 {
                 format!("  memory -{:.2}", word.memory)
             } else {

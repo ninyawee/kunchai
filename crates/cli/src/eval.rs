@@ -1,10 +1,11 @@
 //! Running the evaluation set through an engine, and the gates on the result
 //! (docs/spec.md, "Evaluation").
 
-use crate::chunks::{convert_line, joined};
+use crate::chunks::{convert_line, is_buffer, joined};
 use crate::gold::{self, Case, GateClass, Kind};
-use kunchai_core::convert::{Conversion, Convert, LeftContext};
+use kunchai_core::convert::{Conversion, Convert, LeftContext, MAX_BUFFER};
 use kunchai_core::engine::Engine;
+use kunchai_core::phon::Tone;
 use kunchai_core::session::{self, PAGE_SIZE};
 use std::path::Path;
 
@@ -274,6 +275,173 @@ pub fn measure_completions(engine: &dyn Convert, cases: &[Case]) -> CompletionMe
         let latin: String = latin;
         let conversion = engine.convert(&latin, &LeftContext::default());
         measure.pushed_short.add(&latin, &conversion);
+    }
+    measure
+}
+
+/// How typed tones do on the evaluation set (docs/spec.md, "Evaluation"): every case of one
+/// piece, typed with tone digits, and where its expected text then stands among the rows.
+/// The tone of each syllable, and where it ends, are the ones of the engine's own reading of
+/// the expected text from the case's letters (`tone_places`), so this measures what the
+/// digits do to the ranking, not whether the lexicon's tones are right.
+#[derive(Clone, PartialEq, Debug, Default)]
+pub struct ToneMeasure {
+    /// The measured cases as the set has them, without digits.
+    pub plain: RowTally,
+    /// The same cases with the right digit after every syllable.
+    pub every: RowTally,
+    /// With the right digit after the last syllable only.
+    pub last: RowTally,
+    /// With a digit after every syllable and one of them wrong: each case is counted once
+    /// for each of its syllables, that syllable given another tone.
+    pub one_wrong: RowTally,
+    /// Cases not measured: of several pieces.
+    pub several_pieces: usize,
+    /// Apart from the measured cases: those whose letters share a final consonant between two
+    /// syllables (`sawadee`, สวัส-ดี). A digit typed where the first syllable's own letters
+    /// end ends it there (`sa1wa1dee0`), so its reading cannot be the expected one. Without
+    /// digits, then with every tone typed there.
+    pub shared_plain: RowTally,
+    pub shared_every: RowTally,
+    /// Those cases, each with what was typed and the rows of its expected text.
+    pub shared: Vec<Worse>,
+    /// Not measured: the letters do not spell the expected text at all.
+    pub unread: usize,
+    /// Not measured: with its digits the case is longer than a buffer.
+    pub too_long: usize,
+    /// The measured cases whose expected text stands lower in the rows with every tone typed
+    /// than without.
+    pub worse: Vec<Worse>,
+}
+
+/// A case that typed tones made worse: what was typed, and the row of the expected text
+/// without digits and with them (`None`: not in the rows).
+#[derive(Clone, PartialEq, Debug)]
+pub struct Worse {
+    pub case: Case,
+    pub typed: String,
+    pub plain: Option<usize>,
+    pub toned: Option<usize>,
+}
+
+/// Why a buffer cannot be typed with the tones of a text: its letters do not spell it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Unread;
+
+/// Where the tone digits of a text go in a buffer: see [`tone_places`].
+#[derive(Clone, PartialEq, Debug)]
+pub struct TonePlaces {
+    /// For each syllable, in order: the byte where its digit is typed, and its tone.
+    pub places: Vec<(usize, Tone)>,
+    /// True when a syllable shares its final consonant with the next: its digit is then
+    /// before that consonant, and with it the letters no longer spell the text.
+    pub shared: bool,
+}
+
+/// Where the tone digits of `thai` go in `latin`, one buffer with no digits, and which they
+/// are: for each syllable of the cheapest way the letters spell `thai`, the byte one past its
+/// own last letter and its tone, in order.
+pub fn tone_places(engine: &Engine, latin: &str, thai: &str) -> Result<TonePlaces, Unread> {
+    let read = engine
+        .explain_text(latin, &LeftContext::default(), thai)
+        .ok_or(Unread)?;
+    let mut found = TonePlaces {
+        places: Vec::new(),
+        shared: false,
+    };
+    for word in &read.words {
+        if word.syllable_ends.len() != word.tones.len() {
+            return Err(Unread);
+        }
+        found.shared |= word.shares_consonant;
+        found.places.extend(
+            word.syllable_ends
+                .iter()
+                .copied()
+                .zip(word.tones.iter().copied()),
+        );
+    }
+    Ok(found)
+}
+
+/// `latin` with a tone digit put in at each of `places`, which are in ascending order.
+pub fn with_digits(latin: &str, places: &[(usize, Tone)]) -> String {
+    let mut typed = String::with_capacity(latin.len() + places.len());
+    let mut from = 0;
+    for &(at, tone) in places {
+        typed.push_str(&latin[from..at]);
+        typed.push(char::from(b'0' + tone.id()));
+        from = at;
+    }
+    typed.push_str(&latin[from..]);
+    typed
+}
+
+/// Measures typed tones on `cases`: see [`ToneMeasure`].
+pub fn measure_tones(engine: &Engine, cases: &[Case]) -> ToneMeasure {
+    let mut measure = ToneMeasure::default();
+    let left = LeftContext::default();
+    for case in cases {
+        if case.latin.contains(' ') || case.thai.contains(' ') {
+            measure.several_pieces += 1;
+            continue;
+        }
+        let found = match is_buffer(&case.latin) {
+            true => tone_places(engine, &case.latin, &case.thai),
+            false => Err(Unread),
+        };
+        let Ok(TonePlaces { places, shared }) = found else {
+            measure.unread += 1;
+            continue;
+        };
+        let every = with_digits(&case.latin, &places);
+        if every.len() > MAX_BUFFER {
+            measure.too_long += 1;
+            continue;
+        }
+        let row = |typed: &str| {
+            let conversion = engine.convert(typed, &left);
+            row_of(typed, &conversion, true, &case.thai)
+        };
+        let (plain, toned) = (row(&case.latin), row(&every));
+        if shared {
+            measure.shared_plain.add(plain);
+            measure.shared_every.add(toned);
+            measure.shared.push(Worse {
+                case: case.clone(),
+                typed: every,
+                plain,
+                toned,
+            });
+            continue;
+        }
+        measure.plain.add(plain);
+        measure.every.add(toned);
+        let last = &places[places.len().saturating_sub(1)..];
+        measure.last.add(row(&with_digits(&case.latin, last)));
+        for at in 0..places.len() {
+            // Another tone for this syllable: which of the four others turns with the case
+            // and the syllable, so that all are tried over the set.
+            let mut wrong = places.clone();
+            let right = usize::from(wrong[at].1.id());
+            wrong[at].1 = Tone::ALL[(right + 1 + (case.line + at) % 4) % Tone::COUNT];
+            measure
+                .one_wrong
+                .add(row(&with_digits(&case.latin, &wrong)));
+        }
+        let lower = match (plain, toned) {
+            (Some(plain), Some(toned)) => toned > plain,
+            (Some(_), None) => true,
+            (None, _) => false,
+        };
+        if lower {
+            measure.worse.push(Worse {
+                case: case.clone(),
+                typed: every,
+                plain,
+                toned,
+            });
+        }
     }
     measure
 }
@@ -563,6 +731,17 @@ mod tests {
         );
         let failing: Vec<usize> = report.failures().map(|o| o.case.line).collect();
         assert_eq!(failing, [3, 4, 6, 7]);
+    }
+
+    #[test]
+    fn tone_digits_go_in_after_the_syllables_they_belong_to() {
+        let places = [(3, Tone::Falling), (6, Tone::Falling)];
+        assert_eq!(with_digits("maidai", &places), "mai2dai2");
+        assert_eq!(with_digits("maidai", &places[1..]), "maidai2");
+        assert_eq!(with_digits("mai'dai", &[(3, Tone::Falling)]), "mai2'dai");
+        assert_eq!(with_digits("ma", &[(2, Tone::Mid)]), "ma0");
+        assert_eq!(with_digits("ma", &[(2, Tone::Rising)]), "ma4");
+        assert_eq!(with_digits("ma", &[]), "ma");
     }
 
     #[test]

@@ -101,11 +101,19 @@ fn run_command(
             gate,
             half,
             completions,
+            tones,
         } => {
             let mut cases = eval::load(&gold).map_err(Failure::Fatal)?;
             if let Some(half) = half {
                 cases.retain(|case| half.holds(case.line));
             }
+            // The tone measure asks the engine how it reads each expected text, which only
+            // the real engine can say: asked for first, so that nothing is printed when it
+            // cannot be had.
+            let real = match tones {
+                true => Some(real_engine(&engine, &weights, env, "`--tones`")?),
+                false => None,
+            };
             let loaded = load(&engine, &weights, env, streams.err)?;
             let report = eval::run(loaded.engine.as_ref(), &cases);
             let gates = Gates::of(&report);
@@ -121,6 +129,9 @@ fn run_command(
             if completions {
                 let measure = eval::measure_completions(loaded.engine.as_ref(), &cases);
                 print::completions(&measure, streams.out)?;
+            }
+            if let Some(real) = &real {
+                print::tones(&eval::measure_tones(real, &cases), streams.out)?;
             }
             if gate && !gates.met() {
                 streams.out.flush()?;
@@ -138,22 +149,33 @@ fn run_command(
             }
         }
         Command::Explain { latin, thai } => {
-            let path = match &engine {
-                EngineChoice::Toy => {
-                    return Err(Failure::Usage(
-                        "`explain` needs the real engine, not `--toy`".into(),
-                    ));
-                }
-                EngineChoice::Lexicon(path) => path.clone(),
-                EngineChoice::Search => {
-                    locate::find(env, &|path| path.is_file()).map_err(Failure::Fatal)?
-                }
-            };
-            let engine = engine_over(&path, &weights).map_err(Failure::Fatal)?;
+            let engine = real_engine(&engine, &weights, env, "`explain`")?;
             print::explain(&engine, &latin, thai.as_deref(), streams.out)?;
         }
     }
     Ok(EXIT_OK)
+}
+
+/// The real engine over the lexicon the command line chose, for `what`, which cannot do
+/// with another.
+fn real_engine(
+    choice: &EngineChoice,
+    weights: &Weights,
+    env: &dyn Fn(&str) -> Option<String>,
+    what: &str,
+) -> Result<Engine, Failure> {
+    let path = match choice {
+        EngineChoice::Toy => {
+            return Err(Failure::Usage(format!(
+                "{what} needs the real engine, not `--toy`"
+            )));
+        }
+        EngineChoice::Lexicon(path) => path.clone(),
+        EngineChoice::Search => {
+            locate::find(env, &|path| path.is_file()).map_err(Failure::Fatal)?
+        }
+    };
+    engine_over(&path, weights).map_err(Failure::Fatal)
 }
 
 /// The default weights with the fields named on the command line changed.
@@ -172,6 +194,7 @@ fn weights_with(changes: &[(String, f32)]) -> Result<Weights, String> {
             "memory_once" => &mut weights.memory_once,
             "complete_cost" => &mut weights.complete_cost,
             "complete_syllable_cost" => &mut weights.complete_syllable_cost,
+            "tone_cost" => &mut weights.tone_cost,
             other => return Err(format!("`--weight`: Weights has no field `{other}`")),
         };
         *field = *value;

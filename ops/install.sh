@@ -15,7 +15,8 @@
 # --build-dir puts every build product (cmake's tree, cargo's target directory, the lexicon)
 #   under <dir>, so the checkout is only read. Without it they go where a developer build
 #   puts them: fcitx5/build, target/ and data/lexicon.bin in the repository.
-# --skip-lexicon installs without a lexicon; kunchai then offers only the typed Latin.
+# --skip-lexicon installs without a lexicon: one already installed is kept, whatever its
+#   format; without one, kunchai offers only the typed Latin.
 # PREFIX_HOME replaces $HOME as the root of the install, for testing against a fake home.
 # Making fcitx5 see the addon and adding it to the input method group is ops/enable.sh.
 set -euo pipefail
@@ -112,6 +113,11 @@ place "$repo/fcitx5/inputmethod/kunchai.conf" "$fcitx_dir/inputmethod/kunchai.co
 
 if ! $skip_lexicon; then
     place "$lexicon" "$data_dir/lexicon.bin" 0644
+elif [[ -e $data_dir/lexicon.bin ]]; then
+    # A lexicon of an older format is refused, and only fcitx5's log says so.
+    echo "   no lexicon built: $data_dir/lexicon.bin is kept as it is. If an older kunchai"
+    echo "   built it, this one may refuse it (fcitx5's log then says why) and offer only the"
+    echo "   typed Latin; run ops/install.sh without --skip-lexicon to build it again."
 else
     echo "   no lexicon installed: kunchai will offer only the typed Latin"
 fi

@@ -19,7 +19,7 @@ use crate::convert::{Candidate, CandidateWord, Conversion, LeftContext};
 use crate::latin::{Buffer, SpellingTable};
 use crate::lexicon::{Lexicon, WordId};
 use crate::memory::UserMemory;
-use crate::phon::Syl;
+use crate::phon::{Syl, Tone};
 use core::ops::Range;
 use lattice::{Edge, Lattice};
 use search::{Arc, Found};
@@ -113,6 +113,11 @@ pub struct Weights {
     pub complete_cost: f32,
     /// Added to a completion for each syllable of its last word not typed in full.
     pub complete_syllable_cost: f32,
+    /// Added to a word for each of its syllables that has a tone digit typed after it and is
+    /// said with another tone. Nothing is added for a syllable with no digit or with the
+    /// right one. Not a number, or below zero, counts as zero; infinite leaves out every word
+    /// that contradicts a typed tone.
+    pub tone_cost: f32,
 }
 
 impl Default for Weights {
@@ -129,7 +134,16 @@ impl Default for Weights {
             memory_once: 0.5,
             complete_cost: 4.0,
             complete_syllable_cost: 1.25,
+            tone_cost: 7.0,
         }
+    }
+}
+
+/// `Weights::tone_cost` as the decoder uses it: zero when it is not a number or below zero.
+pub(crate) fn tone_cost(weights: &Weights) -> f32 {
+    match weights.tone_cost {
+        cost if cost.is_nan() || cost < 0.0 => 0.0,
+        cost => cost,
     }
 }
 
@@ -335,8 +349,8 @@ impl Costs {
     }
 }
 
-/// One word of a path, with every part of its cost. `count + spelling + penalty + word -
-/// memory` is what the word adds to the path.
+/// One word of a path, with every part of its cost. `count + spelling + penalty + word +
+/// tone - memory` is what the word adds to the path.
 #[derive(Clone, PartialEq, Debug)]
 pub struct WordCost {
     pub text: String,
@@ -344,6 +358,17 @@ pub struct WordCost {
     pub latin: Range<usize>,
     /// The reading of the word the letters matched.
     pub reading: Vec<Syl>,
+    /// The tone that reading says each syllable with.
+    pub tones: Vec<Tone>,
+    /// For each syllable, where a tone digit for it is typed: the byte of the buffer one past
+    /// its last letter, or, when it shares its final consonant with what follows, one past
+    /// the letter before that consonant (`wa|nee`). Empty when the letters could not be split
+    /// again into the reading's syllables.
+    pub syllable_ends: Vec<usize>,
+    /// True when a syllable of the word shares its final consonant with what follows it
+    /// (`wanee`). A digit typed after such a syllable ends it before the consonant, so the
+    /// same letters with that digit no longer spell this reading.
+    pub shares_consonant: bool,
     /// The cost of the word given the word before it, from the blended counts.
     pub count: f32,
     /// True when `count` comes from the pair's own count, false when it comes from the
@@ -355,6 +380,9 @@ pub struct WordCost {
     pub penalty: f32,
     /// The fixed cost per word.
     pub word: f32,
+    /// The tone cost of its syllables said with another tone than the digit typed after
+    /// them. Zero when the buffer holds no digits.
+    pub tone: f32,
     /// What the user's memory takes off.
     pub memory: f32,
 }
@@ -476,11 +504,14 @@ impl Decoder<'_> {
             });
         }
 
+        // Whether each completion listed agrees with every tone typed.
+        let mut agreeing: Vec<bool> = Vec::new();
         for &(cost, _, last) in &found.completed {
             if conversion.completions.len() == COMPLETION_LIMIT {
                 break;
             }
-            let candidate = self.candidate(&buffer, &lattice, &found.path(last), cost);
+            let path = found.path(last);
+            let candidate = self.candidate(&buffer, &lattice, &path, cost);
             let shown = |c: &Candidate| c.text == candidate.text;
             let rows = (conversion.full.iter())
                 .chain(&conversion.prefix)
@@ -492,9 +523,10 @@ impl Decoder<'_> {
                 (conversion.completions.iter()).any(|c| completed(c) == completed(&candidate));
             if !rows.clone().any(shown) && !again {
                 conversion.completions.push(candidate);
+                agreeing.push((path.iter()).all(|&at| lattice.edges[at as usize].misses == 0));
             }
         }
-        self.put_settled_first(latin, left, &mut conversion);
+        self.put_settled_first(latin, left, &agreeing, &mut conversion);
         conversion
     }
 
@@ -502,10 +534,21 @@ impl Decoder<'_> {
     /// after the same word before it, and marks it to go before the readings of the whole
     /// buffer: the user chose it there over them twice. Only an entry whose letters do not
     /// spell its word to the end counts: one whose letters do is a pick of an ordinary
-    /// reading, and it says nothing about completing.
-    fn put_settled_first(&self, latin: &str, left: &LeftContext, conversion: &mut Conversion) {
+    /// reading, and it says nothing about completing. A completion that contradicts a typed
+    /// tone (`agreeing` says which do not) is not moved: the memory does not help it there.
+    fn put_settled_first(
+        &self,
+        latin: &str,
+        left: &LeftContext,
+        agreeing: &[bool],
+        conversion: &mut Conversion,
+    ) {
         let first_before = self.word_before_text(left);
-        let settled = conversion.completions.iter().position(|completion| {
+        let completions = conversion.completions.iter().zip(agreeing);
+        let settled = completions.into_iter().position(|(completion, agrees)| {
+            if !agrees {
+                return false;
+            }
             let Some(last) = completion.words.last() else {
                 return false;
             };
@@ -626,7 +669,7 @@ impl Decoder<'_> {
                 (buffer.len(), None),
                 prev,
             ),
-            Some(text) => self.search_for(&buffer, &lattice, text, prev)?,
+            Some(text) => self.search_for(&buffer, &lattice, text, prev, false)?,
         };
         let &(total, end, last) = found.ends.first()?;
 
@@ -635,15 +678,25 @@ impl Decoder<'_> {
         for at in found.path(last) {
             let edge = &lattice.edges[at as usize];
             let (count, pair_seen) = self.costs.given(self.lexicon, before, edge.word);
+            let split = self.split(&buffer, edge).unwrap_or_default();
             words.push(WordCost {
                 text: self.lexicon.text(WordId(edge.word)).to_string(),
                 latin: buffer.bytes(edge.start as usize, edge.stop as usize),
                 reading: self.lexicon.reading_syls(edge.reading).to_vec(),
+                tones: self.lexicon.reading_tones(edge.reading).to_vec(),
+                syllable_ends: (split.iter())
+                    .map(|&(stop, next)| buffer.after_letter(usize::from(stop.min(next))))
+                    .collect(),
+                shares_consonant: split.iter().any(|&(stop, next)| next < stop),
                 count,
                 pair_seen,
                 spelling: self.weights.spelling_weight * edge.spelling,
                 penalty: self.weights.penalty_weight * edge.penalty,
                 word: self.weights.word_cost,
+                tone: match edge.misses {
+                    0 => 0.0,
+                    misses => tone_cost(self.weights) * f32::from(misses),
+                },
                 memory: edge.memory + lattice.lift_after(edge, before),
             });
             before = edge.word;
@@ -654,6 +707,75 @@ impl Decoder<'_> {
             end,
             total,
         })
+    }
+
+    /// Whether a word of `picked`, read from its letters in `latin`, contradicts a tone
+    /// typed there: its cheapest reading over those letters, the tone cost counted, says a
+    /// syllable with another tone than the digit after it. False when `latin` holds no
+    /// digits.
+    pub(crate) fn contradicts(&self, latin: &str, picked: &Candidate) -> bool {
+        let Some(buffer) = Buffer::parse(latin).filter(Buffer::has_tones) else {
+            return false;
+        };
+        let mut lattice = self.lattice(&buffer, false);
+        self.complete(&buffer, &mut lattice);
+        picked.words.iter().any(|word| {
+            let Some(id) = self.lexicon.find(&word.text) else {
+                return false;
+            };
+            let read = (lattice.edges.iter()).filter(|edge| {
+                edge.word == id.0
+                    && buffer.bytes(usize::from(edge.start), usize::from(edge.stop)) == word.latin
+            });
+            let least = read.map(|edge| edge.misses).min();
+            least.is_some_and(|least| least > 0)
+        })
+    }
+
+    /// Where each syllable of `edge`'s reading ends in the letters it was read from: for
+    /// each, one past its last letter and where the next syllable starts (earlier, when the
+    /// final consonant is shared). Of the ways the letters spell those syllables, the
+    /// cheapest. `None` when there is none, as for a completion.
+    fn split(&self, buffer: &Buffer, edge: &Edge) -> Option<Vec<(u8, u8)>> {
+        let syls = self.lexicon.reading_syls(edge.reading);
+        let letters = buffer.len();
+        let mut spellings = vec![Vec::new(); letters];
+        for (letter, spelled) in spellings.iter_mut().enumerate() {
+            self.table.syllables(buffer, letter, spelled);
+        }
+        // For each syllable from the last, and each letter it could start at: the cheapest
+        // way to spell it and the syllables after it, and where it ends.
+        let mut best: Vec<Vec<Option<(f32, u8, u8)>>> = vec![vec![None; letters + 1]; syls.len()];
+        for at in (0..syls.len()).rev() {
+            for letter in usize::from(edge.start)..letters {
+                for spelled in spellings[letter].iter().filter(|s| s.syl == syls[at]) {
+                    let rest = if at + 1 == syls.len() {
+                        ((spelled.stop, spelled.next) == (edge.stop, edge.next)).then_some(0.0)
+                    } else {
+                        (best[at + 1]
+                            .get(usize::from(spelled.next))
+                            .copied()
+                            .flatten())
+                        .map(|(cost, _, _)| cost)
+                    };
+                    let Some(rest) = rest else {
+                        continue;
+                    };
+                    let cost = spelled.cost + rest;
+                    if best[at][letter].is_none_or(|(known, _, _)| cost < known) {
+                        best[at][letter] = Some((cost, spelled.stop, spelled.next));
+                    }
+                }
+            }
+        }
+        let mut split = Vec::with_capacity(syls.len());
+        let mut letter = usize::from(edge.start);
+        for ways in &best {
+            let (_, stop, next) = (*ways.get(letter)?)?;
+            split.push((stop, next));
+            letter = usize::from(next);
+        }
+        Some(split)
     }
 
     /// The id of the word the buffer follows: the sentence boundary at a known start, the
@@ -707,18 +829,23 @@ impl Decoder<'_> {
     /// the very word the buffer follows, overrides it: the user chose that word in this
     /// context. A pick of a word the letters only begin (a completion) does not: it says
     /// nothing about the readings that spell every letter.
+    ///
+    /// When the buffer holds tone digits, the favourite must be spelled by words that all
+    /// agree with them: a word that contradicts a typed tone is not the favourite there.
     fn put_favourite_first(&self, buffer: &Buffer, prev: u32, full: &mut Vec<Candidate>) {
         let picks = self.memory.picks(buffer.letters());
         if picks.is_empty() {
             return;
         }
+        let toned = buffer.has_tones();
         let mut uncapped = None;
         let mut spelled = |text: &str| -> Option<Candidate> {
-            if let Some(known) = full.iter().find(|candidate| candidate.text == text) {
+            let known = full.iter().find(|candidate| candidate.text == text);
+            if let Some(known) = known.filter(|_| !toned) {
                 return Some(known.clone());
             }
             let lattice = uncapped.get_or_insert_with(|| self.lattice(buffer, false));
-            let found = self.search_for(buffer, lattice, text, prev)?;
+            let found = self.search_for(buffer, lattice, text, prev, toned)?;
             let &(cost, _, last) = found.ends.first()?;
             Some(self.candidate(buffer, lattice, &found.path(last), cost))
         };
@@ -767,13 +894,15 @@ impl Decoder<'_> {
     /// buffer cannot spell it.
     ///
     /// The search runs over pairs of a letter position and a position in `wanted`: an edge
-    /// may be taken from a pair only if its word is what `wanted` holds there.
+    /// may be taken from a pair only if its word is what `wanted` holds there. With
+    /// `agreeing`, only if it also agrees with every tone typed over its letters.
     fn search_for(
         &self,
         buffer: &Buffer,
         lattice: &Lattice,
         wanted: &str,
         prev: u32,
+        agreeing: bool,
     ) -> Option<Found> {
         let letters = buffer.len();
         let mut reached: Vec<Vec<usize>> = vec![Vec::new(); letters + 1];
@@ -785,6 +914,9 @@ impl Decoder<'_> {
             for at in reached[letter].clone() {
                 let rest = &wanted[at..];
                 for (edge_at, edge) in lattice.numbered_at(letter) {
+                    if agreeing && edge.misses > 0 {
+                        continue;
+                    }
                     let text = self.lexicon.text(WordId(edge.word));
                     if rest.starts_with(text) {
                         let next = edge.next as usize;

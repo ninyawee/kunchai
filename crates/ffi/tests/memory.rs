@@ -77,7 +77,9 @@ fn pick(host: &mut Host, latin: &str) {
     for c in latin.chars() {
         session.handle_key(Key::Char(c), host.engine());
     }
-    // The second row: a pick the session tells the engine about.
+    // The second row, by its digit once the highlight has moved: a pick the session tells
+    // the engine about.
+    session.handle_key(Key::Down, host.engine());
     let result = session.handle_key(Key::Char('2'), host.engine());
     assert_eq!(result.commit, Some(format!("x{latin}")));
 }
@@ -514,7 +516,7 @@ fn a_failed_save_names_the_file() {
 #[test]
 fn a_loaded_lexicon_is_described() {
     use kunchai_core::lexicon::LexiconBuilder;
-    use kunchai_core::phon::{Coda, Glide, Onset, Reading, Syl, Vowel};
+    use kunchai_core::phon::{Coda, Glide, Onset, Syl, Tone, TonedReading, Vowel};
     let data = scratch("info");
     let mut builder = LexiconBuilder::new();
     builder.set_totals(100, 0);
@@ -524,8 +526,9 @@ fn a_loaded_lexicon_is_described() {
             "คน",
             10,
             0,
-            &[Reading {
+            &[TonedReading {
                 syls: vec![khon],
+                tones: vec![Tone::Mid],
                 penalty: 0.0,
             }],
         )
@@ -745,6 +748,7 @@ fn a_pick_replayed_over_another_process_file_keeps_its_left_context() {
     for c in "mai".chars() {
         session.handle_key(Key::Char(c), a.engine());
     }
+    session.handle_key(Key::Down, a.engine());
     let picked = session.handle_key(Key::Char('2'), a.engine());
     assert_eq!(picked.commit.as_deref(), Some("xmai"));
     assert!(a.save_memory().expect("save"));

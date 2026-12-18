@@ -7,9 +7,13 @@
 //! likeliest words below that syllable (`Costs::below`) become completion edges: they start
 //! where the walk started and end the buffer. The search reaches them by arcs to a node of
 //! their own, so the readings that spell every word in full are found exactly as before.
+//!
+//! The begun part holds no tone digit (`SpellingTable::begun`). The syllables typed in full
+//! before it keep theirs: a completion pays the tone cost for each of them it says with
+//! another tone, and the user's memory then does not help it.
 
-use super::lattice::{Edge, Lattice};
-use super::{COMPLETIONS_PER_START, Decoder, completes};
+use super::lattice::{Edge, Lattice, Typed};
+use super::{COMPLETIONS_PER_START, Decoder, completes, tone_cost};
 use crate::latin::{Begun as Beginning, Buffer, MAX_BEGUN};
 use crate::lexicon::SoundNode;
 use crate::prelude::*;
@@ -27,11 +31,12 @@ impl Decoder<'_> {
         let sounds = self.lexicon.sounds();
         // Each place once, with its cheapest spelling.
         begun.sort_unstable_by(|a, b| {
-            (a.start, a.next, a.node.number())
-                .cmp(&(b.start, b.next, b.node.number()))
+            (a.start, a.next, a.node.number(), a.typed)
+                .cmp(&(b.start, b.next, b.node.number(), b.typed))
                 .then(a.spelling.total_cmp(&b.spelling))
         });
-        begun.dedup_by_key(|place| (place.start, place.next, place.node));
+        begun.dedup_by_key(|place| (place.start, place.next, place.node, place.typed));
+        let tone_cost = tone_cost(self.weights);
 
         // What the letters from each position to the end could begin, worked out once.
         let mut beginnings: Vec<Option<Beginning>> = Vec::with_capacity(MAX_BEGUN + 1);
@@ -47,7 +52,23 @@ impl Decoder<'_> {
         for same_start in begun.chunk_by(|a, b| a.start == b.start) {
             let start = same_start[0].start;
             found.clear();
-            let mut add = |word: u32, reading: u32, penalty: f32, spelling: f32, untyped: usize| {
+            let mut add = |word: u32,
+                           reading: u32,
+                           penalty: f32,
+                           spelling: f32,
+                           untyped: usize,
+                           misses: u8| {
+                let mut fixed = self.weights.spelling_weight * spelling
+                    + self.weights.penalty_weight * penalty
+                    + self.weights.word_cost
+                    + self.weights.complete_cost
+                    + self.weights.complete_syllable_cost * untyped as f32;
+                if misses > 0 {
+                    if !tone_cost.is_finite() {
+                        return;
+                    }
+                    fixed += tone_cost * f32::from(misses);
+                }
                 found.push(Edge {
                     word,
                     reading,
@@ -56,19 +77,17 @@ impl Decoder<'_> {
                     next: letters as u8,
                     spelling,
                     penalty,
+                    misses,
                     memory: 0.0,
                     lifts: (0, 0),
-                    fixed: self.weights.spelling_weight * spelling
-                        + self.weights.penalty_weight * penalty
-                        + self.weights.word_cost
-                        + self.weights.complete_cost
-                        + self.weights.complete_syllable_cost * untyped as f32,
+                    fixed,
                 });
             };
             for place in same_start {
                 let Some(begins) = beginning(place.next) else {
                     continue;
                 };
+                let typed = lattice.typed[place.typed as usize];
                 let children = sounds.children(place.node);
                 // Children are in order of syllable, and so of first consonant: only the
                 // stretches of the first consonants the letters could begin are tried.
@@ -96,6 +115,7 @@ impl Decoder<'_> {
                             sounding.penalty,
                             place.spelling + partial,
                             syllables - usize::from(place.depth),
+                            self.fewest_misses(sounding.word, sounding.reading, typed),
                         );
                     }
                 }
@@ -128,6 +148,8 @@ impl Decoder<'_> {
                             self.lexicon.reading_penalty(reading),
                             place.spelling + partial,
                             syls.len() - depth,
+                            lattice.typed[place.typed as usize]
+                                .misses(self.lexicon.reading_tones(reading)),
                         );
                     }
                 }
@@ -147,7 +169,7 @@ impl Decoder<'_> {
             });
             found.dedup_by_key(|edge| edge.word);
             self.remember(buffer, &mut found, &mut lattice.lifts);
-            let remembered = |edge: &Edge| held.contains(&edge.word);
+            let remembered = |edge: &Edge| edge.misses == 0 && held.contains(&edge.word);
             let likeliest = |edge: &Edge| self.costs.alone(edge.word) + edge.fixed;
             found.sort_by(|a, b| {
                 (remembered(b).cmp(&remembered(a)))
@@ -158,6 +180,21 @@ impl Decoder<'_> {
             found.truncate(kept.max(COMPLETIONS_PER_START));
             lattice.edges.extend_from_slice(&found);
         }
+    }
+
+    /// The fewest syllables any way of saying `reading`'s syllables has with another tone
+    /// than `typed`: `Costs::below` lists a word once, under one of the readings that say
+    /// the same syllables with other tones, and the one that agrees best is meant.
+    fn fewest_misses(&self, word: crate::lexicon::WordId, reading: u32, typed: Typed) -> u8 {
+        if typed.is_empty() {
+            return 0;
+        }
+        let syls = self.lexicon.reading_syls(reading);
+        (self.lexicon.reading_numbers(word))
+            .filter(|&other| self.lexicon.reading_syls(other) == syls)
+            .map(|other| typed.misses(self.lexicon.reading_tones(other)))
+            .min()
+            .unwrap_or(0)
     }
 
     /// Whether these syllables lead from the root of the sound index to `node`.

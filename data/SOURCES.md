@@ -11,7 +11,7 @@ The command gives the same bytes from the same upstream files.
 | `tnc-unigram.tsv`, `tnc-bigram.tsv` | Thai National Corpus (Chulalongkorn University) lists mirrored by PyThaiNLP: <https://raw.githubusercontent.com/PyThaiNLP/pythainlp/3e68688306dd5a86511be486c27d50349cf74f59/pythainlp/corpus/tnc_freq.txt> saved as `data/raw/pythainlp-tnc_freq.txt`; <https://github.com/PyThaiNLP/pythainlp-corpus/releases/download/tnc-v2017/201705_2gram.txt> saved as `data/raw/tnc-201705_2gram.txt` | Word counts: PyThaiNLP commit of 2026-12-16 (byte-identical at tag v5.4.1). Pair counts: TNC list of May 2017, PyThaiNLP release `tnc-v2017` | 2026-12-17 | `pythainlp-tnc_freq.txt`: `554984d62e8735e2705bb30b06096d5710d0c9011e340ab717134e10d6dd0dda`; `tnc-201705_2gram.txt`: `e749a603d4d2df2a012180d093313cdfdc30cdf3af3eb537f592beffd52e509a` | CC0-1.0 (PyThaiNLP's label; no upstream licence from the Thai National Corpus was found) | unigram 25,649; bigram 526,320 | `cargo run --release -p kunchai-lexgen -- snapshot tnc --unigram data/raw/pythainlp-tnc_freq.txt --bigram data/raw/tnc-201705_2gram.txt --words data/sources/words.tsv --extra data/sources/extra.tsv --min-count 5 --out-unigram data/sources/tnc-unigram.tsv --out-bigram data/sources/tnc-bigram.tsv` |
 | `vistec-unigram.tsv`, `vistec-bigram.tsv` | VISTEC-TP-TH-2021, train split, OSKut repository commit 0c103cde: <https://raw.githubusercontent.com/mrpeerat/OSKut/0c103cde154fe7b93ac8228b9bb1123a992b51c8/VISTEC-TP-TH-2021/train/VISTEC-TP-TH-2021_train_proprocessed.txt> saved as `data/raw/vistec-tp-th-2021-train.txt` | Dataset published 2021 (tweets of 2017–2019), file at commit 0c103cde | 2026-12-17 | `vistec-tp-th-2021-train.txt`: `397f85546eb0df84a9bc28328eea7c2ab6739a8e5e8466159406276cc7820481` | CC BY-SA 3.0 | unigram 18,296; bigram 151,379 | `cargo run --release -p kunchai-lexgen -- snapshot vistec --train data/raw/vistec-tp-th-2021-train.txt --words data/sources/words.tsv --extra data/sources/extra.tsv --min-count 2 --out-unigram data/sources/vistec-unigram.tsv --out-bigram data/sources/vistec-bigram.tsv` |
 | `volubilis.tsv` | Volubilis Database: <https://sourceforge.net/projects/belisan/files/VOLUBILIS%20Database.xlsx/download> saved as `data/raw/volubilis-database.xlsx` | v. 26.3 (Nov. 2026) | 2026-12-17 | `volubilis-database.xlsx`: `69108b92fed8c17b45d3b168a236f54bb3541d98663917fb4ecb75e77613287d` | CC BY-SA 4.0 | 40,046 | `cargo run --release -p kunchai-lexgen -- snapshot volubilis --xlsx data/raw/volubilis-database.xlsx --out data/sources/volubilis.tsv` |
-| `extra.tsv` | Written by hand for this project | 2026-12-17 | not downloaded | none: no upstream file | CC BY-SA 4.0 | 52 | edited by hand; keep the rows sorted in byte order (`LC_ALL=C sort`) under the header |
+| `extra.tsv` | Written by hand for this project | 2026-12-18 | not downloaded | none: no upstream file | CC BY-SA 4.0 | 76 | edited by hand; keep the rows sorted in byte order (`LC_ALL=C sort`) under the header |
 
 ## Notes
 
@@ -39,6 +39,10 @@ non-candidate rows did not change the build: at the same thresholds, `lexicon.bi
 byte-identical with and without them (SHA-256 `f6624311…7b88`, 3,707,151 bytes, both ways).
 
 ### `wiktionary.tsv`
+
+The build takes each word's syllables from the `ipa` column, or from `respelling` when a row
+has no IPA, and since lexicon format 2 also the tone of each syllable: the IPA's tone letters,
+or the respelling read by the rules of the script. The snapshot itself did not change for that.
 
 Columns: `word edition n respelling ipa tags`, sorted by word, edition, n (byte order). `n`
 counts a word's distinct pronunciations in one edition, in the order the dump gives them.
@@ -79,7 +83,7 @@ the empty-word row. Pairs keep only candidates and boundaries, never boundary ne
 
 **Pair threshold: 5.** Of 1,326,915 upstream pairs, the 526,319 with a count of at least 5
 whose words are candidates are kept (the research note's threshold). The build keeps every
-formal pair in the snapshot by default (`--min-formal-pair 5`). `lexicon.bin` is 4.7 MB with
+formal pair in the snapshot by default (`--min-formal-pair 5`). `lexicon.bin` is 4.9 MB with
 it, well under the spec's 12 MB; raise the flag if the file ever grows past 12 MB. The
 threshold was 12 before, to keep `data/sources/` under an arbitrary 25 MB; that cost pairs
 such as หนัก ไหม (seen 6 times), which the user's example `ngannakmai` needs.
@@ -102,6 +106,10 @@ are candidates are kept.
 
 ### `volubilis.tsv`
 
+The build takes the syllables of a word no Wiktionary edition has from its respelling, and
+since lexicon format 2 also their tones, read from the same respelling by the rules of the
+script. The snapshot itself did not change for that.
+
 Columns: `word respelling`, sorted. The respelling is the `SYLLAB` column, in the Thai
 respelling notation Wiktionary uses, syllables joined by `-` (spaces between the words of a
 phrase are turned into `-`). Kept: entries whose Thai is one pure Thai-script word, with a
@@ -113,7 +121,7 @@ alternatives.
 
 ### `extra.tsv`
 
-Columns: `word ipa formal casual note`. Words and readings the sources lack: chat particles and
+Columns: `word ipa tones formal casual note`. Words and readings the sources lack: chat particles and
 chat spellings, common chat and profane words missing from `words_th.txt` (แม่ง, สัส, เชี่ย,
 ฟิน, เปย์, ทวิต and others, each chosen by hand, never by a count threshold), and ปลายประสาท.
 ณ (TNC 9,288) was tried and taken out again: it put ณ before นะ for `na`.
@@ -123,6 +131,14 @@ Wiktionary's notation, read by the same reader; empty means the word is read lik
 reading. A row is never added to make one evaluation case pass: the whole phrase
 โรคปลายประสาท, added for the user's example `lokpaiprasat`, was taken out, and so were rows for
 คุณแม่, มาหา, วันนี้ and ไข่ไก่ that changed nothing (they are in `words.tsv` already).
+`tones`, when not empty, is one digit for each syllable, as they are typed (0 mid, 1 low,
+2 falling, 3 high, 4 rising): how the word is said, for a word no dictionary reads whose
+spelling says other tones. They replace the tones of every reading with that many syllables and
+change no reading. The 24 rows that have them are loans from English (ไลฟ์, แชท, แอพ, โพส,
+...), found among the 260 commonest words without a Wiktionary IPA, whose letters say mid, low
+or falling where they are said high; the tones are written as they are said, and the note on
+each row says what the letters say. These words were in `words.tsv` already, so the candidates
+and the count snapshots are unchanged.
 `formal` and `casual` are counts added to the corpus counts, and to the totals, to give chat
 particles a sensible standing. The build scales the pairs that start with such a word (its
 sentence end included) by the same factor, so what follows the word keeps its share. A new

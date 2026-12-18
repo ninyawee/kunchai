@@ -1,53 +1,77 @@
-word	ipa	formal	casual	note
-คร้าบ	/kʰraːp̚˦˥/	0	50	drawn-out ครับ; no source gives a reading
-คับ		0	300	chat spelling of ครับ
-ค้าบ	/kʰaːp̚˦˥/	0	200	chat spelling of ครับ; no source gives a reading
-งะ	/ŋaʔ˦˥/	0	50	chat spelling of อ่ะ; no source gives a reading
-งับ		0	200	chat spelling of ครับ, playful
-จอย		0	0	chat: enjoy, also a name; missing from words_th; Wiktionary and Volubilis read it
-จ่ะ	/t͡ɕaʔ˨˩/	0	0	answer particle, VISTEC 130; in no dictionary; reading written by hand as the spelling reads
-จ้ะ		0	200	answer particle
-จ้า		0	500	chat answer particle
-ชิมิ	/t͡ɕʰi˦˥.mi˦˥/	0	30	chat contraction of ใช่มั้ย; in no source
-ชิว		0	0	chat: chill; missing from words_th; Wiktionary reads it
-ช่าย	/t͡ɕʰaːj˥˩/	0	30	drawn-out ใช่; no source gives a reading
-ดิ		0	1000	chat spelling of สิ; user example หน่อยดิ
-ทวิต	/tʰa˦˥.wit̚˦˥/	0	0	chat: tweet, VISTEC 1,028; in no dictionary; reading written by hand as it is said, ทะ-วิด
-นะครับ	/naʔ˦˥.kʰrap̚˦˥/	0	0	particles written as one word; words_th lacks it
-นะคะ	/naʔ˦˥.kʰaʔ˦˥/	0	0	particles written as one word; no source gives a reading
-น้า		0	300	drawn-out นะ in chat
-ปลายประสาท	/plaːj˧.pra˨˩.saːt̚˨˩/	0	0	nerve ending; a Volubilis entry with no respelling, missing from words_th; reading joined from ปลาย and ประสาท
-ป่ะ		0	1500	chat question particle; user example เรา ป่ะ
-ป่าว		0	200	chat spelling of เปล่า
-ป้ะ	/paʔ˦˥/	0	0	chat spelling of ป่ะ, VISTEC 111; in no dictionary; reading written by hand as the spelling reads
-ฟิน		0	0	chat: blissful (from final), VISTEC 296; missing from words_th; Wiktionary reads it
-มั้ย		0	1000	chat spelling of ไหม
-ม่ะ	/maʔ˥˩/	0	30	chat spelling of มั้ย; no source gives a reading
-ยังไง		0	0	the sources already give it a standing
-ยูทูป		0	0	YouTube as commonly spelled; missing from words_th; Wiktionary reads it
-ละกัน	/laʔ˦˥.kan˧/	0	0	chat contraction of ก็แล้วกัน, VISTEC 133; in no dictionary; reading written by hand as it is said, ละ-กัน
-ล่ะ		0	0	particle; the sources already give it a standing
-สัส		0	0	profane, VISTEC 440; missing from words_th; Wiktionary reads it
-หรอ		0	0	chat spelling of เหรอ; the sources already give it a standing
-หัวร้อน		0	0	chat: hot-headed; missing from words_th; Wiktionary and Volubilis read it
-อัพ	/ʔap̚˦˥/	0	0	chat: update, post (from up), VISTEC 393; in no dictionary; reading written by hand as the spelling reads
-อุ้ย	/ʔuj˥˩/	0	30	exclamation; no source gives a reading
-อ่อ	/ʔɔː˥˩/	0	0	chat: oh, I see, VISTEC 188; in no dictionary; reading written by hand as the spelling reads
-อ่ะ		0	500	chat particle
-ฮ่า	/haː˥˩/	0	50	laughter; no source gives a reading
-เชี่ย		0	0	profane exclamation; missing from words_th; Wiktionary reads it
-เด้อ	/dɤː˥˩/	0	100	particle used in chat; no source gives a reading
-เด๋ว	/dew˩˩˦/	0	50	chat short form of เดี๋ยว; in no word list
-เตง		0	30	chat word for ตัวเอง; Wiktionary reads it, words_th lacks it
-เนอะ		0	300	chat tag particle
-เนี้ย	/nia̯˦˥/	0	50	chat spelling of เนี่ย; in no word list
-เบย	/bɤːj˧/	0	50	chat spelling of เลย; in no word list
-เปย์		0	0	chat: spend on someone (from pay); missing from words_th; Wiktionary reads it
-เปล่า		0	0	the sources already give it a standing
-เมม		0	0	chat: member, memory; missing from words_th; Wiktionary reads it
-เหรอ		0	0	question particle; the sources already give it a standing
-เห้ย	/hɤj˦˥/	0	0	chat spelling of เฮ้ย, VISTEC 192; reading of เฮ้ย from Wiktionary
-แม่ง		0	0	profane intensifier, VISTEC 1,342; missing from words_th; Wiktionary reads it
-แหละ		0	0	particle; the sources already give it a standing
-แอป		0	0	app; missing from words_th; Wiktionary reads it
-ไง		0	0	chat word; the sources already give it a standing
+word	ipa	tones	formal	casual	note
+คร้าบ	/kʰraːp̚˦˥/		0	50	drawn-out ครับ; no source gives a reading
+คับ			0	300	chat spelling of ครับ
+ค้าบ	/kʰaːp̚˦˥/		0	200	chat spelling of ครับ; no source gives a reading
+งะ	/ŋaʔ˦˥/		0	50	chat spelling of อ่ะ; no source gives a reading
+งับ			0	200	chat spelling of ครับ, playful
+จอย			0	0	chat: enjoy, also a name; missing from words_th; Wiktionary and Volubilis read it
+จ่ะ	/t͡ɕaʔ˨˩/		0	0	answer particle, VISTEC 130; in no dictionary; reading written by hand as the spelling reads
+จ้ะ			0	200	answer particle
+จ้า			0	500	chat answer particle
+ชิมิ	/t͡ɕʰi˦˥.mi˦˥/		0	30	chat contraction of ใช่มั้ย; in no source
+ชิว			0	0	chat: chill; missing from words_th; Wiktionary reads it
+ช่าย	/t͡ɕʰaːj˥˩/		0	30	drawn-out ใช่; no source gives a reading
+ซัพพอร์ต		33	0	0	loan: support; in no dictionary; its letters say high, falling, it is said high, high; tones written by hand
+ดิ			0	1000	chat spelling of สิ; user example หน่อยดิ
+ทวิต	/tʰa˦˥.wit̚˦˥/		0	0	chat: tweet, VISTEC 1,028; in no dictionary; reading written by hand as it is said, ทะ-วิด
+นะครับ	/naʔ˦˥.kʰrap̚˦˥/		0	0	particles written as one word; words_th lacks it
+นะคะ	/naʔ˦˥.kʰaʔ˦˥/		0	0	particles written as one word; no source gives a reading
+น้า			0	300	drawn-out นะ in chat
+บาส		3	0	0	loan: basketball; in no dictionary; its letters say low, it is said high; tones written by hand
+ปลายประสาท	/plaːj˧.pra˨˩.saːt̚˨˩/		0	0	nerve ending; a Volubilis entry with no respelling, missing from words_th; reading joined from ปลาย and ประสาท
+ป่ะ			0	1500	chat question particle; user example เรา ป่ะ
+ป่าว			0	200	chat spelling of เปล่า
+ป้ะ	/paʔ˦˥/		0	0	chat spelling of ป่ะ, VISTEC 111; in no dictionary; reading written by hand as the spelling reads
+พาร์ท		3	0	0	loan: part; in no dictionary; its letters say falling, it is said high; tones written by hand
+พีค		3	0	0	loan: peak; in no dictionary; its letters say falling, it is said high; tones written by hand
+ฟิน			0	0	chat: blissful (from final), VISTEC 296; missing from words_th; Wiktionary reads it
+มั้ย			0	1000	chat spelling of ไหม
+มาร์ค		3	0	0	loan: mark; in no dictionary; its letters say falling, it is said high; tones written by hand
+ม่ะ	/maʔ˥˩/		0	30	chat spelling of มั้ย; no source gives a reading
+ยังไง			0	0	the sources already give it a standing
+ยูทูป			0	0	YouTube as commonly spelled; missing from words_th; Wiktionary reads it
+ละกัน	/laʔ˦˥.kan˧/		0	0	chat contraction of ก็แล้วกัน, VISTEC 133; in no dictionary; reading written by hand as it is said, ละ-กัน
+ล่ะ			0	0	particle; the sources already give it a standing
+สตาฟ		13	0	0	loan: staff; in no dictionary; its letters say low, low, it is said low, high; tones written by hand
+สัส			0	0	profane, VISTEC 440; missing from words_th; Wiktionary reads it
+หรอ			0	0	chat spelling of เหรอ; the sources already give it a standing
+หัวร้อน			0	0	chat: hot-headed; missing from words_th; Wiktionary and Volubilis read it
+ออฟ		3	0	0	loan: off; in no dictionary; its letters say low, it is said high; tones written by hand
+อัพ	/ʔap̚˦˥/		0	0	chat: update, post (from up), VISTEC 393; in no dictionary; reading written by hand as the spelling reads
+อุ้ย	/ʔuj˥˩/		0	30	exclamation; no source gives a reading
+อ่อ	/ʔɔː˥˩/		0	0	chat: oh, I see, VISTEC 188; in no dictionary; reading written by hand as the spelling reads
+อ่ะ			0	500	chat particle
+ฮ่า	/haː˥˩/		0	50	laughter; no source gives a reading
+เชี่ย			0	0	profane exclamation; missing from words_th; Wiktionary reads it
+เซ็นเตอร์		02	0	0	loan: centre; in no dictionary; its letters say mid, mid, it is said mid, falling; tones written by hand
+เด้อ	/dɤː˥˩/		0	100	particle used in chat; no source gives a reading
+เด๋ว	/dew˩˩˦/		0	50	chat short form of เดี๋ยว; in no word list
+เตง			0	30	chat word for ตัวเอง; Wiktionary reads it, words_th lacks it
+เทรด		3	0	0	loan: trade; in no dictionary; its letters say falling, it is said high; tones written by hand
+เนอะ			0	300	chat tag particle
+เนี้ย	/nia̯˦˥/		0	50	chat spelling of เนี่ย; in no word list
+เบย	/bɤːj˧/		0	50	chat spelling of เลย; in no word list
+เปย์			0	0	chat: spend on someone (from pay); missing from words_th; Wiktionary reads it
+เปล่า			0	0	the sources already give it a standing
+เมม			0	0	chat: member, memory; missing from words_th; Wiktionary reads it
+เรท		3	0	0	loan: rate; in no dictionary; its letters say falling, it is said high; tones written by hand
+เลิฟ		3	0	0	loan: love; in no dictionary; its letters say falling, it is said high; tones written by hand
+เวอร์		2	0	0	loan: over (too much), also spelled เว่อร์; in no dictionary; its letters say mid, it is said falling; tones written by hand
+เหรอ			0	0	question particle; the sources already give it a standing
+เห้ย	/hɤj˦˥/		0	0	chat spelling of เฮ้ย, VISTEC 192; reading of เฮ้ย from Wiktionary
+แคป		3	0	0	loan: capture; in no dictionary; its letters say falling, it is said high; tones written by hand
+แชต		3	0	0	loan: chat; in no dictionary; its letters say falling, it is said high; tones written by hand
+แชท		3	0	0	loan: chat; in no dictionary; its letters say falling, it is said high; tones written by hand
+แม่ง			0	0	profane intensifier, VISTEC 1,342; missing from words_th; Wiktionary reads it
+แหละ			0	0	particle; the sources already give it a standing
+แอด		3	0	0	loan: add, admin; in no dictionary; its letters say low, it is said high; tones written by hand
+แอป			0	0	app; missing from words_th; Wiktionary reads it
+แอพ		3	0	0	loan: app; in no dictionary; its letters say low, it is said high; tones written by hand
+โซเชียล		02	0	0	loan: social; in no dictionary; its letters say mid, mid, it is said mid, falling; tones written by hand
+โปรโมท		01	0	0	loan: promote, as โปรโมต; in no dictionary; its letters say mid, falling, it is said mid, low; tones written by hand
+โพส		3	0	0	loan: post; in no dictionary; its letters say falling, it is said high; tones written by hand
+ไง			0	0	chat word; the sources already give it a standing
+ไรท์		3	0	0	loan: write; in no dictionary; its letters say mid, it is said high; tones written by hand
+ไลก์		3	0	0	loan: like; in no dictionary; its letters say mid, it is said high; tones written by hand
+ไลค์		3	0	0	loan: like; in no dictionary; its letters say mid, it is said high; tones written by hand
+ไลฟ์		3	0	0	loan: live; in no dictionary; its letters say mid, it is said high; tones written by hand

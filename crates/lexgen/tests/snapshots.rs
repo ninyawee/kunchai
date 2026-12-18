@@ -18,7 +18,7 @@ const FILES: &[(&str, &str)] = &[
     ("words.tsv", "word\ttag"),
     ("wiktionary.tsv", "word\tedition\tn\trespelling\tipa\ttags"),
     ("volubilis.tsv", "word\trespelling"),
-    ("extra.tsv", "word\tipa\tformal\tcasual\tnote"),
+    ("extra.tsv", "word\tipa\ttones\tformal\tcasual\tnote"),
     ("tnc-unigram.tsv", "word\tcount"),
     ("tnc-bigram.tsv", "prev\tnext\tcount"),
     ("vistec-unigram.tsv", "word\tcount"),
@@ -110,9 +110,14 @@ fn words_are_thai_script_only() {
             "extra.tsv: IPA of `{}` is not /…/",
             row[0]
         );
-        row[2].parse::<u64>().expect("a formal count");
-        row[3].parse::<u64>().expect("a casual count");
-        assert!(!row[4].is_empty(), "extra.tsv: `{}` has no note", row[0]);
+        assert!(
+            row[2].bytes().all(|digit| (b'0'..=b'4').contains(&digit)),
+            "extra.tsv: tones of `{}` are not digits 0 to 4",
+            row[0]
+        );
+        row[3].parse::<u64>().expect("a formal count");
+        row[4].parse::<u64>().expect("a casual count");
+        assert!(!row[5].is_empty(), "extra.tsv: `{}` has no note", row[0]);
     }
 }
 

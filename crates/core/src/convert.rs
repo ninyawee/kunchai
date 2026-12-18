@@ -83,8 +83,9 @@ pub struct LeftContext {
 
 /// An engine: ranks readings of a Latin buffer and learns from what the user picks.
 pub trait Convert {
-    /// Ranks readings of `latin`, which is ASCII letters and apostrophes, at most
-    /// [`MAX_BUFFER`] bytes, in the case the user typed.
+    /// Ranks readings of `latin`, which is ASCII letters, apostrophes and tone digits (`0`
+    /// to `4`, each right after a letter: the tone the syllable that ends there is said
+    /// with), at most [`MAX_BUFFER`] bytes, in the case the user typed.
     fn convert(&self, latin: &str, left: &LeftContext) -> Conversion;
 
     /// Tells the engine the user deliberately chose `picked` for the buffer `latin`, typed

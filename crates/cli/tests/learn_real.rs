@@ -74,11 +74,16 @@ fn type_in(session: &mut Session, engine: &mut Engine, latin: &str) {
 }
 
 /// Commits the row with this text by its digit, turning pages until it is found. Returns
-/// whether it was found.
+/// whether it was found. A digit picks a row only once the highlight has moved, so on the
+/// first page it is moved away and back.
 fn pick_by_digit(session: &mut Session, engine: &mut Engine, text: &str) -> bool {
     loop {
         let view = session.view();
         if let Some(at) = (view.rows.iter()).position(|row| row.text == text && !row.raw) {
+            if !session.is_choosing() {
+                session.handle_key(Key::Down, engine);
+                session.handle_key(Key::Up, engine);
+            }
             let digit = char::from(b'1' + at as u8);
             let result = session.handle_key(Key::Char(digit), engine);
             assert_eq!(result.commit.as_deref(), Some(text));

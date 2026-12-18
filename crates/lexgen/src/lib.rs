@@ -11,7 +11,7 @@ mod compile;
 mod snapshot;
 mod tsv;
 
-pub use compile::pipeline::{Report, Settings};
+pub use compile::pipeline::{Report, Settings, ToneSource};
 pub use compile::{build_lexicon, write_lexicon};
 
 const USAGE: &str = "\

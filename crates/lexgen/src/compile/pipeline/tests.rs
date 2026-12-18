@@ -1,13 +1,20 @@
 //! The build rules, each checked on tiny in-memory sources with stand-in readers.
 //!
 //! The stand-ins read a toy notation: syllables like `kon`, `maa`, `pa` joined by `.` (IPA) or
-//! `-` (respelling). A doubled vowel is long. `?` makes a reading fail.
+//! `-` (respelling). A doubled vowel is long. `?` makes a reading fail. A digit after a
+//! syllable is its tone (`maa4`). With no digit, the toy IPA writes no tone for the syllable,
+//! and a toy respelling or rule reading says it mid.
 
 use super::*;
 use kunchai_core::phon::{Glide, Onset};
 
+/// The tone digit at the end of a toy syllable, if it has one.
+fn tone(text: &str) -> Option<Tone> {
+    Tone::from_id(text.bytes().last()?.wrapping_sub(b'0'))
+}
+
 fn syl(text: &str) -> Option<Syl> {
-    let mut rest = text;
+    let mut rest = text.trim_end_matches(|c: char| c.is_ascii_digit());
     let onset = match rest.chars().next()? {
         'k' => Onset::K,
         'n' => Onset::N,
@@ -91,15 +98,35 @@ fn toy_respelling(respelling: &str) -> Option<Vec<Syl>> {
     syls(respelling, '-')
 }
 
-fn reading(text: &str, penalty: f32) -> Reading {
-    Reading {
+fn toy_ipa_tones(ipa: &str) -> Option<Vec<(Syl, Option<Tone>)>> {
+    let syls = toy_ipa(ipa)?;
+    let tones = ipa.trim_matches('/').split('.').map(tone);
+    Some(syls.into_iter().zip(tones).collect())
+}
+
+fn toy_respelling_tones(respelling: &str) -> Option<Vec<(Syl, Tone)>> {
+    let syls = toy_respelling(respelling)?;
+    let tones = respelling.split('-').map(|s| tone(s).unwrap_or(Tone::Mid));
+    Some(syls.into_iter().zip(tones).collect())
+}
+
+/// A rule reading and its tones, written in the toy notation.
+fn reading(text: &str, penalty: f32) -> (Reading, Vec<Tone>) {
+    let reading = Reading {
         syls: toy_ipa(text).unwrap(),
         penalty,
-    }
+    };
+    let tones = text.split('.').map(|s| tone(s).unwrap_or(Tone::Mid));
+    (reading, tones.collect())
 }
 
 /// Rule readings for the test words; any other word has none.
 fn toy_g2p(word: &str, k: usize) -> Vec<Reading> {
+    let toned = toy_g2p_tones(word, k);
+    toned.into_iter().map(|(reading, _)| reading).collect()
+}
+
+fn toy_g2p_tones(word: &str, k: usize) -> Vec<(Reading, Vec<Tone>)> {
     let all = match word {
         "ผลิต" => vec![
             reading("pa.lit", 0.0),
@@ -118,7 +145,7 @@ fn toy_g2p(word: &str, k: usize) -> Vec<Reading> {
             reading("kon.mii.taa.dii", 0.05),
             reading("kan.mii.taa.dii", 1.0),
         ],
-        "มั้ย" => vec![reading("may", 0.0)],
+        "มั้ย" => vec![reading("may3", 0.0)],
         "คนกม" => vec![reading("kon.kom", 0.0)],
         // Single letters read as their names, as the real g2p does.
         "ก" => vec![reading("koo", 0.0)],
@@ -132,13 +159,17 @@ const TOY: Readers = Readers {
     parse_ipa: toy_ipa,
     read_respelling: toy_respelling,
     g2p: toy_g2p,
+    ipa_tones: toy_ipa_tones,
+    respelling_tones: toy_respelling_tones,
+    g2p_tones: toy_g2p_tones,
 };
 
 #[derive(Debug, PartialEq)]
 enum Call {
     Totals(u64, u64),
     Sentences(u64, u64),
-    Word(String, u32, u32, Vec<(String, f32)>),
+    /// A word with its readings: syllables, tones as digits, penalty.
+    Word(String, u32, u32, Vec<(String, String, f32)>),
     Pair(Option<u32>, Option<u32>, u32, u32),
 }
 
@@ -154,12 +185,15 @@ impl Sink for Recorder {
         thai: &str,
         formal: u32,
         casual: u32,
-        readings: &[Reading],
+        readings: &[TonedReading],
     ) -> Option<WordId> {
         if readings.is_empty() {
             return None;
         }
-        let shown = readings.iter().map(|r| (toy(&r.syls), r.penalty)).collect();
+        let digits = |tones: &[Tone]| tones.iter().map(|t| char::from(b'0' + t.id())).collect();
+        let shown = (readings.iter())
+            .map(|r| (toy(&r.syls), digits(&r.tones), r.penalty))
+            .collect();
         self.calls
             .push(Call::Word(thai.to_string(), formal, casual, shown));
         self.next += 1;
@@ -185,18 +219,41 @@ impl Sink for Recorder {
 }
 
 impl Recorder {
-    /// Each word added, with its readings shown as `syllables@penalty`.
+    /// Each word added, with its readings shown as `syllables@penalty`: tones left out, and
+    /// syllables said with several tones shown once.
     fn words(&self) -> Vec<(String, Vec<String>)> {
         self.calls
             .iter()
             .filter_map(|c| match c {
-                Call::Word(w, _, _, readings) => Some((
-                    w.clone(),
-                    readings.iter().map(|(s, p)| format!("{s}@{p}")).collect(),
-                )),
+                Call::Word(w, _, _, readings) => {
+                    let mut shown: Vec<String> = Vec::new();
+                    for (s, _, p) in readings {
+                        let reading = format!("{s}@{p}");
+                        if !shown.contains(&reading) {
+                            shown.push(reading);
+                        }
+                    }
+                    Some((w.clone(), shown))
+                }
                 _ => None,
             })
             .collect()
+    }
+
+    /// The readings of a word as given to the sink, each `syllables:tones`.
+    fn toned_of(&self, word: &str) -> Vec<String> {
+        self.calls
+            .iter()
+            .find_map(|c| match c {
+                Call::Word(w, _, _, readings) if w == word => Some(
+                    readings
+                        .iter()
+                        .map(|(s, t, _)| format!("{s}:{t}"))
+                        .collect(),
+                ),
+                _ => None,
+            })
+            .unwrap_or_default()
     }
 
     fn readings_of(&self, word: &str) -> Vec<String> {
@@ -319,18 +376,21 @@ fn extra_readings_join_the_dictionary_and_stand_alone() {
                 ipa: "/ma/".into(),
                 formal: 0,
                 casual: 5,
+                ..ExtraRow::default()
             },
             ExtraRow {
                 word: "ป่ะ".into(),
                 ipa: "/pa/".into(),
                 formal: 1,
                 casual: 50,
+                ..ExtraRow::default()
             },
             ExtraRow {
                 word: "มั้ย".into(),
                 ipa: String::new(),
                 formal: 0,
                 casual: 9,
+                ..ExtraRow::default()
             },
         ],
         ..Sources::default()
@@ -351,6 +411,7 @@ fn extra_readings_join_the_dictionary_and_stand_alone() {
             ipa: "/?/".into(),
             formal: 0,
             casual: 0,
+            ..ExtraRow::default()
         }],
         ..Sources::default()
     };
@@ -409,6 +470,144 @@ fn composition_from_dictionary_words() {
     assert!(sink.readings_of("กตา").is_empty());
     assert_eq!(report.by_source[&Source::Composed], 2);
     assert_eq!(report.by_source[&Source::Rules], 1);
+}
+
+#[test]
+fn tones_come_from_the_best_source_that_has_them() {
+    let sources = Sources {
+        words: words(&["มา", "ดี", "ตา", "นา", "คน", "มั้ย", "ผลิต"]),
+        wiktionary: vec![
+            // The IPA writes the tone: it is taken, whatever the respelling says.
+            wikt("มา", "maa2", "/maa4/", &[]),
+            // The IPA writes no tone: the row's respelling gives it by rule.
+            wikt("ดี", "dii3", "/dii/", &[]),
+            // The IPA cannot be read: syllables and tones both come from the respelling.
+            wikt("ตา", "taa1", "/?/", &[]),
+            // Neither writes one, and no rule reading says these syllables: stored as mid.
+            wikt("คน", "", "/kon/", &[]),
+        ],
+        volubilis: vec![("นา".into(), "naa2".into())],
+        extra: vec![
+            // Written by hand with its tone.
+            ExtraRow {
+                word: "มา".into(),
+                ipa: "/ma3/".into(),
+                ..ExtraRow::default()
+            },
+            // Written by hand with no tone: the word's spelling gives it by rule.
+            ExtraRow {
+                word: "มั้ย".into(),
+                ipa: "/may/".into(),
+                ..ExtraRow::default()
+            },
+        ],
+        ..Sources::default()
+    };
+    let (sink, report) = build(&sources);
+    assert_eq!(sink.toned_of("มา"), ["maa:4", "ma:3"]);
+    assert_eq!(sink.toned_of("ดี"), ["dii:3"]);
+    assert_eq!(sink.toned_of("ตา"), ["taa:1"]);
+    assert_eq!(sink.toned_of("นา"), ["naa:2"]);
+    assert_eq!(sink.toned_of("คน"), ["kon:0"]);
+    assert_eq!(sink.toned_of("มั้ย"), ["may:3"]);
+    // Read by rule, with the tones the rules give; an alternative keeps its own.
+    assert_eq!(
+        sink.toned_of("ผลิต"),
+        ["pa.lit:00", "lit:0", "pa.la.lit:000"]
+    );
+    let from = |source: ToneSource| report.tones_by_source.get(&source).copied().unwrap_or(0);
+    assert_eq!(from(ToneSource::WiktionaryIpa), 1);
+    assert_eq!(from(ToneSource::WiktionaryRespelling), 2);
+    assert_eq!(from(ToneSource::VolubilisRespelling), 1);
+    assert_eq!(from(ToneSource::ExtraIpa), 1);
+    assert_eq!(from(ToneSource::Rules), 4);
+    assert_eq!(from(ToneSource::Unknown), 1);
+    assert_eq!(report.tone_variants, 0);
+    assert!(report.render(0).contains("tones from Wiktionary IPA: 1\n"));
+}
+
+#[test]
+fn tones_written_by_hand_replace_the_spellings_and_change_no_reading() {
+    let base = Sources {
+        words: words(&["ผลิต", "มา"]),
+        wiktionary: vec![wikt("มา", "", "/maa4/", &[])],
+        ..Sources::default()
+    };
+    let (plain, _) = build(&base);
+    let mut said = base.clone();
+    said.extra = vec![ExtraRow {
+        word: "ผลิต".into(),
+        tones: vec![Tone::High, Tone::Falling],
+        ..ExtraRow::default()
+    }];
+    let (sink, report) = build(&said);
+    // Every reading with two syllables takes them; the others keep the rules' tones.
+    assert_eq!(
+        sink.toned_of("ผลิต"),
+        ["pa.lit:32", "lit:0", "pa.la.lit:000"]
+    );
+    // The readings, their penalties and every other word are as without the row.
+    assert_eq!(sink.readings_of("ผลิต"), plain.readings_of("ผลิต"));
+    assert_eq!(sink.toned_of("มา"), plain.toned_of("มา"));
+    assert_eq!(report.tones_by_source[&ToneSource::ExtraTones], 1);
+    // Tones that fit no reading, or a word that is not in the lexicon, are refused.
+    for (word, tones) in [("ผลิต", vec![Tone::High; 4]), ("ไม่มี", vec![Tone::High])]
+    {
+        let mut bad = base.clone();
+        bad.extra = vec![ExtraRow {
+            word: word.into(),
+            tones,
+            ..ExtraRow::default()
+        }];
+        let refused = run(&bad, &TOY, &Settings::default(), &mut Recorder::default());
+        assert!(refused.is_err(), "{word}");
+    }
+}
+
+#[test]
+fn the_same_syllables_said_with_two_tones_are_two_readings() {
+    let sources = Sources {
+        words: words(&["เขา", "ดี", "เขาดี", "ดีเขา"]),
+        wiktionary: vec![
+            // Both editions give the first; the colloquial tone comes second.
+            wikt("เขา", "", "/kay4/", &[]),
+            wikt("เขา", "", "/kay4/", &[]),
+            wikt("เขา", "", "/kay3/", &["colloquial"]),
+            wikt("เขา", "", "/kaay4/", &[]),
+            wikt("ดี", "", "/dii0/", &[]),
+            wikt("ดี", "", "/dii2/", &[]),
+        ],
+        ..Sources::default()
+    };
+    let (sink, report) = build(&sources);
+    // One reading of the syllables, as before the lexicon held tones.
+    assert_eq!(sink.readings_of("เขา"), ["kay@0", "kaay@0"]);
+    // Given to the sink once for each tone, the tones of one reading together.
+    assert_eq!(sink.toned_of("เขา"), ["kay:4", "kay:3", "kaay:4"]);
+    // A word composed from them is said with every combination of its pieces' tones, the
+    // first of each piece first, up to the limit for one reading.
+    assert_eq!(sink.readings_of("เขาดี"), ["kay.dii@0", "kaay.dii@0"]);
+    assert_eq!(
+        sink.toned_of("เขาดี"),
+        [
+            "kay.dii:40",
+            "kay.dii:42",
+            "kay.dii:30",
+            "kay.dii:32",
+            "kaay.dii:40",
+            "kaay.dii:42"
+        ]
+    );
+    assert_eq!(report.tone_variants, 2 + 3 + 1 + 3 + 1);
+    assert_eq!(report.tones_by_source[&ToneSource::Parts], 12);
+
+    let one = Settings {
+        max_composed_tones: 1,
+        ..Settings::default()
+    };
+    let mut sink = Recorder::default();
+    run(&sources, &TOY, &one, &mut sink).unwrap();
+    assert_eq!(sink.toned_of("ดีเขา"), ["dii.kay:04", "dii.kaay:04"]);
 }
 
 #[test]
