@@ -9,24 +9,32 @@ use crate::prelude::*;
 pub mod table;
 
 use crate::convert::MAX_BUFFER;
-use crate::phon::{Coda, Glide, Onset, Syl, Vowel};
+use crate::phon::{Coda, Glide, Onset, Syl, Tone, Vowel};
 use alloc::collections::BTreeMap;
 
-/// A Latin buffer made ready for decoding: its letters in lower case, and where the user
-/// forced a syllable boundary with an apostrophe.
+/// A Latin buffer made ready for decoding: its letters in lower case, where the user forced
+/// a syllable boundary with an apostrophe, and the tone digits typed after syllables.
 #[derive(Clone, PartialEq, Debug)]
 pub struct Buffer {
     letters: String,
     /// For each letter and one past the last: its byte position in the text as typed.
     offsets: Vec<usize>,
-    /// For each letter: the first later letter that has an apostrophe before it, or the
-    /// number of letters. A syllable that starts at the letter cannot reach past this.
+    /// For each letter: the first later letter that has an apostrophe or a tone digit before
+    /// it, or the number of letters. A syllable that starts at the letter cannot reach past
+    /// this.
     limits: Vec<u8>,
+    /// For each letter and one past the last: the tone digit typed right after the letter
+    /// before it, as `Tone::id` plus one, or 0 when there is none.
+    tones: Vec<u8>,
+    /// Whether any tone digit was typed.
+    toned: bool,
 }
 
 impl Buffer {
-    /// Reads a buffer as typed. `None` if it holds anything but ASCII letters and
-    /// apostrophes, or is longer than [`MAX_BUFFER`] bytes.
+    /// Reads a buffer as typed: ASCII letters, apostrophes, and tone digits `0` to `4`, each
+    /// right after a letter. `None` if it holds anything else (a digit after a digit, after
+    /// an apostrophe or at the start; a digit above 4), or is longer than [`MAX_BUFFER`]
+    /// bytes.
     pub fn parse(latin: &str) -> Option<Buffer> {
         if latin.len() > MAX_BUFFER {
             return None;
@@ -34,15 +42,33 @@ impl Buffer {
         let mut letters = String::with_capacity(latin.len());
         let mut offsets = Vec::with_capacity(latin.len() + 1);
         let mut forced = Vec::with_capacity(latin.len() + 1);
-        let mut apostrophe = false;
+        let mut tones = Vec::with_capacity(latin.len() + 1);
+        tones.push(0u8);
+        let mut toned = false;
+        // An apostrophe or a tone digit came since the last letter.
+        let mut boundary = false;
+        let mut after_letter = false;
         for (at, byte) in latin.bytes().enumerate() {
             match byte {
-                b'\'' => apostrophe = true,
+                b'\'' => {
+                    boundary = true;
+                    after_letter = false;
+                }
+                b'0'..=b'4' if after_letter => {
+                    if let Some(tone) = tones.last_mut() {
+                        *tone = byte - b'0' + 1;
+                    }
+                    toned = true;
+                    boundary = true;
+                    after_letter = false;
+                }
                 _ if byte.is_ascii_alphabetic() => {
                     letters.push(byte.to_ascii_lowercase() as char);
                     offsets.push(at);
-                    forced.push(apostrophe);
-                    apostrophe = false;
+                    forced.push(boundary);
+                    tones.push(0);
+                    boundary = false;
+                    after_letter = true;
                 }
                 _ => return None,
             }
@@ -60,7 +86,23 @@ impl Buffer {
             letters,
             offsets,
             limits,
+            tones,
+            toned,
         })
+    }
+
+    /// The tone typed right after the letters before `stop`: the tone of a syllable that ends
+    /// there. `None` when no digit follows them.
+    pub fn tone(&self, stop: usize) -> Option<Tone> {
+        match self.tones.get(stop) {
+            Some(&typed) if typed > 0 => Tone::from_id(typed - 1),
+            _ => None,
+        }
+    }
+
+    /// Whether a tone digit was typed anywhere.
+    pub fn has_tones(&self) -> bool {
+        self.toned
     }
 
     /// The number of letters.
@@ -72,21 +114,31 @@ impl Buffer {
         self.letters.is_empty()
     }
 
-    /// The letters in lower case, apostrophes left out.
+    /// The letters in lower case, apostrophes and tone digits left out.
     pub fn letters(&self) -> &str {
         &self.letters
     }
 
     /// The byte range, in the text as typed, of the letters `start..stop`. It takes in the
-    /// apostrophes after its last letter, so that nothing is left over between two words.
+    /// tone digit and the apostrophes after its last letter, so that nothing is left over
+    /// between two words.
     pub fn bytes(&self, start: usize, stop: usize) -> core::ops::Range<usize> {
         self.offsets[start]..self.consumed(stop)
     }
 
     /// How many bytes of the text as typed are used up once the letters before `stop` are:
-    /// those letters and every apostrophe up to the next letter.
+    /// those letters and every tone digit and apostrophe up to the next letter.
     pub fn consumed(&self, stop: usize) -> usize {
         self.offsets[stop]
+    }
+
+    /// The byte, in the text as typed, one past the letter before `stop`: where the tone
+    /// digit of a syllable that ends there is typed.
+    pub fn after_letter(&self, stop: usize) -> usize {
+        match stop.checked_sub(1) {
+            Some(letter) => self.offsets[letter] + 1,
+            None => 0,
+        }
     }
 
     /// The furthest a syllable starting at `start` can reach.
@@ -359,10 +411,14 @@ impl SpellingTable {
     /// What the letters from `start` to the end of the buffer could be the beginning of: a
     /// syllable some spelling of which starts with them and is longer. No letters begin any
     /// syllable. `None` when there are more than [`MAX_BEGUN`] letters, when an apostrophe
-    /// comes among them, or when they begin no syllable.
+    /// or a tone digit comes among or after them (a digit ends a syllable, so letters with
+    /// one are typed in full), or when they begin no syllable.
     pub fn begun(&self, buffer: &Buffer, start: usize) -> Option<Begun> {
         let end = buffer.len();
         if start > end || end - start > MAX_BEGUN || (start < end && buffer.limit(start) < end) {
+            return None;
+        }
+        if start < end && buffer.tone(end).is_some() {
             return None;
         }
         if start == end {
@@ -905,11 +961,73 @@ mod tests {
         assert_eq!(buffer.bytes(0, 3), 0..4);
         assert_eq!(buffer.bytes(3, 6), 4..7);
         assert_eq!(buffer.consumed(6), 7);
-        assert_eq!(Buffer::parse("kon1"), None);
+        assert_eq!(Buffer::parse("kon5"), None);
         assert_eq!(Buffer::parse("kon "), None);
         assert_eq!(Buffer::parse("คน"), None);
         assert_eq!(Buffer::parse(&"a".repeat(MAX_BUFFER + 1)), None);
         assert_eq!(Buffer::parse("''").map(|b| b.len()), Some(0));
+    }
+
+    #[test]
+    fn a_tone_digit_belongs_to_the_letter_before_it() {
+        let buffer = Buffer::parse("Mai2dai2'krub").expect("letters, tones and an apostrophe");
+        assert_eq!(buffer.letters(), "maidaikrub");
+        assert!(buffer.has_tones());
+        let typed: Vec<Option<Tone>> = (0..=buffer.len()).map(|stop| buffer.tone(stop)).collect();
+        let mut wanted = vec![None; 11];
+        wanted[3] = Some(Tone::Falling);
+        wanted[6] = Some(Tone::Falling);
+        assert_eq!(typed, wanted);
+        // A word takes its tone digit and the apostrophes after it.
+        assert_eq!(buffer.bytes(0, 3), 0..4);
+        assert_eq!(buffer.bytes(3, 6), 4..9);
+        assert_eq!(buffer.consumed(6), 9);
+        assert_eq!(buffer.after_letter(3), 3);
+        assert_eq!(buffer.after_letter(6), 7);
+        assert_eq!(buffer.after_letter(10), 13);
+        assert!(!Buffer::parse("maidai").expect("letters").has_tones());
+        for tone in Tone::ALL {
+            let typed = format!("ma{}", tone.id());
+            assert_eq!(Buffer::parse(&typed).expect("a tone").tone(2), Some(*tone));
+        }
+        // A digit that is not right after a letter is not a tone, and 5 to 9 never are.
+        for refused in ["4ma", "ma44", "ma'4", "ma5", "ma9", "4", "ma4 "] {
+            assert_eq!(Buffer::parse(refused), None, "{refused}");
+        }
+        assert!(Buffer::parse("ma4'").is_some());
+        // Digits count towards the longest buffer.
+        let full = "ma4".repeat(MAX_BUFFER / 3) + "m";
+        assert_eq!(full.len(), MAX_BUFFER);
+        assert!(Buffer::parse(&full).is_some());
+        assert_eq!(Buffer::parse(&(full + "4")), None);
+    }
+
+    #[test]
+    fn a_tone_digit_ends_the_syllable() {
+        let wan = plain(Onset::W, Vowel::A, false, Coda::N);
+        let wa = plain(Onset::W, Vowel::A, false, Coda::None);
+        let stops = |latin: &str, syl: Syl| -> Vec<(u8, u8)> {
+            let found = spell(latin, 0);
+            found
+                .iter()
+                .filter(|s| s.syl == syl)
+                .map(|s| (s.stop, s.next))
+                .collect()
+        };
+        // The final consonant is not shared across a digit, and no syllable spans one.
+        assert_eq!(stops("wan0ee", wan), [(3, 3)]);
+        assert_eq!(stops("wa0nee", wan), []);
+        assert_eq!(stops("wa0nee", wa), [(2, 2)]);
+        assert!(spell("wa0nee", 0).iter().all(|s| s.stop <= 2));
+        // Letters with a digit after them are typed in full: they begin nothing.
+        let table = SpellingTable::new();
+        let toned = Buffer::parse("sawat1d").expect("a tone");
+        assert!(table.begun(&toned, 5).is_some());
+        assert!(table.begun(&toned, 4).is_none());
+        let ended = Buffer::parse("sawat1").expect("a tone");
+        assert!(table.begun(&ended, 5).is_some());
+        assert!(table.begun(&ended, 2).is_none());
+        assert!(table.begun(&ended, 4).is_none());
     }
 
     #[test]

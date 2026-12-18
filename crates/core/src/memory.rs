@@ -14,7 +14,8 @@
 //! spelling <TAB> word before <TAB> thai word <TAB> times picked <TAB> lift <TAB> when last picked
 //! ```
 //!
-//! The spelling is lower-case letters only. The word before is the word before it in what
+//! The spelling is lower-case letters only: the apostrophes and tone digits typed with them
+//! are not kept. The word before is the word before it in what
 //! the user picked or, for the first word of a pick, the word the buffer followed; it is
 //! empty when no word was known, and the entry then holds whatever comes before. The lift
 //! is how much cheaper the word is made, in hundredths of a nat. "When" is not a time: it
@@ -89,9 +90,11 @@ impl UserMemory {
     }
 
     /// The letters of `latin` in lower case, or `None` if that is not a spelling to remember:
-    /// no letters, anything but ASCII letters and apostrophes, or longer than a buffer.
+    /// no letters, anything but ASCII letters, apostrophes and the tone digits `0` to `4`, or
+    /// longer than a buffer. Tone digits are left out like apostrophes: a word is remembered
+    /// for its letters, whatever tone was typed with them.
     pub fn spelling(latin: &str) -> Option<String> {
-        let ok = |byte: u8| byte.is_ascii_alphabetic() || byte == b'\'';
+        let ok = |byte: u8| byte.is_ascii_alphabetic() || matches!(byte, b'\'' | b'0'..=b'4');
         if latin.len() > MAX_BUFFER || !latin.bytes().all(ok) {
             return None;
         }
@@ -420,7 +423,7 @@ mod tests {
         let mut memory = UserMemory::new();
         memory.record("Pa", "", "ป่ะ", 1.0, 0.5);
         memory.record("p'a", "", "ป่ะ", 1.0, 0.5);
-        memory.record("pa", "", "ป่า", 1.0, 0.5);
+        memory.record("pa1", "", "ป่า", 1.0, 0.5);
         memory.record("pa", "ไป", "ป่า", 1.0, 0.5);
         let picks = memory.picks("pa");
         assert_eq!(picks.len(), 3);
@@ -442,7 +445,7 @@ mod tests {
         let mut memory = UserMemory::new();
         memory.record("", "", "คน", 1.0, 1.0);
         memory.record("'", "", "คน", 1.0, 1.0);
-        memory.record("kon1", "", "คน", 1.0, 1.0);
+        memory.record("kon5", "", "คน", 1.0, 1.0);
         memory.record("kon", "", "", 1.0, 1.0);
         memory.record("kon", "", "ค\tน", 1.0, 1.0);
         memory.record("kon", "ค\tน", "คน", 1.0, 1.0);

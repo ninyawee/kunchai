@@ -183,6 +183,21 @@ fn tones_of(number: usize, syls: &[Syl], shift: usize) -> Vec<Tone> {
 /// A lexicon of `words` words, a third of them with a second reading, and about `pairs`
 /// word pairs.
 pub fn make_lexicon(words: usize, pairs: usize) -> Made {
+    make(words, pairs, true)
+}
+
+/// The same lexicon as it was before the lexicon held tones: every syllable said mid, and no
+/// word said a second way that differs only in tone. Without tone digits in the buffer an
+/// engine over it must answer exactly as one over `make_lexicon`.
+pub fn make_lexicon_without_tones(words: usize, pairs: usize) -> Made {
+    make(words, pairs, false)
+}
+
+fn make(words: usize, pairs: usize, with_tones: bool) -> Made {
+    let tones_of = |number: usize, syls: &[Syl], shift: usize| match with_tones {
+        true => tones_of(number, syls, shift),
+        false => vec![Tone::Mid; syls.len()],
+    };
     let mut random = Random(0x853c_49e6_748f_ea9b);
     let mut inventory: Vec<Syl> = Vec::new();
     while inventory.len() < 2_600 {
@@ -216,7 +231,7 @@ pub fn make_lexicon(words: usize, pairs: usize) -> Made {
             typed(syl, &mut toned[rank]);
             toned[rank].push(char::from(b'0' + tone.id()));
         }
-        let other_tones = (number % 7 == 0).then(|| TonedReading {
+        let other_tones = (with_tones && number % 7 == 0).then(|| TonedReading {
             syls: syls.clone(),
             tones: tones_of(number, &syls, 2),
             penalty: 0.0,
