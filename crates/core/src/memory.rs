@@ -23,7 +23,7 @@
 //! when room runs out. Lines of any other shape, such as the four-field lines of earlier versions,
 //! are skipped.
 
-use crate::convert::MAX_BUFFER;
+use crate::latin::Buffer;
 use crate::num;
 use crate::prelude::*;
 use alloc::collections::BTreeMap;
@@ -90,20 +90,12 @@ impl UserMemory {
     }
 
     /// The letters of `latin` in lower case, or `None` if that is not a spelling to remember:
-    /// no letters, anything but ASCII letters, apostrophes and the tone digits `0` to `4`, or
-    /// longer than a buffer. Tone digits are left out like apostrophes: a word is remembered
-    /// for its letters, whatever tone was typed with them.
+    /// no letters, or not a buffer (`Buffer::parse` says what a buffer may hold). Tone digits
+    /// are left out like apostrophes: a word is remembered for its letters, whatever tone was
+    /// typed with them.
     pub fn spelling(latin: &str) -> Option<String> {
-        let ok = |byte: u8| byte.is_ascii_alphabetic() || matches!(byte, b'\'' | b'0'..=b'4');
-        if latin.len() > MAX_BUFFER || !latin.bytes().all(ok) {
-            return None;
-        }
-        let letters: String = latin
-            .chars()
-            .filter(char::is_ascii_alphabetic)
-            .map(|letter| letter.to_ascii_lowercase())
-            .collect();
-        (!letters.is_empty()).then_some(letters)
+        let buffer = Buffer::parse(latin)?;
+        (!buffer.is_empty()).then(|| buffer.letters().to_string())
     }
 
     /// Records that the user picked `text` for `latin` after the word `before` (empty for
@@ -410,6 +402,7 @@ fn text_is_storable(text: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::convert::MAX_BUFFER;
 
     fn entry<'m>(memory: &'m UserMemory, spelling: &str, text: &str) -> Option<&'m Pick> {
         memory
@@ -446,6 +439,11 @@ mod tests {
         memory.record("", "", "คน", 1.0, 1.0);
         memory.record("'", "", "คน", 1.0, 1.0);
         memory.record("kon5", "", "คน", 1.0, 1.0);
+        // Tone digits only where a buffer may hold them: right after a letter.
+        for not_a_buffer in ["kon44", "4kon", "kon'4", "k'4on"] {
+            assert_eq!(UserMemory::spelling(not_a_buffer), None, "{not_a_buffer}");
+            memory.record(not_a_buffer, "", "คน", 1.0, 1.0);
+        }
         memory.record("kon", "", "", 1.0, 1.0);
         memory.record("kon", "", "ค\tน", 1.0, 1.0);
         memory.record("kon", "ค\tน", "คน", 1.0, 1.0);
