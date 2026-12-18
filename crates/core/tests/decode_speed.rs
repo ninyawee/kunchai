@@ -13,6 +13,9 @@ use kunchai_core::lexicon::Lexicon;
 use std::time::{Duration, Instant};
 
 const WORDS: usize = 60_000;
+
+/// The median allowed for buffers of 2 to 4 letters, about four times what it measures.
+const SHORT_MEDIAN_MICROS: u64 = 200;
 const PAIRS: usize = 1_000_000;
 
 /// Buffers of exactly `letters` letters, each a run of words as typed, mostly common ones.
@@ -118,11 +121,13 @@ fn the_lexicon_loads_and_buffers_convert_within_the_spec() {
     assert!(load < Duration::from_millis(150), "loading took {load:?}");
 
     let engine = Engine::new(&made.bytes).expect("the made lexicon");
+    // The worst buffer of each length, and the median: about four times what it measures,
+    // so that a large slowdown of the ordinary keystroke fails too.
     let gates = [
-        (12, Duration::from_millis(3)),
-        (40, Duration::from_millis(15)),
+        (12, Duration::from_millis(3), Duration::from_micros(600)),
+        (40, Duration::from_millis(15), Duration::from_micros(2500)),
     ];
-    for (letters, limit) in gates {
+    for (letters, limit, median) in gates {
         let buffers = buffers(&made, letters, 200, 0x9e37_79b9 + letters as u64);
         let timing = time_buffers(&engine, &buffers);
         println!(
@@ -144,11 +149,16 @@ fn the_lexicon_loads_and_buffers_convert_within_the_spec() {
             timing.worst_buffer,
             timing.worst
         );
+        assert!(
+            timing.median < median,
+            "the median at {letters} letters is {:?}, over the {median:?} allowed",
+            timing.median
+        );
     }
 
     // Buffers that end in the middle of a word, so that the last word is completed: whole
     // words, then the first two to four letters of another.
-    for (letters, limit) in gates {
+    for (letters, limit, median) in gates {
         let mut random = Random(0x3c6e_f372 + letters as u64);
         let begun: Vec<String> = buffers(&made, letters, 200, 0x510e_527f + letters as u64)
             .into_iter()
@@ -187,7 +197,38 @@ fn the_lexicon_loads_and_buffers_convert_within_the_spec() {
             timing.worst_buffer,
             timing.worst
         );
+        assert!(
+            timing.median < median,
+            "the median at {letters} letters ending inside a word is {:?}, over the {median:?} allowed",
+            timing.median
+        );
     }
+
+    // The first two to four letters of a word: few letters, so the most words to complete.
+    let mut random = Random(0x6a09_e667);
+    let short: Vec<String> = (0..200)
+        .map(|_| {
+            let word = &made.spellings[random.skewed(8_000, 2.0)];
+            let cut = 2 + random.next() as usize % 3;
+            word[..cut.min(word.len())].to_string()
+        })
+        .collect();
+    let timing = time_buffers(&engine, &short);
+    println!(
+        "2 to 4 letters: median {:?}, worst {:?} ({})",
+        timing.median, timing.worst, timing.worst_buffer
+    );
+    assert!(
+        timing.worst < Duration::from_millis(3),
+        "{} took {:?}, over the 3ms allowed for 12 letters, let alone 4",
+        timing.worst_buffer,
+        timing.worst
+    );
+    assert!(
+        timing.median < Duration::from_micros(SHORT_MEDIAN_MICROS),
+        "the median at 2 to 4 letters is {:?}, over the {SHORT_MEDIAN_MICROS} µs allowed",
+        timing.median
+    );
 
     // Buffers made to match as much as they can, at the longest a session builds: the
     // commonest syllables over and over, and the letters with the most readings.
