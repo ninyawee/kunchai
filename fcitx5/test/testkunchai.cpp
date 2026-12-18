@@ -129,12 +129,48 @@ void testKeys(Harness &h) {
     FCITX_ASSERT(h.key("Escape"));
     h.assertIdle();
 
-    // A digit commits that row of the page; a digit with no row is swallowed.
+    // While typing, a digit 0 to 4 right after a letter is the tone of the
+    // syllable that ends there: it joins the buffer and picks no row.
+    // Backspace takes it off again.
     h.type("kon");
+    FCITX_ASSERT(h.key("2"));
+    FCITX_ASSERT(h.preedit() == "kon2") << h.preedit();
+    FCITX_ASSERT((h.rows() == Rows{"คน", "ก้น", "ค้น", "kon2"}));
+    FCITX_ASSERT(h.key("BackSpace"));
+    FCITX_ASSERT(h.preedit() == "kon") << h.preedit();
+    FCITX_ASSERT(h.key("0"));
+    FCITX_ASSERT(h.preedit() == "kon0") << h.preedit();
+    // A second digit is no tone: like any other character it commits the
+    // first row and itself. So does a digit from 5 to 9.
+    h.expect("คน2");
+    FCITX_ASSERT(h.key("2"));
+    h.assertIdle();
+    h.type("kon");
+    h.expect("คน6");
+    FCITX_ASSERT(h.key("6"));
+    h.assertIdle();
+
+    // Once the highlight has been moved, a digit commits that row of the
+    // page; a digit with no row is swallowed.
+    h.type("kon");
+    FCITX_ASSERT(h.key("Down"));
+    FCITX_ASSERT(h.key("Up"));
+    FCITX_ASSERT(h.cursor() == 0);
     FCITX_ASSERT(h.key("6"));
     FCITX_ASSERT(h.preedit() == "kon");
     h.expect("ก้น");
     FCITX_ASSERT(h.key("2"));
+    h.assertIdle();
+
+    // Typing again after the highlight was moved goes back to tones.
+    h.type("kon");
+    FCITX_ASSERT(h.key("Down"));
+    h.type("g");
+    FCITX_ASSERT(h.cursor() == 0);
+    FCITX_ASSERT(h.key("BackSpace"));
+    FCITX_ASSERT(h.key("1"));
+    FCITX_ASSERT(h.preedit() == "kon1") << h.preedit();
+    FCITX_ASSERT(h.key("Escape"));
     h.assertIdle();
 
     // Enter commits the highlighted row.
@@ -173,7 +209,8 @@ void testKeys(Harness &h) {
 
     // Punctuation commits the highlighted row and itself as one string, and is
     // consumed: a commit followed by a forwarded key can be reordered by fast
-    // Wayland clients. Digits past the page's rows are typed the same way.
+    // Wayland clients. With the highlight moved, digits past the page's rows
+    // are typed the same way.
     h.type("kon");
     h.expect("คน,");
     FCITX_ASSERT(h.key("comma"));
@@ -192,11 +229,22 @@ void testKeys(Harness &h) {
     h.type("kraikin");
     FCITX_ASSERT((h.rows() == Rows{"ใครกิน", "ใคร", "ไกล", "kraikin"}));
     h.expect("ใคร");
+    FCITX_ASSERT(h.key("Down"));
     FCITX_ASSERT(h.key("2"));
     FCITX_ASSERT(h.preedit() == "kin") << h.preedit();
     FCITX_ASSERT((h.rows() == Rows{"กิน", "kin"}));
     h.expect("กิน");
     FCITX_ASSERT(h.key("space"));
+    h.assertIdle();
+
+    // A row that takes part of the buffer takes its tone digit with it.
+    h.type("krai1kin");
+    FCITX_ASSERT(h.key("Down"));
+    FCITX_ASSERT(h.cursor() == 1);
+    h.expect("ใคร");
+    FCITX_ASSERT(h.key("Return"));
+    FCITX_ASSERT(h.preedit() == "kin") << h.preedit();
+    FCITX_ASSERT(h.key("Escape"));
     h.assertIdle();
 
     // Backspace, and the swallowed cursor keys.
