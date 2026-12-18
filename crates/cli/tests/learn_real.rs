@@ -686,3 +686,17 @@ fn with_no_reading_one_pick_puts_a_completion_first() {
     );
 }
 
+/// Docs/spec.md, "Display": a completion picked twice is followed by the reading it was put
+/// before.
+#[test]
+fn a_settled_completion_is_followed_by_the_reading_that_led() {
+    let mut engine = engine();
+    let none = left_after(&mut engine, None);
+    for (latin, want) in [("sabaid", "สบายดี"), ("kobku", "ครอบครัว")] {
+        let led = engine.convert(latin, &none).full[0].text.clone();
+        for _ in 0..2 {
+            pick_after(&mut engine, None, latin, want);
+        }
+        assert_eq!(shown(&engine, latin, &none)[..2], [want.to_string(), led]);
+    }
+}

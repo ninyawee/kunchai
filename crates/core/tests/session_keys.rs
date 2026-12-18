@@ -968,27 +968,64 @@ fn completions_join_the_whole_buffer_rows_by_cost_after_the_first_full_reading()
     };
     let (rows, raw_at) = row_texts(conversion);
     // The first full reading leads although c0 costs less; five whole rows, as the first is
-    // one word; then the prefix row; then the raw Latin; then the rest.
+    // one word; then the raw Latin. f2, which the first page showed without completions,
+    // starts the second page, before the prefix row; then the rest.
     assert_eq!(
         rows,
-        ["f0", "c0", "f1", "c1", "c2", "latin", "p0", "f2", "c3"]
+        ["f0", "c0", "f1", "c1", "c2", "latin", "f2", "p0", "c3"]
     );
     assert_eq!(raw_at, 5);
 }
 
 #[test]
-fn with_no_full_reading_completions_lead() {
+fn a_full_reading_left_over_without_completions_stays_after_the_prefix_rows() {
+    let several = |text: &str, cost: f32| Candidate {
+        words: vec![
+            CandidateWord {
+                text: "a".into(),
+                latin: 0..2,
+            },
+            CandidateWord {
+                text: text.into(),
+                latin: 2..5,
+            },
+        ],
+        ..whole(text, cost)
+    };
     let conversion = Conversion {
-        full: vec![],
-        prefix: vec![whole("p0", 1.0)],
-        completions: vec![whole("c0", 3.0), whole("c1", 4.0)],
+        full: (0..5)
+            .map(|n| several(&format!("f{n}"), n as f32))
+            .collect(),
+        prefix: vec![whole("p0", 7.0), whole("p1", 8.0), whole("p2", 9.0)],
+        completions: vec![whole("c0", 0.5)],
         completion_first: false,
     };
-    assert_eq!(row_texts(conversion).0, ["c0", "c1", "p0", "latin"]);
+    // The first row is several words: three whole rows. f2 is pushed by c0 and starts the
+    // second page; f3 and f4 were after the prefix rows without completions and stay there.
+    assert_eq!(
+        row_texts(conversion).0,
+        [
+            "f0", "c0", "f1", "p0", "p1", "latin", "f2", "p2", "f3", "f4"
+        ]
+    );
 }
 
 #[test]
-fn a_completion_picked_twice_goes_before_the_full_readings() {
+fn with_no_full_reading_three_completions_lead_then_the_prefix_rows() {
+    let conversion = Conversion {
+        full: vec![],
+        prefix: vec![whole("p0", 1.0), whole("p1", 1.5)],
+        completions: (0..5).map(|n| whole(&format!("c{n}"), n as f32)).collect(),
+        completion_first: false,
+    };
+    assert_eq!(
+        row_texts(conversion).0,
+        ["c0", "c1", "c2", "p0", "p1", "latin", "c3", "c4"]
+    );
+}
+
+#[test]
+fn a_completion_picked_twice_goes_before_the_full_reading_that_led() {
     let conversion = Conversion {
         full: vec![whole("f0", 1.0), whole("f1", 2.0)],
         prefix: vec![],
@@ -996,6 +1033,17 @@ fn a_completion_picked_twice_goes_before_the_full_readings() {
         completion_first: true,
     };
     assert_eq!(row_texts(conversion).0, ["c0", "f0", "c1", "f1", "latin"]);
+    // The reading that led is second even when completions cost less than it.
+    let conversion = Conversion {
+        full: vec![whole("f0", 5.0), whole("f1", 6.0)],
+        prefix: vec![],
+        completions: vec![whole("c0", 9.0), whole("c1", 1.0), whole("c2", 2.0)],
+        completion_first: true,
+    };
+    assert_eq!(
+        row_texts(conversion).0,
+        ["c0", "f0", "c1", "c2", "f1", "latin"]
+    );
 }
 
 #[test]
