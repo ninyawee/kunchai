@@ -10,7 +10,8 @@ use super::chars::{
     is_vowel_mark, takes_leading_ho,
 };
 use super::frames::{Finals, Rime, rimes};
-use crate::phon::{Coda, Glide, Onset, Reading, Syl, Vowel};
+use super::tone;
+use crate::phon::{Coda, Glide, Onset, Reading, Syl, Tone, Vowel};
 use crate::prelude::*;
 
 /// Longest word read, in characters after normalising. Longer input has no reading: no Thai
@@ -75,8 +76,57 @@ struct Word {
 struct Edge {
     end: usize,
     syls: [Syl; 3],
+    /// What sets the tone of each syllable in `syls`.
+    keys: [Key; 3],
     len: usize,
     cost: i32,
+}
+
+/// What the spelling says about the tone of one syllable read. The tone itself is worked out
+/// once the whole path is known (`tones`), because a syllable read with an unwritten a may
+/// set the class of the next one (ขนม), and the two may come from different edges.
+#[derive(Clone, Copy)]
+struct Key {
+    /// The class of the consonant that sets the tone.
+    class: Class,
+    mark: Option<char>,
+    /// The vowel is written with ◌ะ, which makes even a diphthong short.
+    sara_a: bool,
+    /// A high or mid consonant read with an unwritten a, which may set the class of a
+    /// syllable that `takes` it right after.
+    gives: bool,
+    /// The syllable opens with one sonorant letter and no tone-setting letter of its own, so it
+    /// takes the class of a high consonant that `gives` it.
+    takes: bool,
+    /// It also takes the class of a mid consonant. Not before a short i or u: Indic words
+    /// like อนุญาต, จริยา and กนิษฐ์ keep the low class (a-nu, ja-ri) far more often than
+    /// they carry it, while native ตลาด, อร่อย, จรวด carry it.
+    takes_mid: bool,
+    /// The tone of a word said otherwise than written, known here by its spelling.
+    fixed: Option<Tone>,
+}
+
+impl Key {
+    const fn of(class: Class) -> Key {
+        Key {
+            class,
+            mark: None,
+            sara_a: false,
+            gives: false,
+            takes: false,
+            takes_mid: false,
+            fixed: None,
+        }
+    }
+
+    /// The key of a consonant read with an unwritten a.
+    fn bare(c: char) -> Key {
+        let class = chars::class(c);
+        Key {
+            gives: class != Class::Low,
+            ..Key::of(class)
+        }
+    }
 }
 
 /// One way to read the consonants that open a syllable.
@@ -102,15 +152,63 @@ struct FinalAlt {
     link: Option<char>,
 }
 
-/// A reading under construction: total cost and syllables from some position to the end.
+/// A reading under construction: total cost and syllables from some position to the end,
+/// with what sets the tone of each.
 #[derive(Clone)]
 struct Path {
     cost: i32,
     syls: Vec<Syl>,
+    keys: Vec<Key>,
 }
 
 /// Reads `word`, returning at most `k` readings, cheapest first.
 pub(super) fn read(word: &str, k: usize) -> Vec<Reading> {
+    search(word, k)
+        .into_iter()
+        .map(|(path, penalty)| Reading {
+            syls: path.syls,
+            penalty,
+        })
+        .collect()
+}
+
+/// Reads `word` as `read` does, with the tone of each syllable of each reading.
+pub(super) fn read_toned(word: &str, k: usize) -> Vec<(Reading, Vec<Tone>)> {
+    search(word, k)
+        .into_iter()
+        .map(|(path, penalty)| {
+            let tones = tones(&path.syls, &path.keys);
+            let reading = Reading {
+                syls: path.syls,
+                penalty,
+            };
+            (reading, tones)
+        })
+        .collect()
+}
+
+/// The tone of each syllable of a path. A syllable that `takes` a class gets the class of the
+/// one before when that one `gives` it: ขนม is kha-nom with nom rising, as if written ขะหนม.
+fn tones(syls: &[Syl], keys: &[Key]) -> Vec<Tone> {
+    let mut out = Vec::with_capacity(syls.len());
+    for (i, (&syl, key)) in syls.iter().zip(keys).enumerate() {
+        let before = i.checked_sub(1).map(|b| keys[b]);
+        let class = match before {
+            Some(b) if b.gives && b.class == Class::High && key.takes => b.class,
+            Some(b) if b.gives && b.class == Class::Mid && key.takes_mid => b.class,
+            _ => key.class,
+        };
+        let life = tone::life(syl, key.sara_a, false);
+        out.push(
+            key.fixed
+                .unwrap_or_else(|| tone::by_rule(class, key.mark, life)),
+        );
+    }
+    out
+}
+
+/// The `k` cheapest paths for `word`, each with its penalty.
+fn search(word: &str, k: usize) -> Vec<(Path, f32)> {
     let k = k.min(MAX_READINGS);
     let Some(word) = Word::new(word) else {
         return Vec::new();
@@ -123,6 +221,7 @@ pub(super) fn read(word: &str, k: usize) -> Vec<Reading> {
     best[n].push(Path {
         cost: 0,
         syls: Vec::new(),
+        keys: Vec::new(),
     });
     let mut edges = Vec::new();
     let mut scratch = Scratch::default();
@@ -136,9 +235,9 @@ pub(super) fn read(word: &str, k: usize) -> Vec<Reading> {
     };
     best.swap_remove(0)
         .into_iter()
-        .map(|path| Reading {
-            syls: path.syls,
-            penalty: (path.cost - cheapest) as f32 / 100.0,
+        .map(|path| {
+            let penalty = (path.cost - cheapest) as f32 / 100.0;
+            (path, penalty)
         })
         .collect()
 }
@@ -157,6 +256,7 @@ fn k_best(edges: &[Edge], best: &[Vec<Path>], k: usize) -> Vec<Path> {
     for (cost, len, e, r) in ranked {
         let edge = &edges[e];
         let rest = &best[edge.end][r].syls;
+        let rest_keys = &best[edge.end][r].keys;
         let same = |path: &Path| {
             path.syls.len() == len
                 && path.syls[..edge.len] == edge.syls[..edge.len]
@@ -168,7 +268,10 @@ fn k_best(edges: &[Edge], best: &[Vec<Path>], k: usize) -> Vec<Path> {
         let mut syls = Vec::with_capacity(len);
         syls.extend_from_slice(&edge.syls[..edge.len]);
         syls.extend_from_slice(rest);
-        out.push(Path { cost, syls });
+        let mut keys = Vec::with_capacity(len);
+        keys.extend_from_slice(&edge.keys[..edge.len]);
+        keys.extend_from_slice(rest_keys);
+        out.push(Path { cost, syls, keys });
         if out.len() == k {
             break;
         }
@@ -730,9 +833,15 @@ impl Word {
             && let Some(sound) = chars::onset(c)
         {
             let syl = Syl::new(sound, Glide::None, Vowel::Oo, true, Coda::None);
+            // บ่ is a letter with a tone mark, said low.
+            let key = Key {
+                mark: self.tone[0],
+                ..Key::of(chars::class(c))
+            };
             out.push(Edge {
                 end: 1,
                 syls: [syl; 3],
+                keys: [key; 3],
                 len: 1,
                 cost: 0,
             });
@@ -748,6 +857,7 @@ impl Word {
                     out.push(Edge {
                         end: prefix.chars().count() - 1,
                         syls: [syl; 3],
+                        keys: [Key::of(chars::class(c)); 3],
                         len: 1,
                         cost: NOUN_PREFIX,
                     });
@@ -759,10 +869,12 @@ impl Word {
             let u = Syl::new(Onset::None, Glide::None, Vowel::U, false, Coda::None);
             let ri = Syl::new(Onset::R, Glide::None, Vowel::I, false, Coda::None);
             let ek = Syl::new(Onset::None, Glide::None, Vowel::E, true, Coda::K);
-            for (prefix, syls) in [
-                ("อุป", [u, short_a(Onset::P), u]),
-                ("ปริ", [short_a(Onset::P), ri, ri]),
-                ("เอก", [ek, short_a(Onset::K), ek]),
+            let mid = Key::of(Class::Mid);
+            let low = Key::of(Class::Low);
+            for (prefix, syls, keys) in [
+                ("อุป", [u, short_a(Onset::P), u], [mid; 3]),
+                ("ปริ", [short_a(Onset::P), ri, ri], [mid, low, low]),
+                ("เอก", [ek, short_a(Onset::K), ek], [mid; 3]),
             ] {
                 let end = prefix.chars().count();
                 if self.starts_with(0, prefix)
@@ -774,6 +886,7 @@ impl Word {
                     out.push(Edge {
                         end,
                         syls,
+                        keys,
                         len: 2,
                         cost: INDIC_PREFIX,
                     });
@@ -793,16 +906,23 @@ impl Word {
             out.push(Edge {
                 end: 3,
                 syls: [tho, short_a(Onset::R), tho],
+                keys: [Key::of(Class::Low); 3],
                 len: 2,
                 cost: 0,
             });
         }
-        // ก็, the one word whose only vowel sign is mai taikhu.
+        // ก็, the one word whose only vowel sign is mai taikhu. It is said falling, as if
+        // written ก้อ.
         if c == 'ก' && self.at(i + 1) == Some(MAI_TAIKHU) && self.at(i + 2) != Some('อ') {
             let syl = Syl::new(Onset::K, Glide::None, Vowel::Oo, true, Coda::None);
+            let key = Key {
+                fixed: Some(Tone::Falling),
+                ..Key::of(Class::Mid)
+            };
             out.push(Edge {
                 end: i + 2,
                 syls: [syl; 3],
+                keys: [key; 3],
                 len: 1,
                 cost: 0,
             });
@@ -872,6 +992,7 @@ impl Word {
                             _ => 0,
                         };
                     }
+                    let (lead_key, key) = self.keys(j, onset, rime);
                     let syl = if fin.oo_before_ro {
                         Syl::new(onset.onset, onset.glide, Vowel::Oo, true, Coda::N)
                     } else {
@@ -907,11 +1028,13 @@ impl Word {
                     let mut edge = Edge {
                         end: fin.end,
                         syls: [syl; 3],
+                        keys: [key; 3],
                         len: 1,
                         cost,
                     };
                     if let Some(lead) = onset.lead {
                         edge.syls = [lead, syl, syl];
+                        edge.keys = [lead_key, key, key];
                         edge.len = 2;
                     }
                     let link = fin.link.filter(|&f| {
@@ -924,10 +1047,12 @@ impl Word {
                         let mut linked = Edge {
                             end: edge.end,
                             syls: edge.syls,
+                            keys: edge.keys,
                             len: edge.len + 1,
                             cost: cost + linking(f) + if unwritten { 20 } else { 0 },
                         };
                         linked.syls[edge.len] = short_a(chars::onset(f)?);
+                        linked.keys[edge.len] = Key::of(chars::class(f));
                         Some(linked)
                     });
                     out.push(edge);
@@ -938,6 +1063,48 @@ impl Word {
         if pre.is_none() {
             self.bare_edges(i, out);
         }
+    }
+
+    /// The tone keys of the syllable an onset alternative opens at `j`, and of the leading
+    /// consonant said before it when there is one. The tone mark sits on the last onset
+    /// letter or on the vowel sign above or below it.
+    fn keys(&self, j: usize, onset: &OnsetAlt, rime: &Rime) -> (Key, Key) {
+        let mark = self.tone[onset.end - 1].or_else(|| {
+            self.at(onset.end)
+                .filter(|&c| is_vowel_mark(c))
+                .and_then(|_| self.tone[onset.end])
+        });
+        let sara_a = rime.end > 0 && self.s[rime.end - 1] == 'ะ';
+        let short_i_or_u = matches!(self.at(onset.end), Some('ิ' | 'ุ'));
+        let first = self.s[j];
+        if onset.lead.is_some() {
+            // เสมอ, แมลง, and เสหฺล- with a silent ห: the letter after the leading one, or
+            // the ห, sets the class, unless the leading one gives it its own.
+            let second = self.s[j + 1];
+            let key = Key {
+                mark,
+                sara_a,
+                takes: is_sonorant(second),
+                takes_mid: is_sonorant(second) && !short_i_or_u,
+                ..Key::of(chars::class(second))
+            };
+            return (Key::bare(first), key);
+        }
+        // ฑ said d (บัณฑิต) is read as the mid ด it sounds like.
+        let class = if first == 'ฑ' && onset.onset == Onset::D {
+            Class::Mid
+        } else {
+            chars::class(first)
+        };
+        let takes = onset.end == j + 1 && is_sonorant(first);
+        let key = Key {
+            mark,
+            sara_a,
+            takes,
+            takes_mid: takes && !short_i_or_u,
+            ..Key::of(class)
+        };
+        (key, key)
     }
 
     /// True when none of the letters a vowel frame is written with (the ย of เ◌ีย, the อ of
@@ -953,19 +1120,25 @@ impl Word {
         let c = self.s[i];
         let Some(sound) = chars::onset(c) else { return };
         let next = self.at(i + 1);
-        let mut add = |end, syl, cost| {
+        let mut add = |end, syl, key, cost| {
             out.push(Edge {
                 end,
                 syls: [syl; 3],
+                keys: [key; 3],
                 len: 1,
                 cost,
             })
         };
+        let plain = Key::of(chars::class(c));
         if self.has_tone(i) {
             // บ่, the one word written as a consonant and a tone mark.
             if c == 'บ' {
                 let syl = Syl::new(Onset::B, Glide::None, Vowel::Oo, true, Coda::None);
-                add(i + 1, syl, if i + 1 == n { 0 } else { 50 });
+                let key = Key {
+                    mark: Some(MAI_EK),
+                    ..plain
+                };
+                add(i + 1, syl, key, if i + 1 == n { 0 } else { 50 });
             }
             return;
         }
@@ -989,7 +1162,7 @@ impl Word {
             _ => 0,
         };
         let cost = BARE_A + by_letter + at_end + before_ti + i as i32;
-        add(i + 1, short_a(sound), cost);
+        add(i + 1, short_a(sound), Key::bare(c), cost);
         if next == Some('ร') {
             let tho = if c == 'ท' { -30 } else { 0 };
             // จัก-กระ-ยาน, มาด-ตระ-ถาน: a bare cluster.
@@ -998,7 +1171,7 @@ impl Word {
                 .is_some_and(|d| is_consonant(d) || is_pre_vowel(d));
             if matches!(c, 'ก' | 'ต' | 'ท' | 'ป' | 'พ' | 'ค') && more {
                 let syl = Syl::new(sound, Glide::R, Vowel::A, false, Coda::None);
-                add(i + 2, syl, BARE_CLUSTER + tho);
+                add(i + 2, syl, plain, BARE_CLUSTER + tho);
             }
             // บริษัท, กรณี, มรดก: an unwritten ɔː before ร.
             if matches!(
@@ -1010,7 +1183,7 @@ impl Word {
                 let prefix = c == 'บ'
                     && (self.at(i + 2) == Some('ิ') || self.at(i + 2).is_none_or(is_consonant));
                 let cost = if prefix { 30 } else { BARE_OO_BEFORE_RO + tho };
-                add(i + 1, syl, cost);
+                add(i + 1, syl, plain, cost);
             }
         }
         // อธิบดี บดินทร์ บพิตร: bo before the Indic endings.
@@ -1020,7 +1193,7 @@ impl Word {
                 || self.starts_with(i + 1, "พิตร"))
         {
             let syl = Syl::new(sound, Glide::None, Vowel::Oo, true, Coda::None);
-            add(i + 1, syl, 30);
+            add(i + 1, syl, plain, 30);
         }
     }
 
@@ -1048,15 +1221,27 @@ impl Word {
             onsets[count] = (Onset::R, Glide::None, Some(short_a(sound)), 60);
             count += 1;
         }
-        let mut add = |end, lead: Option<Syl>, syl, cost| {
+        // ฤ is a low ร; a consonant that clusters with it sets the tone itself, and one
+        // said before it may give its class (สฤษดิ์ sa-rit).
+        let mut add = |end, lead: Option<Syl>, syl: Syl, cost| {
+            let key = match before {
+                Some(b) if syl.glide() == Glide::R => Key::of(chars::class(b)),
+                // An Indic short vowel: like นิ and นุ, it takes only a high class.
+                _ => Key {
+                    takes: true,
+                    ..Key::of(Class::Low)
+                },
+            };
             let mut edge = Edge {
                 end,
                 syls: [syl; 3],
+                keys: [key; 3],
                 len: 1,
                 cost,
             };
-            if let Some(lead) = lead {
+            if let (Some(lead), Some(b)) = (lead, before) {
                 edge.syls[0] = lead;
+                edge.keys[0] = Key::bare(b);
                 edge.len = 2;
             }
             out.push(edge);
@@ -1295,6 +1480,63 @@ mod tests {
             ("ไป", "paj"),
             ("เขา", "kʰaw"),
         ]);
+    }
+
+    fn tones(word: &str) -> String {
+        read_toned(word, 1)
+            .first()
+            .map(|(_, tones)| tones.iter().map(|t| t.name()).collect::<Vec<_>>().join(" "))
+            .unwrap_or_default()
+    }
+
+    #[test]
+    fn tones_by_class_mark_and_life() {
+        let cases = [
+            ("หมา", "rising"),
+            ("ม้า", "high"),
+            ("มา", "mid"),
+            ("ไม่ได้", "falling falling"),
+            ("ค่ะ", "falling"),
+            ("คะ", "high"),
+            ("นะ", "high"),
+            ("มาก", "falling"),
+            ("นก", "high"),
+            ("เรียก", "falling"),
+            ("กิน", "mid"),
+            ("ไก่", "low"),
+            ("ขาย", "rising"),
+            ("ข้าว", "falling"),
+            ("ปาก", "low"),
+            ("โต๊ะ", "high"),
+            ("เดี๋ยว", "rising"),
+            ("อยู่", "low"),
+            ("อยาก", "low"),
+            ("หนัก", "low"),
+            ("ก็", "falling"),
+            ("บ่", "low"),
+        ];
+        for (word, want) in cases {
+            assert_eq!(tones(word), want, "{word}");
+        }
+    }
+
+    #[test]
+    fn a_leading_consonant_may_set_the_tone_of_the_next_syllable() {
+        let cases = [
+            ("ขนม", "low rising"),
+            ("สนุก", "low low"),
+            ("ตลาด", "low low"),
+            ("อร่อย", "low low"),
+            ("เสมอ", "low rising"),
+            ("แมลง", "high mid"),
+            // Not before a short i or u after a mid consonant, as in Indic words.
+            ("อนุญาต", "low high falling"),
+            // A low consonant sets nothing: ชนิด is cha-nit.
+            ("ชนิด", "high high"),
+        ];
+        for (word, want) in cases {
+            assert_eq!(tones(word), want, "{word}");
+        }
     }
 
     #[test]
