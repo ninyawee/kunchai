@@ -32,15 +32,20 @@ Type letters; the Latin stays underlined while candidates show in a popup.
 | Key | What it does |
 |---|---|
 | Space or Enter | Commit the highlighted candidate. No space or newline is added. |
-| 1 to 6 | Commit that candidate. |
+| 0 to 4, right after a letter | The tone of the syllable you just typed (see below). It stays in what you typed. |
 | Down, Up, Tab, Shift+Tab | Move the highlight. PageDown and PageUp turn the page. |
+| 1 to 6, after the highlight has moved | Commit that candidate of the page. |
 | Shift+Enter | Commit the Latin letters as typed. |
-| Backspace | Delete the last letter. |
+| Backspace | Delete the last letter or tone digit. |
 | Escape | Discard what is typed. |
 | `'` | Force a syllable break: `mangai` is มาไง, `man'gai` is มันใกล้. |
 | Punctuation | Commit the highlighted candidate, then type the character. |
 
-Spell the way Thai chat romanization goes: no tones, `ee` for อี, `oo` for อู, plain `k p t` for both ก/ค, ป/พ, ต/ท. `r` and `l` may swap and a cluster's second consonant may be dropped (`pai` for ปลาย). Words can run together without spaces.
+**Digits no longer pick a candidate straight away.** This changes a habit: `kon2` used to commit the second candidate and now types `kon` with a falling tone. To pick by number, move the highlight first with Down, Up or Tab, then press 1 to 6: Down then `3` commits the third candidate. Or move the highlight onto the candidate and press Space. As soon as you type or delete a letter, digits are tones again. The popup shows the numbers 1 to 6 beside the candidates all the time, also while digits are tones.
+
+**Typing a tone.** A digit right after a syllable says which tone it is spoken with: `0` mid (สามัญ), `1` low (เอก), `2` falling (โท), `3` high (ตรี), `4` rising (จัตวา). `ma0` is มา and `ma4` หมา; `mai2dai2` is ไม่ได้; `ka2` is ค่ะ and `ka3` คะ. It is the tone you hear, not the mark you would write: ค่ะ is written with mai ek but said falling, so it is `2`. Tones are optional, and you can give one for some syllables only; without digits everything comes out as before. A tone that fits no word is not an error: the other words are still offered, lower down. The digits 5 to 9, and a second digit in a row, are not tones: like punctuation they commit the first candidate and type themselves.
+
+Spell the way Thai chat romanization goes: no tones unless you type them as digits, `ee` for อี, `oo` for อู, plain `k p t` for both ก/ค, ป/พ, ต/ท. `r` and `l` may swap and a cluster's second consonant may be dropped (`pai` for ปลาย). Words can run together without spaces.
 
 When the first candidate is wrong, pick the right one. kunchai remembers the pick: a candidate that covers everything you typed is offered first after one or two picks. A candidate that covers only the first word is remembered as a choice for that word's letters, so it also shows up for those letters inside other things you type; picking the usual word once puts that back. Accepting the first candidate teaches it nothing.
 
@@ -55,6 +60,7 @@ Measured on 2026-12-18 against 1,270 test cases (`eval/gold.tsv`). All but three
 - Clear cases (`must`, 1,110 of them): the right text is the first candidate 95.0% of the time, and among the first three 99.7%.
 - Over all 1,270, which include 143 slips and hard cases: 90.2% first, 98.3% among the first three.
 - The examples this project started from: 13 of 17 are first, 15 are in the first three. The four that are not, and why, are in `docs/spec.md` under "Not met yet".
+- Typed tones, on the 1,220 one-piece cases: with the right tone after every syllable the right text is first 97.9% of the time (91.2% without digits) and never lower than without; with one tone typed wrong it is still first 81.7% of the time and among the first three 95.8%. The tones are the lexicon's own, so this says what a typed tone does, not how often the lexicon's tone is right.
 - A 40-letter buffer converts in about 1 ms (2 ms at worst in the measurements); the lexicon loads in about 25 ms. These were timed by hand on the real lexicon; the speed test in CI uses a made-up lexicon of the same size.
 
 Run it yourself, after building the lexicon as shown below: `cargo run --release -p kunchai-cli -- eval --lexicon data/lexicon.bin eval/gold.tsv`.

@@ -40,6 +40,10 @@ byte-identical with and without them (SHA-256 `f6624311…7b88`, 3,707,151 bytes
 
 ### `wiktionary.tsv`
 
+The build takes each word's syllables from the `ipa` column, or from `respelling` when a row
+has no IPA, and since lexicon format 2 also the tone of each syllable: the IPA's tone letters,
+or the respelling read by the rules of the script. The snapshot itself did not change for that.
+
 Columns: `word edition n respelling ipa tags`, sorted by word, edition, n (byte order). `n`
 counts a word's distinct pronunciations in one edition, in the order the dump gives them.
 `tags` is comma-separated: `bound` marks a bound or compound-only form (English raw tag
@@ -79,7 +83,7 @@ the empty-word row. Pairs keep only candidates and boundaries, never boundary ne
 
 **Pair threshold: 5.** Of 1,326,915 upstream pairs, the 526,319 with a count of at least 5
 whose words are candidates are kept (the research note's threshold). The build keeps every
-formal pair in the snapshot by default (`--min-formal-pair 5`). `lexicon.bin` is 4.7 MB with
+formal pair in the snapshot by default (`--min-formal-pair 5`). `lexicon.bin` is 4.9 MB with
 it, well under the spec's 12 MB; raise the flag if the file ever grows past 12 MB. The
 threshold was 12 before, to keep `data/sources/` under an arbitrary 25 MB; that cost pairs
 such as หนัก ไหม (seen 6 times), which the user's example `ngannakmai` needs.
@@ -101,6 +105,10 @@ are candidates are kept.
 `kunchai-lexgen build` uses the same threshold by default (`--min-casual-pair 2`).
 
 ### `volubilis.tsv`
+
+The build takes the syllables of a word no Wiktionary edition has from its respelling, and
+since lexicon format 2 also their tones, read from the same respelling by the rules of the
+script. The snapshot itself did not change for that.
 
 Columns: `word respelling`, sorted. The respelling is the `SYLLAB` column, in the Thai
 respelling notation Wiktionary uses, syllables joined by `-` (spaces between the words of a
