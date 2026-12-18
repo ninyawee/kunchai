@@ -394,8 +394,12 @@ void testLayouts(Instance *instance, Harness &h) {
     // Shift, and Caps Lock, on a letter give the capital; Shift on a digit its symbol.
     FCITX_ASSERT(h.key(thai(0x0e29, kCodeK, KeyState::Shift)));     // ษ
     FCITX_ASSERT(h.key(thai(0x0e19, kCodeO, KeyState::CapsLock)));  // น
-    FCITX_ASSERT(h.preedit() == "KO") << h.preedit();
-    h.expect("KO");
+    // Shift with Caps Lock on gives the small letter; Num Lock changes nothing.
+    FCITX_ASSERT(h.key(
+        thai(0x0e4c, kCodeN, KeyStates{KeyState::Shift, KeyState::CapsLock}))); // ์
+    FCITX_ASSERT(h.key(thai(0x0e32, kCodeK, KeyState::NumLock)));    // า
+    FCITX_ASSERT(h.preedit() == "KOnk") << h.preedit();
+    h.expect("KOnk");
     FCITX_ASSERT(h.key("Shift+Return"));
     h.expect("!");
     FCITX_ASSERT(h.key(latin(FcitxKey_plus, kCode1, KeyState::Shift)));
@@ -494,8 +498,19 @@ void testLayouts(Instance *instance, Harness &h) {
     FCITX_ASSERT(h.preedit() == "kon") << h.preedit();
     h.expect("ก้น");
     FCITX_ASSERT(h.key(th2));
+    // A layout on the item that is the group's own is no conversion: read by position.
+    setKunchaiLayout(instance, "us");
+    instance->setCurrentInputMethod(ic, "kunchai", false);
+    typeKeys(h, {thK, thO, thN});
+    FCITX_ASSERT(h.preedit() == "kon") << h.preedit();
+    FCITX_ASSERT(h.key("Escape"));
     setKunchaiLayout(instance, "");
     instance->setCurrentInputMethod(ic, "kunchai", false);
+
+    // Pattachote: its k, o, n keys give น ว ค.
+    typeKeys(h, {thai(0x0e19, kCodeK), thai(0x0e27, kCodeO), thai(0x0e04, kCodeN)});
+    FCITX_ASSERT(h.preedit() == "kon") << h.preedit();
+    FCITX_ASSERT(h.key("Escape"));
 
     // Dvorak: the US c, s, l positions give k, o, n. A letter of a Latin layout means the
     // layout is read by keysym, so the slash on the [ key is not taken for that key's
@@ -534,15 +549,48 @@ void testLayouts(Instance *instance, Harness &h) {
     h.expect("3");
     FCITX_ASSERT(h.key(latin(FcitxKey_minus, kCode3)));
     h.assertIdle();
-    // Back to US for the next test.
+    // The guess belongs to the keyboard: another field, focused after Thai-group typing in
+    // this one, reads the 2 key's slash by position too.
+    auto *frontend = instance->addonManager().addon("testfrontend");
+    const ICUUID other =
+        frontend->call<ITestFrontend::createInputContext>("testkunchai-2");
+    {
+        Harness h2(instance, frontend, other);
+        ic->focusOut();
+        h2.ic()->setCapabilityFlags(kWayland);
+        h2.ic()->focusIn();
+        instance->setCurrentInputMethod(h2.ic(), "kunchai", false);
+        h2.expect("2");
+        FCITX_ASSERT(h2.key(th2));
+        h2.ic()->focusOut();
+    }
+    frontend->call<ITestFrontend::destroyInputContext>(other);
+    ic->focusIn();
+    instance->setCurrentInputMethod(ic, "kunchai", false);
+
+    // The accepted limit: after a Latin letter, the Thai 2 key's slash is passed on as it
+    // is, since wtype puts a slash on that keycode too (12/05 gives it keycode 11).
     FCITX_ASSERT(h.key(usQ));
     FCITX_ASSERT(h.key("Escape"));
+    FCITX_ASSERT(!h.key(th2));
     // A minus on the minus key is a minus.
     FCITX_ASSERT(!h.key(latin(FcitxKey_minus, kCodeMinus)));
 }
 
-void scheduleTest(Instance *instance) {
-    instance->eventDispatcher().schedule([instance]() {
+// With no Thai layout to compile (no xkeyboard-config), the addon still loads and every key
+// goes by keysym, as before kunchai read keys by position.
+void testNoLayouts(Harness &h) {
+    h.ic()->setCapabilityFlags(kWayland);
+    FCITX_ASSERT(!h.key(thK));
+    FCITX_ASSERT(!h.key(th2));
+    h.type("kon");
+    h.expect("คน");
+    FCITX_ASSERT(h.key("space"));
+    h.assertIdle();
+}
+
+void scheduleTest(Instance *instance, bool noLayouts) {
+    instance->eventDispatcher().schedule([instance, noLayouts]() {
         FCITX_ASSERT(instance->addonManager().addon("kunchai", true));
 
         auto group = instance->inputMethodManager().currentGroup();
@@ -561,10 +609,14 @@ void scheduleTest(Instance *instance) {
         instance->setCurrentInputMethod(h.ic(), "kunchai", false);
         FCITX_ASSERT(instance->inputMethod(h.ic()) == "kunchai");
 
-        testKeys(h);
-        testFocusAndReset(instance, h);
-        testCompose(h);
-        testLayouts(instance, h);
+        if (noLayouts) {
+            testNoLayouts(h);
+        } else {
+            testKeys(h);
+            testFocusAndReset(instance, h);
+            testCompose(h);
+            testLayouts(instance, h);
+        }
 
         frontend->call<ITestFrontend::destroyInputContext>(uuid);
     });
@@ -581,15 +633,29 @@ void exitOnAbort(int) {
 
 } // namespace
 
-int main() {
+// testkunchai [--no-layouts]
+int main(int argc, char **argv) {
     prctl(PR_SET_DUMPABLE, 0);
     std::signal(SIGABRT, exitOnAbort);
+    const bool noLayouts =
+        argc > 1 && std::string_view(argv[1]) == "--no-layouts";
 
-    // The test's own data home and compose file, under the build tree.
+    // The test's own home, data home and compose file, under the build tree. libxkbcommon
+    // also reads layouts from the home (~/.config/xkb, ~/.xkb), so a developer's own
+    // layouts stay out of the test.
     const std::string home = TESTING_BINARY_DIR "/test/home";
     std::filesystem::remove_all(home);
     std::filesystem::create_directories(home);
+    setenv("HOME", home.c_str(), 1);
+    setenv("XDG_CONFIG_HOME", (home + "/.config").c_str(), 1);
     setenv("XDG_DATA_HOME", home.c_str(), 1);
+    if (noLayouts) {
+        // An empty directory: libxkbcommon falls back to the system's when it is missing.
+        const std::string noXkb = home + "/no-xkb";
+        std::filesystem::create_directories(noXkb);
+        setenv("XKB_CONFIG_ROOT", noXkb.c_str(), 1);
+        setenv("XKB_CONFIG_EXTRA_PATH", noXkb.c_str(), 1);
+    }
     setenv("XCOMPOSEFILE", TESTING_BINARY_DIR "/test/XCompose", 1);
     setenv("KUNCHAI_ENGINE", "toy", 1);
     unsetenv("KUNCHAI_LEXICON");
@@ -601,11 +667,11 @@ int main() {
     char arg0[] = "testkunchai";
     char arg1[] = "--disable=all";
     char arg2[] = "--enable=testim,testfrontend,kunchai";
-    char *argv[] = {arg0, arg1, arg2};
+    char *args[] = {arg0, arg1, arg2};
     Log::setLogRule("default=3,kunchai=5");
-    Instance instance(FCITX_ARRAY_SIZE(argv), argv);
+    Instance instance(FCITX_ARRAY_SIZE(args), args);
     instance.addonManager().registerDefaultLoader(nullptr);
-    scheduleTest(&instance);
+    scheduleTest(&instance, noLayouts);
     instance.exec();
     return 0;
 }
