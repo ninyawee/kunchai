@@ -516,11 +516,11 @@ fn yesterday_today() -> Lex {
 }
 
 #[test]
-fn a_word_that_shares_its_final_across_a_digit_is_a_row_of_the_start_that_leaves_a_letter() {
+fn a_word_that_shares_its_final_across_a_digit_is_no_row_of_the_start() {
     let engine = yesterday_today().engine();
     let conversion = convert(&engine, "wa0nee3");
-    // The words' ranges overlap on the shared letter, as without the digit; the first takes
-    // the digit before it.
+    // In a reading of the whole buffer the words' ranges overlap on the shared letter, as
+    // without the digit; the first takes the digit before it.
     let words: Vec<_> = (conversion.full.iter())
         .find(|row| row.words.len() == 2 && row.words[0].text == "วาน")
         .expect("วานนี้ in two words")
@@ -529,32 +529,52 @@ fn a_word_that_shares_its_final_across_a_digit_is_a_row_of_the_start_that_leaves
         .map(|word| word.latin.clone())
         .collect();
     assert_eq!(words, [0..4, 3..7]);
-    // A row of the start whose word ends in the shared final takes the letters before it and
-    // the digit, and leaves the final to the rest: the rest starts with a letter.
+    // Alone, a word that ends in the shared final is not offered: the digit ends its
+    // syllable before the `n`. The rows of the start end at the digit, as before finals were
+    // shared across one, and leave the rest from the letter after it.
+    let starts = texts(&conversion.prefix);
     for text in ["วัน", "วาน"] {
-        let row = (conversion.prefix.iter())
-            .find(|row| row.text == text)
-            .unwrap_or_else(|| panic!("{text} is a row of the start"));
-        assert_eq!(row.latin_len, 3, "{text}");
-        assert_eq!(row.words[0].latin, 0..4, "{text}");
+        assert!(
+            starts.iter().all(|start| start != text),
+            "{text} in {starts:?}"
+        );
     }
-    // Without the digit, the same rows take the same letters.
+    let row = (conversion.prefix.iter())
+        .find(|row| row.text == "วา")
+        .expect("วา is a row of the start");
+    assert_eq!((row.latin_len, row.words[0].latin.clone()), (3, 0..3));
+    assert!(conversion.prefix.iter().all(|row| row.latin_len == 3));
+    // Without the digit the shared final may end a row of the start, as before.
     let plain = convert(&engine, "wanee");
     let row = (plain.prefix.iter()).find(|row| row.text == "วาน");
     assert_eq!(row.map(|row| row.latin_len), Some(2));
+    // With no reading of the whole buffer, neither: `wa0npai` leaves `npai`, which reads
+    // nothing, and วาน would leave the `n` it uses.
+    let stuck = convert(&engine, "wa0npai");
+    assert!(stuck.full.is_empty());
+    assert!(
+        texts(&stuck.prefix).iter().all(|start| start != "วาน"),
+        "{:?}",
+        stuck.prefix
+    );
 
-    // In a session: committing วัน leaves `nee3`, read with วัน before it.
+    // In a session: committing วา leaves `nee3`, read with วา before it.
     let mut engine = yesterday_today().engine();
     let mut session = Session::new();
     for c in "wa0nee3".chars() {
         session.handle_key(Key::Char(c), &mut engine);
     }
-    let at = (session.view().rows.iter())
-        .position(|row| row.text == "วัน")
-        .unwrap_or_else(|| panic!("วัน is not on the first page: {:?}", session.view().rows));
+    let rows = &session.view().rows;
+    assert!(
+        rows.iter().all(|row| row.text != "วัน" && row.text != "วาน"),
+        "{rows:?}"
+    );
+    let at = (rows.iter())
+        .position(|row| row.text == "วา")
+        .unwrap_or_else(|| panic!("วา is not on the first page: {rows:?}"));
     session.handle_key(Key::Down, &mut engine);
     let committed = session.handle_key(Key::Char(char::from(b'1' + at as u8)), &mut engine);
-    assert_eq!(committed.commit.as_deref(), Some("วัน"));
+    assert_eq!(committed.commit.as_deref(), Some("วา"));
     assert_eq!(session.view().preedit, "nee3");
     assert_eq!(session.view().rows[0].text, "นี้");
 }

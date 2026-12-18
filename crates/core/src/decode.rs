@@ -444,10 +444,14 @@ impl Decoder<'_> {
         // the whole buffer begins with come after, by their own cost. A word offered at two
         // lengths is offered once, at its better place, except that `STARTS_THE_NEXT_WORD`
         // may move it to the shorter.
+        // A word whose last consonant is typed after a tone digit and shared with the rest
+        // (`wa0nee`, วัน) is no row of the start: the digit ends its syllable before that
+        // consonant, which closes it only inside a reading of what follows.
         let rests = self.rest_costs(&lattice, buffer.len());
         let mut firsts: Vec<(bool, f32, usize, &Edge)> = lattice
             .starting_at(0)
             .iter()
+            .filter(|edge| edge.next == edge.stop || buffer.tone(usize::from(edge.next)).is_none())
             .map(|edge| {
                 let alone = self.added(&lattice, prev, edge);
                 let rest = self.rest_after(&lattice, &rests, buffer.len(), edge);
