@@ -392,6 +392,33 @@ const Key thH = thai(0x0e49, kCodeH);   // ้
 // A Latin letter at its key: what a US keyboard sends, and it says the layout is Latin.
 const Key usQ = latin(FcitxKey_q, kCodeQ);
 
+// A key by its US legend: its keycode, and what Kedmanee gives there. The digit row gives
+// Thai characters on the Thai group, and a slash on the 2 key.
+struct Legend {
+    char us;
+    int code;
+    uint32_t kedmanee;
+};
+constexpr Legend kLegends[] = {
+    {'m', 58, 0x0e17},     {'a', kCodeA, 0x0e1f}, {'i', 31, 0x0e23},
+    {'d', 40, 0x0e01},     {'k', kCodeK, 0x0e32}, {'o', kCodeO, 0x0e19},
+    {'n', kCodeN, 0x0e37}, {'2', kCode2, '/'},    {'4', 13, 0x0e20},
+    {'5', 14, 0x0e16},
+};
+// The key with that legend as the US group gives it, or as the Thai group does. 'D' is Down.
+Key legendKey(char legend, bool thaiGroup) {
+    if (legend == 'D') {
+        return latin(FcitxKey_Down, kCodeDown);
+    }
+    for (const Legend &l : kLegends) {
+        if (l.us == legend) {
+            return thai(thaiGroup ? l.kedmanee : static_cast<uint32_t>(l.us), l.code);
+        }
+    }
+    FCITX_ASSERT(false) << "no such legend: " << legend;
+    return Key();
+}
+
 void typeKeys(Harness &h, std::initializer_list<Key> keys) {
     for (const Key &k : keys) {
         FCITX_ASSERT(h.key(k)) << "not consumed: " << k.toString();
@@ -433,6 +460,41 @@ void testLayouts(Instance *instance, Harness &h) {
     h.expect("ก้น");
     FCITX_ASSERT(h.key(th2));
     h.assertIdle();
+
+    // Tones and rows are the same on both groups: each of these, typed on the US group and
+    // then on the Thai group, gives the same preedit, rows and commit. ma4 and mai2dai2
+    // stay in the buffer with their digits (the toy engine knows mai, not ma or dai), kon
+    // Down 2 commits row 2, and kon5 commits the first row and the 5.
+    struct SameOnBoth {
+        const char *legends;
+        const char *commit;
+        const char *preedit;
+        Rows rows;
+    };
+    for (const SameOnBoth &c : {
+             SameOnBoth{"ma4", "", "ma4", {"ma4"}},
+             SameOnBoth{"mai2dai2", "", "mai2dai2", {"ไม่", "ไหม", "ใหม่", "mai2dai2"}},
+             SameOnBoth{"konD2", "ก้น", "", {}},
+             SameOnBoth{"kon5", "คน5", "", {}},
+         }) {
+        for (const bool thaiGroup : {false, true}) {
+            const std::string commit = c.commit;
+            if (!commit.empty()) {
+                h.expect(commit);
+            }
+            for (const char *l = c.legends; *l; l++) {
+                FCITX_ASSERT(h.key(legendKey(*l, thaiGroup)))
+                    << c.legends << (thaiGroup ? " (th)" : " (us)") << ": not consumed at " << *l;
+            }
+            FCITX_ASSERT(h.preedit() == c.preedit)
+                << c.legends << (thaiGroup ? " (th): " : " (us): ") << h.preedit();
+            FCITX_ASSERT(h.rows() == c.rows) << c.legends << (thaiGroup ? " (th)" : " (us)");
+            if (*c.preedit) {
+                FCITX_ASSERT(h.key("Escape"));
+            }
+            h.assertIdle();
+        }
+    }
 
     // Idle: a printable key the session passes on is committed as its US character, since
     // the application would read the forwarded keycode in the Thai group.
