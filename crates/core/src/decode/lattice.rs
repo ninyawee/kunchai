@@ -256,9 +256,11 @@ impl Walk<'_> {
                 self.steps += 1;
                 let spelled = wanted[want];
                 let cost = spelling + spelled.cost;
+                // The digit of a syllable is typed where the next one starts: after its last
+                // letter, or before the final it shares (`wa0nee`).
                 let typed = match self.toned {
                     Some((buffer, _)) => {
-                        typed.with(usize::from(depth), buffer.tone(usize::from(spelled.stop)))
+                        typed.with(usize::from(depth), buffer.tone(usize::from(spelled.next)))
                     }
                     None => typed,
                 };

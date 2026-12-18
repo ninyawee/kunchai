@@ -366,8 +366,8 @@ pub struct WordCost {
     /// again into the reading's syllables.
     pub syllable_ends: Vec<usize>,
     /// True when a syllable of the word shares its final consonant with what follows it
-    /// (`wanee`). A digit typed after such a syllable ends it before the consonant, so the
-    /// same letters with that digit no longer spell this reading.
+    /// (`wanee`). Its digit is typed before that consonant (`wa0nee3`), which then closes
+    /// the syllable across the digit.
     pub shares_consonant: bool,
     /// The cost of the word given the word before it, from the blended counts.
     pub count: f32,
