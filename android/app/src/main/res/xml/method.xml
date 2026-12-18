@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The input method: one subtype, Thai typed as romanized Latin (so it is ASCII capable).
+     The settings entry opens the setup screen. -->
+<input-method xmlns:android="http://schemas.android.com/apk/res/android"
+    android:settingsActivity="org.saacoop.kunchai.MainActivity"
+    android:supportsSwitchingToNextInputMethod="true">
+    <subtype
+        android:icon="@drawable/ic_launcher_foreground"
+        android:imeSubtypeLocale="th_TH"
+        android:imeSubtypeMode="keyboard"
+        android:isAsciiCapable="true"
+        android:label="@string/subtype_thai"
+        android:languageTag="th-TH" />
+</input-method>

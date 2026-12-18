@@ -40,7 +40,11 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
     kotlinOptions { jvmTarget = "17" }
-    buildFeatures { compose = true }
+    buildFeatures {
+        compose = true
+        // BuildConfig.DEBUG turns on the key dump the emulator tests read.
+        buildConfig = true
+    }
     externalNativeBuild {
         cmake {
             path = file("src/main/cpp/CMakeLists.txt")
@@ -63,6 +67,7 @@ dependencies {
     implementation(platform(libs.compose.bom))
     implementation(libs.compose.ui)
     implementation(libs.compose.material3)
+    testImplementation(libs.junit)
 }
 
 // ---- Rust ---------------------------------------------------------------------------------
@@ -174,8 +179,29 @@ val lexicon = tasks.register<Lexicon>("lexicon") {
     outputDir.set(layout.buildDirectory.dir("generated/kunchai/assets"))
 }
 
+/** The code's own licence (the repository's LICENSE, MIT), shown by the setup screen. */
+abstract class CodeLicence : DefaultTask() {
+    @get:InputFile @get:PathSensitive(PathSensitivity.NONE) abstract val licence: RegularFileProperty
+    @get:OutputDirectory abstract val outputDir: DirectoryProperty
+
+    @TaskAction
+    fun run() {
+        val dir = outputDir.get().asFile.resolve("code")
+        dir.deleteRecursively()
+        dir.mkdirs()
+        licence.get().asFile.copyTo(dir.resolve("LICENSE"))
+    }
+}
+
+val codeLicence = tasks.register<CodeLicence>("codeLicence") {
+    description = "Copies the code's licence into the assets"
+    licence.set(repoRoot.resolve("LICENSE"))
+    outputDir.set(layout.buildDirectory.dir("generated/kunchai/licence"))
+}
+
 androidComponents {
     onVariants { variant ->
         variant.sources.assets?.addGeneratedSourceDirectory(lexicon, Lexicon::outputDir)
+        variant.sources.assets?.addGeneratedSourceDirectory(codeLicence, CodeLicence::outputDir)
     }
 }

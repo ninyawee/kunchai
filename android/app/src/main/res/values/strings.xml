@@ -1,5 +1,38 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">kunchai</string>
-    <string name="loading">Loading the lexicon…</string>
+    <string name="app_name" translatable="false">kunchai</string>
+    <string name="ime_name" translatable="false">kunchai</string>
+    <string name="subtype_thai">Thai (typed in Latin letters)</string>
+    <string name="loading">Loading the word list…</string>
+
+    <!-- The keyboard -->
+    <string name="key_space_kunchai">Thai</string>
+    <string name="key_space_latin">ABC</string>
+
+    <!-- The setup screen -->
+    <string name="setup_tagline">Type Thai by how it sounds, in Latin letters.</string>
+    <string name="step1_title">1. Turn on kunchai</string>
+    <string name="step1_text">Switch kunchai on in the system\'s list of keyboards. Android warns that a keyboard can read what you type: kunchai has no internet access, so nothing you type leaves this phone.</string>
+    <string name="step1_button">Open keyboard settings</string>
+    <string name="status_on">On</string>
+    <string name="status_off">Off</string>
+    <string name="step2_title">2. Choose kunchai</string>
+    <string name="step2_text">Make kunchai the keyboard you type with. Later, the globe key switches keyboards; hold it for the list.</string>
+    <string name="step2_button">Choose keyboard</string>
+    <string name="status_current">In use</string>
+    <string name="status_not_current">Not in use</string>
+    <string name="step3_title">3. Try it</string>
+    <string name="step3_hint">Type here: kon, sawasdee, ma4</string>
+    <string name="howto_title">How to type</string>
+    <string name="howto_spell">Spell a word by its sound: kon gives คน, sawasdee gives สวัสดี. Words can run together.</string>
+    <string name="howto_complete">Unfinished words are completed: sawasd offers สวัสดี.</string>
+    <string name="howto_tone">A digit 0 to 4 after a syllable gives its tone (0 mid, 1 low, 2 falling, 3 high, 4 rising): ma4 gives หมา, mai2dai2 gives ไม่ได้.</string>
+    <string name="howto_pick">Space takes the highlighted word. Tap any word in the strip above the keys to take it; ‹ and › show more.</string>
+    <string name="howto_keys">The ก|A key switches between Thai and plain Latin letters. A long press on the comma types an apostrophe, which splits syllables.</string>
+    <string name="howto_learn">kunchai learns the words you pick, on this phone only. It learns nothing in password fields or where an app asks it not to.</string>
+    <string name="data_title">Data and licences</string>
+    <string name="data_text">The word list is a separate work under CC BY-SA 4.0, built from the sources below. The app\'s code is under the MIT licence. It is built with AndroidX and Jetpack Compose (Apache License 2.0).</string>
+    <string name="show_data_licence">Show the word list\'s licence (CC BY-SA 4.0)</string>
+    <string name="show_code_licence">Show the code\'s licence (MIT)</string>
+    <string name="hide_licence">Hide</string>
 </resources>

@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="subtype_thai">ไทย (พิมพ์ด้วยตัวอักษรโรมัน)</string>
+    <string name="loading">กำลังโหลดรายการคำ…</string>
+
+    <string name="key_space_kunchai">ไทย</string>
+    <string name="key_space_latin">ABC</string>
+
+    <string name="setup_tagline">พิมพ์ไทยตามเสียงอ่าน ด้วยตัวอักษรโรมัน</string>
+    <string name="step1_title">1. เปิดใช้ kunchai</string>
+    <string name="step1_text">เปิด kunchai ในรายการแป้นพิมพ์ของระบบ Android จะเตือนว่าแป้นพิมพ์อ่านสิ่งที่คุณพิมพ์ได้ แต่ kunchai ใช้อินเทอร์เน็ตไม่ได้ สิ่งที่คุณพิมพ์จึงไม่ออกไปจากเครื่องนี้</string>
+    <string name="step1_button">เปิดการตั้งค่าแป้นพิมพ์</string>
+    <string name="status_on">เปิดแล้ว</string>
+    <string name="status_off">ยังไม่เปิด</string>
+    <string name="step2_title">2. เลือก kunchai</string>
+    <string name="step2_text">ตั้ง kunchai เป็นแป้นพิมพ์ที่ใช้พิมพ์ ภายหลังกดปุ่มรูปลูกโลกเพื่อสลับแป้นพิมพ์ กดค้างเพื่อดูรายการ</string>
+    <string name="step2_button">เลือกแป้นพิมพ์</string>
+    <string name="status_current">ใช้อยู่</string>
+    <string name="status_not_current">ยังไม่ได้ใช้</string>
+    <string name="step3_title">3. ลองพิมพ์</string>
+    <string name="step3_hint">ลองพิมพ์ที่นี่: kon, sawasdee, ma4</string>
+    <string name="howto_title">วิธีพิมพ์</string>
+    <string name="howto_spell">สะกดคำตามเสียงอ่าน: kon ได้ คน, sawasdee ได้ สวัสดี พิมพ์หลายคำติดกันได้</string>
+    <string name="howto_complete">พิมพ์ยังไม่จบคำก็มีคำเต็มให้เลือก: sawasd ได้ สวัสดี</string>
+    <string name="howto_tone">ตัวเลข 0 ถึง 4 หลังพยางค์บอกเสียงวรรณยุกต์ (0 สามัญ, 1 เอก, 2 โท, 3 ตรี, 4 จัตวา): ma4 ได้ หมา, mai2dai2 ได้ ไม่ได้</string>
+    <string name="howto_pick">เว้นวรรคเพื่อเลือกคำที่ไฮไลต์อยู่ แตะคำใดก็ได้ในแถบเหนือแป้นเพื่อเลือกคำนั้น ‹ และ › แสดงคำอื่นอีก</string>
+    <string name="howto_keys">ปุ่ม ก|A สลับระหว่างพิมพ์ไทยกับตัวอักษรโรมันธรรมดา กดค้างที่ปุ่มจุลภาคเพื่อพิมพ์อะพอสทรอฟี (\') ซึ่งใช้แบ่งพยางค์</string>
+    <string name="howto_learn">kunchai จำคำที่คุณเลือกไว้ในเครื่องนี้เท่านั้น และไม่จำอะไรในช่องรหัสผ่าน หรือในแอปที่ขอไม่ให้จำ</string>
+    <string name="data_title">ข้อมูลและสัญญาอนุญาต</string>
+    <string name="data_text">รายการคำเป็นงานแยกต่างหาก ใช้สัญญาอนุญาต CC BY-SA 4.0 และสร้างจากแหล่งข้อมูลด้านล่าง ส่วนโค้ดของแอปใช้สัญญาอนุญาต MIT และสร้างด้วย AndroidX และ Jetpack Compose (Apache License 2.0)</string>
+    <string name="show_data_licence">แสดงสัญญาอนุญาตของรายการคำ (CC BY-SA 4.0)</string>
+    <string name="show_code_licence">แสดงสัญญาอนุญาตของโค้ด (MIT)</string>
+    <string name="hide_licence">ซ่อน</string>
+</resources>

@@ -1,0 +1,384 @@
+// The input method service: one engine and one session for the service's life. Every key and
+// tap goes to the session, and the editor is updated from what the session says (commit, then
+// composing text); the keyboard shows the session's view. See docs/spec.md, "Android shell".
+package org.saacoop.kunchai
+
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.inputmethodservice.InputMethodService
+import android.os.Build
+import android.util.Log
+import android.view.KeyEvent
+import android.view.View
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
+import androidx.core.content.ContextCompat
+import java.io.IOException
+
+class KunchaiIme : InputMethodService(), KeyboardView.Listener {
+    private var engine: KunchaiEngine? = null
+    private var session: KunchaiSession? = null
+    private var keyboard: KeyboardView? = null
+    private var strip: KeyboardView? = null
+
+    private var field = Field.NONE
+    /** Plain Latin in this field, by the user's choice (the mode key) or the field's kind. */
+    private var latin = false
+    private val tracker = EditorTracker()
+    /** Hardware key codes whose key-down the session consumed; their key-up is consumed too. */
+    private val consumedDowns = HashSet<Int>()
+    private var reportedDead = false
+    private var candidatesShown = false
+    private var debugReceiver: BroadcastReceiver? = null
+
+    private val prefs by lazy { getSharedPreferences(PREFS, Context.MODE_PRIVATE) }
+
+    override fun onCreate() {
+        super.onCreate()
+        try {
+            val lexicon = try {
+                Lexicon.install(this)
+            } catch (e: IOException) {
+                Log.w(TAG, "the lexicon could not be copied out of the APK", e)
+                Lexicon.file(this)
+            }
+            val e = KunchaiEngine.open(lexicon, filesDir)
+            if (e.lexiconError.isNotEmpty()) Log.w(TAG, e.lexiconError) else Log.i(TAG, e.lexiconInfo)
+            if (e.memoryError.isNotEmpty()) Log.w(TAG, e.memoryError)
+            engine = e
+            session = e.newSession()
+        } catch (t: Throwable) {
+            // No engine (the library did not load): the keyboard still types plain Latin.
+            Log.e(TAG, "the kunchai engine could not be opened; typing plain Latin", t)
+        }
+        if (BuildConfig.DEBUG) registerDebugDump()
+    }
+
+    override fun onDestroy() {
+        debugReceiver?.let { unregisterReceiver(it) }
+        debugReceiver = null
+        // Closing saves the memory and waits for the disk.
+        engine?.close()
+        engine = null
+        session = null
+        super.onDestroy()
+    }
+
+    // ---- Views ------------------------------------------------------------------------------
+
+    override fun onCreateInputView(): View =
+        KeyboardView(this, this).also {
+            keyboard = it
+            it.startField(field)
+            it.show(display(session?.view()))
+        }
+
+    /** The strip alone, shown above a hardware keyboard while composing. */
+    override fun onCreateCandidatesView(): View =
+        KeyboardView(this, this, stripOnly = true).also {
+            strip = it
+            it.show(display(session?.view()))
+        }
+
+    /** The hidden strip takes no room (the default, INVISIBLE, would push the keys down). */
+    override fun getCandidatesHiddenVisibility(): Int = View.GONE
+
+    /** The app's own field stays in sight in landscape too. */
+    override fun onEvaluateFullscreenMode(): Boolean = false
+
+    // ---- A field starts and ends ------------------------------------------------------------
+
+    override fun onStartInput(attribute: EditorInfo, restarting: Boolean) {
+        super.onStartInput(attribute, restarting)
+        field = Field.of(attribute.inputType, attribute.imeOptions)
+        latin = field.startsLatin || prefs.getBoolean(PREF_LATIN, false)
+        consumedDowns.clear()
+        session?.let {
+            it.reset()
+            it.setLearning(field.learns)
+        }
+        tracker.start(attribute.initialSelStart, attribute.initialSelEnd)
+        // A composing region left in this field from before (the keyboard could not clear it
+        // when the field lost focus) is the app's text now: nothing will replace it.
+        currentInputConnection?.finishComposingText()
+        tracker.finish()
+        render(session?.view())
+    }
+
+    override fun onStartInputView(info: EditorInfo, restarting: Boolean) {
+        super.onStartInputView(info, restarting)
+        keyboard?.startField(field)
+        render(session?.view())
+    }
+
+    override fun onFinishInput() {
+        // As on the desktop, a buffer that was never committed goes when the field loses focus.
+        dropComposition(keepText = false)
+        super.onFinishInput()
+    }
+
+    override fun onWindowHidden() {
+        super.onWindowHidden()
+        saveMemory()
+    }
+
+    private fun saveMemory() {
+        val why = engine?.saveMemory() ?: return
+        if (why.isNotEmpty()) Log.w(TAG, why)
+    }
+
+    // ---- The editor changed under the keyboard ----------------------------------------------
+
+    override fun onUpdateSelection(
+        oldSelStart: Int,
+        oldSelEnd: Int,
+        newSelStart: Int,
+        newSelEnd: Int,
+        candidatesStart: Int,
+        candidatesEnd: Int,
+    ) {
+        super.onUpdateSelection(oldSelStart, oldSelEnd, newSelStart, newSelEnd, candidatesStart, candidatesEnd)
+        val view = session?.view()
+        val shown = if (view != null && view.composing && tracker.composing) view.preedit.length else -1
+        if (!tracker.report(newSelStart, newSelEnd, candidatesStart, candidatesEnd, shown)) return
+        // The user moved the cursor, or the app finished the composition or changed the text:
+        // start again from here. The composing text, if any is left, stays as the app's text,
+        // and nothing the session held is committed.
+        tracker.adopt(newSelStart, newSelEnd)
+        if (candidatesStart >= 0) {
+            currentInputConnection?.finishComposingText()
+            tracker.finish()
+        }
+        render(session?.reset())
+    }
+
+    /** Ends the composition without committing it; [keepText] leaves the Latin as typed. */
+    private fun dropComposition(keepText: Boolean) {
+        val s = session ?: return
+        val ic = currentInputConnection
+        if (tracker.composing && ic != null) {
+            if (!keepText) {
+                ic.setComposingText("", 1)
+                tracker.compose(0)
+            }
+            ic.finishComposingText()
+            tracker.finish()
+        }
+        render(s.reset())
+    }
+
+    // ---- Keys -------------------------------------------------------------------------------
+
+    /** Whether keys go to the session here. */
+    private fun composes(): Boolean = session != null && !field.plain && !latin
+
+    override fun onAction(action: KeyboardView.Action) {
+        when (action) {
+            is KeyboardView.Action.Char -> {
+                if (composes()) toSession(SessionKey.char(action.codepoint)) { typeChar(action.codepoint) }
+                else typeChar(action.codepoint)
+            }
+            KeyboardView.Action.Space ->
+                if (composes()) toSession(SessionKey.SPACE) { typeChar(' '.code) } else typeChar(' '.code)
+            is KeyboardView.Action.Enter -> {
+                val key = if (action.shifted) SessionKey.SHIFT_ENTER else SessionKey.ENTER
+                if (composes()) toSession(key) { enter() } else enter()
+            }
+            KeyboardView.Action.Backspace ->
+                if (composes()) toSession(SessionKey.BACKSPACE) { deleteBack() } else deleteBack()
+            KeyboardView.Action.Mode -> switchMode()
+            KeyboardView.Action.Globe -> nextKeyboard()
+            KeyboardView.Action.GlobeLong -> pickKeyboard()
+        }
+    }
+
+    override fun onRow(row: Int) {
+        val s = session ?: return
+        if (!composes()) return
+        apply(s.select(row), null)
+    }
+
+    override fun onPage(next: Boolean) {
+        if (!composes()) return
+        toSession(if (next) SessionKey.PAGE_DOWN else SessionKey.PAGE_UP, null)
+    }
+
+    /** Sends [key] to the session and applies what it says; [passOn] types the key if not consumed. */
+    private fun toSession(key: SessionKey, passOn: (() -> Unit)?) {
+        val s = session ?: return
+        apply(s.key(key), passOn)
+    }
+
+    /**
+     * The editor follows the session: its commit first, then its composing text (or none);
+     * then, if the key was not consumed, the key itself.
+     */
+    private fun apply(view: SessionView, passOn: (() -> Unit)?) {
+        val ic = currentInputConnection
+        if (ic != null) {
+            ic.beginBatchEdit()
+            if (view.commit.isNotEmpty()) {
+                ic.commitText(view.commit, 1)
+                tracker.commit(view.commit.length)
+            }
+            if (view.composing) {
+                ic.setComposingText(view.preedit, 1)
+                tracker.compose(view.preedit.length)
+            } else if (tracker.composing) {
+                ic.setComposingText("", 1)
+                tracker.compose(0)
+                ic.finishComposingText()
+                tracker.finish()
+            }
+            if (!view.consumed) passOn?.invoke()
+            ic.endBatchEdit()
+        }
+        if (view.dead && !reportedDead) {
+            reportedDead = true
+            Log.w(TAG, "the session failed and is disabled; keys now pass through")
+        }
+        render(view)
+    }
+
+    /** Types one character straight into the editor. */
+    private fun typeChar(codepoint: Int) {
+        val ic = currentInputConnection ?: return
+        if (field.keyEventsOnly && codepoint < 0x10000) {
+            sendKeyChar(codepoint.toChar())
+            tracker.lose()
+            return
+        }
+        val s = String(Character.toChars(codepoint))
+        ic.commitText(s, 1)
+        tracker.commit(s.length)
+    }
+
+    /** Enter when the session did not take it: the editor's action, else a new line. */
+    private fun enter() {
+        val ic = currentInputConnection ?: return
+        if (field.enterAction != EditorInfo.IME_ACTION_NONE) {
+            ic.performEditorAction(field.enterAction)
+        } else if (field.multiLine) {
+            ic.commitText("\n", 1)
+            tracker.commit(1)
+        } else {
+            sendDownUpKeyEvents(KeyEvent.KEYCODE_ENTER)
+            tracker.lose()
+        }
+    }
+
+    /** Backspace when the session did not take it: the selection, else what is before the cursor. */
+    private fun deleteBack() {
+        val ic = currentInputConnection ?: return
+        if (tracker.hasSelection) {
+            ic.commitText("", 1)
+            tracker.commit(0)
+        } else {
+            // A key event, so the editor deletes a whole emoji or a selection we do not know of.
+            sendDownUpKeyEvents(KeyEvent.KEYCODE_DEL)
+            tracker.lose()
+        }
+    }
+
+    private fun switchMode() {
+        if (field.plain) return
+        // Like switching input method on the desktop: an uncommitted buffer goes.
+        dropComposition(keepText = false)
+        latin = !latin
+        if (!field.startsLatin) prefs.edit().putBoolean(PREF_LATIN, latin).apply()
+        render(session?.view())
+    }
+
+    private fun nextKeyboard() {
+        val switched = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            switchToNextInputMethod(false)
+        } else {
+            val token = window.window?.attributes?.token
+            @Suppress("DEPRECATION")
+            token != null && inputMethodManager().switchToNextInputMethod(token, false)
+        }
+        if (!switched) pickKeyboard()
+    }
+
+    private fun pickKeyboard() = inputMethodManager().showInputMethodPicker()
+
+    private fun inputMethodManager() = getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
+
+    // ---- A hardware keyboard ----------------------------------------------------------------
+
+    override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
+        if (keyCode == KeyEvent.KEYCODE_BACK || !composes()) return super.onKeyDown(keyCode, event)
+        val key = SessionKey.fromKeyEvent(event) ?: return super.onKeyDown(keyCode, event)
+        val s = session ?: return super.onKeyDown(keyCode, event)
+        val view = s.key(key)
+        apply(view, null)
+        if (!view.consumed) {
+            // The app handles the key itself; where it leaves the cursor is not known.
+            tracker.lose()
+            return super.onKeyDown(keyCode, event)
+        }
+        consumedDowns.add(keyCode)
+        return true
+    }
+
+    override fun onKeyUp(keyCode: Int, event: KeyEvent): Boolean {
+        if (consumedDowns.remove(keyCode)) return true
+        return super.onKeyUp(keyCode, event)
+    }
+
+    // ---- Showing ----------------------------------------------------------------------------
+
+    private fun display(view: SessionView?) = KeyboardView.Display(
+        session = if (composes()) view else null,
+        kunchai = composes(),
+        modeLocked = field.plain || session == null,
+        field = field,
+    )
+
+    /** Shows [view], the session's view after the last call, on the keyboard and the strip. */
+    private fun render(view: SessionView?) {
+        val d = display(view)
+        keyboard?.show(d)
+        strip?.show(d)
+        // The strip alone shows only while composing with no keyboard on screen (a hardware
+        // keyboard). Asked only on a change: hiding it can hide the whole window.
+        val wanted = !isInputViewShown && d.session?.composing == true
+        if (wanted != candidatesShown) {
+            candidatesShown = wanted
+            setCandidatesViewShown(wanted)
+        }
+    }
+
+    // ---- Debug builds: what the emulator tests read -----------------------------------------
+
+    private fun registerDebugDump() {
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context, intent: Intent) {
+                val out = StringBuilder()
+                out.append("ime\tshown=").append(if (isInputViewShown) 1 else 0)
+                    .append("\tcomposes=").append(if (composes()) 1 else 0)
+                    .append("\tlatin=").append(if (latin) 1 else 0)
+                    .append("\tplain=").append(if (field.plain) 1 else 0)
+                    .append("\tlearns=").append(if (field.learns) 1 else 0)
+                    .append("\tenter=").append(field.enterAction)
+                    .append('\n')
+                keyboard?.let { out.append(it.describe()) }
+                resultData = out.toString()
+            }
+        }
+        ContextCompat.registerReceiver(
+            this, receiver, IntentFilter(DEBUG_DUMP), "android.permission.DUMP", null, ContextCompat.RECEIVER_EXPORTED,
+        )
+        debugReceiver = receiver
+    }
+
+    private companion object {
+        const val TAG = "kunchai"
+        const val PREFS = "keyboard"
+        const val PREF_LATIN = "latin"
+        /** Debug builds answer this broadcast (from the shell, which holds DUMP) with [KeyboardView.describe]. */
+        const val DEBUG_DUMP = "org.saacoop.kunchai.debug.DUMP"
+    }
+}
