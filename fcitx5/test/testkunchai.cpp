@@ -455,17 +455,15 @@ void testLayouts(Instance *instance, Harness &h) {
     h.expect("คน");
     FCITX_ASSERT(h.key("space"));
 
-    // Hebrew: Shift gives Latin capitals, which say nothing; q gives a slash.
-    typeKeys(h, {thai(0x05e9, kCodeA), latin(FcitxKey_A, kCodeA, KeyState::Shift),
-                 latin(FcitxKey_slash, kCodeQ)});
-    FCITX_ASSERT(h.preedit() == "aAq") << h.preedit();
-    FCITX_ASSERT(h.key("Escape"));
-    // Russian: the slash key gives a full stop.
-    typeKeys(h, {thai(0x043b, kCodeK), thai(0x0449, kCodeO), thai(0x0442, kCodeN)});
-    FCITX_ASSERT(h.preedit() == "kon") << h.preedit();
-    FCITX_ASSERT(h.key("Escape"));
-    h.expect("/");
-    FCITX_ASSERT(h.key(latin(FcitxKey_period, kCodeSlash)));
+    // Other scripts go by keysym, as they always did: the Russian keys for привет, a Greek
+    // and a Hebrew letter, and the Russian full stop on the slash key are passed on.
+    for (const Key &k :
+         {thai(0x043f, 42), thai(0x0440, kCodeH), thai(0x0438, 56), thai(0x0432, 40),
+          thai(0x0435, kCodeT), thai(0x0442, kCodeN), thai(0x03b1, kCodeA),
+          thai(0x05e9, kCodeA), latin(FcitxKey_period, kCodeSlash)}) {
+        FCITX_ASSERT(!h.key(k)) << k.toString();
+    }
+    h.assertIdle();
 
     // A layout set on kunchai's item: fcitx converts the key itself (the Thai key at the US
     // v position is Dvorak k), and kunchai takes it as it is.

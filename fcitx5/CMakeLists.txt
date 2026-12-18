@@ -10,7 +10,7 @@ project(kunchai VERSION 0.1.0 LANGUAGES CXX)
 find_package(Fcitx5Core 5.1.12 REQUIRED)
 # C++20, -Wall -Wextra, hidden visibility, -Wl,--no-undefined.
 include("${FCITX_INSTALL_CMAKECONFIG_DIR}/Fcitx5Utils/Fcitx5CompilerSettings.cmake")
-# libxkbcommon, which fcitx5 itself links: the addon compiles the non-Latin layouts it
+# libxkbcommon, which fcitx5 itself links: the addon compiles the Thai layouts it
 # reads by position.
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(XKBCommon REQUIRED IMPORTED_TARGET xkbcommon)

@@ -130,12 +130,13 @@ uint32_t sessionKey(const fcitx::Key &key, bool shift, uint32_t &codepoint) {
 
 // ---- Reading keys by position --------------------------------------------------------------
 //
-// fcitx hands an engine the keysym of the system's keymap. When the XKB group is a
-// non-Latin layout (Thai), the letter keys give Thai keysyms, so kunchai reads the main
-// block of keys by position instead, as US QWERTY. fcitx does not tell an addon which group
-// is active, so each key is checked against what the non-Latin layouts give at its keycode
-// (PositionalLayouts), and the keys those layouts share with ASCII go by what the last
-// telling key said (LayoutGuess).
+// fcitx hands an engine the keysym of the system's keymap. When the XKB group is Thai, the
+// letter keys give Thai keysyms, so kunchai reads the main block of keys by position
+// instead, as US QWERTY. fcitx does not tell an addon which group is active, so each key is
+// checked against what the Thai layouts give at its keycode (PositionalLayouts), the keys
+// those layouts share with ASCII go by what the last telling key said, and the keys of a
+// virtual keyboard, which brings its own keymap, are recognised and left alone
+// (LayoutGuess).
 
 // The US QWERTY characters, without and with Shift, of the main block, indexed by XKB
 // keycode (evdev + 8) from kFirstCode. A zero pair is a key outside the printable block.
@@ -176,23 +177,14 @@ bool isLatinLetter(uint32_t c) {
            (c >= 0x1e00 && c <= 0x1eff);
 }
 
-// A character of a script other than Latin: Greek to Mongolian (Thai is U+0E00-U+0E7F),
-// Greek Extended, Georgian Supplement and Ethiopic Extended, kana to Yi and Vai, and
-// Hangul syllables.
-bool isOtherScript(uint32_t c) {
-    return (c >= 0x370 && c <= 0x1cff) || (c >= 0x1f00 && c <= 0x1fff) ||
-           (c >= 0x2d00 && c <= 0x2dff) || (c >= 0x3040 && c <= 0xa6ff) ||
-           (c >= 0xac00 && c <= 0xd7af);
-}
+bool isThai(uint32_t c) { return c >= 0xe00 && c <= 0xe7f; }
 
-// The non-Latin XKB layouts whose keys kunchai reads by position: Thai in its three
-// layouts first, then the other scripts xkeyboard-config has a layout for.
+// The XKB layouts whose keys kunchai reads by position: Thai Kedmanee, Pattachote and
+// TIS-820.2538. Keys of any other layout go by keysym, as they always did.
 constexpr const char *kPositionalLayouts[][2] = {
-    {"th", ""}, {"th", "pat"}, {"th", "tis"}, {"ru", ""},  {"ua", ""},
-    {"by", ""}, {"bg", ""},    {"mk", ""},    {"rs", ""},  {"kz", ""},
-    {"mn", ""}, {"gr", ""},    {"il", ""},    {"ara", ""}, {"ir", ""},
-    {"ge", ""}, {"am", ""},    {"in", ""},    {"kh", ""},  {"la", ""},
-    {"mm", ""},
+    {"th", ""},
+    {"th", "pat"},
+    {"th", "tis"},
 };
 
 // Which character each of those layouts gives at each keycode, with and without Shift and
@@ -288,15 +280,14 @@ enum class KeySource {
 constexpr uint32_t kEscapeCode = 9;
 
 // The guess, updated on every key press before an engine sees it:
-// - a character of another script says Positional when one of the layouts gives it at that
-//   key, and Elsewhere when none does;
+// - a Thai character says Positional when one of the layouts gives it at that key, and
+//   Elsewhere when none does;
 // - any other character on the Escape key's keycode says Elsewhere;
-// - a Latin letter on a key of the main block, without Shift or Caps Lock, says Latin
-//   (Hebrew gives Latin capitals with Shift);
+// - a Latin letter on a key of the main block says Latin (no Thai layout has one);
 // - everything else says nothing: digits and punctuation (a Thai key can give a slash, and
 //   QWERTZ, AZERTY and Dvorak put punctuation where neither US QWERTY nor Thai has it),
-//   keys with no character, and keys with AltGr (which gives Greek letters on most European
-//   layouts) or a shortcut modifier.
+//   characters of other scripts, keys with no character, and keys with AltGr (which gives
+//   Greek letters on most European layouts) or a shortcut modifier.
 class LayoutGuess {
 public:
     void observe(const fcitx::Key &key, const PositionalLayouts &layouts) {
@@ -307,17 +298,14 @@ public:
         }
         const uint32_t code = key.code();
         const uint32_t c = fcitx::Key::keySymToUnicode(key.sym());
-        if (isOtherScript(c)) {
+        if (isThai(c)) {
             now_ = layouts.gives(code, held, c) ? KeySource::Positional
                                                 : KeySource::Elsewhere;
             return;
         }
         if (code == kEscapeCode && c >= 0x20 && c != 0x7f) {
             now_ = KeySource::Elsewhere;
-        } else if (isLatinLetter(c) &&
-                   !held.testAny(fcitx::KeyStates{fcitx::KeyState::Shift,
-                                                  fcitx::KeyState::CapsLock}) &&
-                   usCharAt(code, fcitx::KeyStates()) != 0) {
+        } else if (isLatinLetter(c) && usCharAt(code, fcitx::KeyStates()) != 0) {
             now_ = KeySource::Latin;
         }
     }
@@ -478,10 +466,10 @@ public:
     }
 
     // The US character to read a key of `ic` as, or 0 to read it by its keysym. `raw` has
-    // no shortcut modifier and no AltGr. A key is read by position when one of the
-    // non-Latin layouts gives its character at its keycode: a character of another script
-    // unless the keys before came from elsewhere (a virtual keyboard), an ASCII one (the
-    // Thai 2 key gives a slash) only when the keys before were read by position.
+    // no shortcut modifier and no AltGr. A key is read by position when one of the Thai
+    // layouts gives its character at its keycode: a Thai character unless the keys before
+    // came from elsewhere (a virtual keyboard), any other one (the Thai 2 key gives a
+    // slash) only when the keys before were read by position.
     uint32_t positionalChar(fcitx::InputContext *ic,
                             const fcitx::Key &raw) const {
         const uint32_t us = usCharAt(raw.code(), raw.states());
@@ -490,7 +478,7 @@ public:
             !layouts_.gives(raw.code(), raw.states(), c)) {
             return 0;
         }
-        if (isOtherScript(c)) {
+        if (isThai(c)) {
             return guess_.before() != KeySource::Elsewhere ? us : 0;
         }
         return guess_.before() == KeySource::Positional ? us : 0;
@@ -570,7 +558,7 @@ void KunchaiState::keyEvent(fcitx::KeyEvent &event) {
     // Enter, Meta, Hyper2) and keeps others (Hyper) on an upper-cased letter.
     const fcitx::KeyStates held = event.rawKey().states();
     const bool chord = held.testAny(kChordStates);
-    // With a non-Latin system layout, a key of the main block is read as the US
+    // With the system layout on Thai, a key of the main block is read as the US
     // QWERTY key at its position. Not with AltGr, which picks the layout's own
     // third character.
     uint32_t usChar = 0;
@@ -594,7 +582,7 @@ void KunchaiState::keyEvent(fcitx::KeyEvent &event) {
     commitPending();
     if (!consumed && usChar) {
         // Passed on, the key would reach the application by keycode and be read
-        // in the non-Latin layout, so its US character is committed instead.
+        // in the Thai layout, so its US character is committed instead.
         ic_->commitString(fcitx::utf8::UCS4ToUTF8(usChar));
         consumed = true;
     }
