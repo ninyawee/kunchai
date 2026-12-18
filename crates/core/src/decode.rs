@@ -127,7 +127,7 @@ impl Default for Weights {
             end_weight: 0.7,
             memory_margin: 1.0,
             memory_once: 0.5,
-            complete_cost: 3.0,
+            complete_cost: 4.0,
             complete_syllable_cost: 1.25,
         }
     }
@@ -485,7 +485,12 @@ impl Decoder<'_> {
             let rows = (conversion.full.iter())
                 .chain(&conversion.prefix)
                 .chain(&conversion.completions);
-            if !rows.clone().any(shown) {
+            // One row for each completed word: the same word after other first words would
+            // fill the rows with one guess.
+            let completed = |c: &Candidate| c.words.last().map(|word| word.text.clone());
+            let again =
+                (conversion.completions.iter()).any(|c| completed(c) == completed(&candidate));
+            if !rows.clone().any(shown) && !again {
                 conversion.completions.push(candidate);
             }
         }

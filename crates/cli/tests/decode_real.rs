@@ -204,6 +204,27 @@ fn a_completed_word_is_never_spelled_to_its_end_by_its_letters() {
     assert!(conversion.completions.iter().all(|row| row.text != "อั้นนี่"));
 }
 
+/// Docs/spec.md, "Decoder": at most 5 completions, one for each completed word.
+#[test]
+fn completions_are_at_most_five_each_completing_its_own_word() {
+    let engine = engine();
+    let left = LeftContext::default();
+    let mut five = 0;
+    for latin in gold_buffers() {
+        let completions = engine.convert(&latin, &left).completions;
+        assert!(completions.len() <= 5, "CAUSE: `{latin}`: {completions:?}");
+        five += usize::from(completions.len() == 5);
+        let mut words: Vec<&str> = (completions.iter())
+            .filter_map(|row| row.words.last())
+            .map(|word| word.text.as_str())
+            .collect();
+        words.sort_unstable();
+        let all = words.len();
+        words.dedup();
+        assert_eq!(words.len(), all, "CAUSE: `{latin}` completes a word twice");
+    }
+    assert!(five > 1000, "{five} buffers with five completions");
+}
 
 /// Docs/spec.md, "Decoder": a word the user's memory holds for the letters is completed
 /// even when it is not among the likeliest words that begin with them.

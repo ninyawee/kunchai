@@ -180,7 +180,7 @@ pub fn completions(measure: &CompletionMeasure, out: &mut dyn Write) -> io::Resu
         "{:<26}{:>6}  {:>14}  {:>14}  {:>14}",
         "", "cases", "first row", "first 3 rows", "first page"
     )?;
-    for (cut, (with, without)) in [1, 2].iter().zip(&measure.cut) {
+    for (cut, (with, without)) in (1..).zip(&measure.cut) {
         for (name, tally) in [("with completions", with), ("without", without)] {
             let percent = |part: usize| shown(percent_of(part, tally.cases));
             writeln!(
@@ -204,6 +204,25 @@ pub fn completions(measure: &CompletionMeasure, out: &mut dyn Write) -> io::Resu
     )?;
     for case in &measure.lost {
         writeln!(out, "  {}\t{}\t{}", case.line, case.latin, case.thai)?;
+    }
+    writeln!(
+        out,
+        "readings that spell every letter, moved down by completions:"
+    )?;
+    for (name, pushed) in [
+        ("gold pieces typed in full", &measure.pushed_gold),
+        ("every 2- and 3-letter buffer", &measure.pushed_short),
+    ] {
+        writeln!(
+            out,
+            "  {name} ({} buffers): {} of {} out of the first 3 rows, {} of {} off the first page, {} past the second",
+            pushed.buffers,
+            pushed.out_of_top3,
+            pushed.top3,
+            pushed.off_page,
+            pushed.page,
+            pushed.past_page_two
+        )?;
     }
     Ok(())
 }

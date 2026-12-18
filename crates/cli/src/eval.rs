@@ -142,14 +142,56 @@ impl RowTally {
 /// How completions do on the evaluation set (docs/spec.md, "Evaluation").
 #[derive(Clone, PartialEq, Debug, Default)]
 pub struct CompletionMeasure {
-    /// For the cut of one letter and of two: every one-piece case whose expected text is the
-    /// first reading of its whole Latin, typed that many letters short (when at least
+    /// For the cut of one letter, two and three: every one-piece case whose expected text is
+    /// the first reading of its whole Latin, typed that many letters short (when at least
     /// [`CUT_LEAVES`] letters are left), and where its text then stands among the rows: as
     /// shown with completions, and as the same rows would be without them.
-    pub cut: [(RowTally, RowTally); 2],
+    pub cut: [(RowTally, RowTally); CUTS],
     /// The cases whose expected text is in the first three rows without completions, piece
     /// by piece, and not with them.
     pub lost: Vec<Case>,
+    /// The readings that spell every letter, over every piece of every case typed in full,
+    /// that completions move down the rows.
+    pub pushed_gold: Pushed,
+    /// The same over every buffer of two and of three letters, a to z, with no word before.
+    pub pushed_short: Pushed,
+}
+
+/// How many letters the completion measure cuts off, one to this many.
+pub const CUTS: usize = 3;
+
+/// Readings that spell every letter (`full`) and where completions put them: of those in the
+/// first three rows without completions, how many are not with them; the same for the first
+/// page.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct Pushed {
+    pub buffers: usize,
+    pub top3: usize,
+    pub out_of_top3: usize,
+    pub page: usize,
+    pub off_page: usize,
+    /// Of those on the first page without completions, how many are past the second with them.
+    pub past_page_two: usize,
+}
+
+impl Pushed {
+    fn add(&mut self, latin: &str, conversion: &Conversion) {
+        self.buffers += 1;
+        for reading in &conversion.full {
+            let without = row_of(latin, conversion, false, &reading.text);
+            let with = row_of(latin, conversion, true, &reading.text);
+            let below = |at: Option<usize>, rows: usize| at.is_none_or(|at| at >= rows);
+            if !below(without, TOP) {
+                self.top3 += 1;
+                self.out_of_top3 += usize::from(below(with, TOP));
+            }
+            if !below(without, PAGE_SIZE) {
+                self.page += 1;
+                self.off_page += usize::from(below(with, PAGE_SIZE));
+                self.past_page_two += usize::from(below(with, 2 * PAGE_SIZE));
+            }
+        }
+    }
 }
 
 /// The fewest letters a cut case keeps.
@@ -202,6 +244,9 @@ pub fn measure_completions(engine: &dyn Convert, cases: &[Case]) -> CompletionMe
                 measure.lost.push(case.clone());
             }
         }
+        for chunk in &chunks {
+            measure.pushed_gold.add(&chunk.latin, &chunk.conversion);
+        }
         let [chunk] = &chunks[..] else {
             continue;
         };
@@ -209,7 +254,7 @@ pub fn measure_completions(engine: &dyn Convert, cases: &[Case]) -> CompletionMe
         if expected.len() != 1 || first.is_none_or(|first| first.text != case.thai) {
             continue;
         }
-        for (at, cut) in [1, 2].into_iter().enumerate() {
+        for (at, cut) in (1..=CUTS).enumerate() {
             let Some(short) = cut_short(&case.latin, cut) else {
                 continue;
             };
@@ -218,6 +263,17 @@ pub fn measure_completions(engine: &dyn Convert, cases: &[Case]) -> CompletionMe
             with.add(row_of(&short, &conversion, true, &case.thai));
             without.add(row_of(&short, &conversion, false, &case.thai));
         }
+    }
+    let letters = || (b'a'..=b'z').map(char::from);
+    let short = (letters().flat_map(|a| letters().map(move |b| [a, b].iter().collect()))).chain(
+        letters().flat_map(|a| {
+            letters().flat_map(move |b| letters().map(move |c| [a, b, c].iter().collect()))
+        }),
+    );
+    for latin in short {
+        let latin: String = latin;
+        let conversion = engine.convert(&latin, &LeftContext::default());
+        measure.pushed_short.add(&latin, &conversion);
     }
     measure
 }
@@ -549,11 +605,14 @@ mod tests {
             ]),
         );
         assert_eq!(measure.lost, []);
-        // Only `narak` is one piece, first, and long enough to cut.
-        for (with, without) in measure.cut {
+        // Only `narak` is one piece, first, and long enough to cut, and only by one or two.
+        for (cut, (with, without)) in (1..).zip(measure.cut) {
             assert_eq!(with, without);
-            assert_eq!(with.cases, 1);
+            assert_eq!(with.cases, usize::from(cut < 3));
         }
+        assert_eq!(measure.pushed_gold.out_of_top3, 0);
+        assert_eq!(measure.pushed_short.off_page, 0);
+        assert_eq!(measure.pushed_short.buffers, 26 * 26 + 26 * 26 * 26);
     }
 
     #[test]
