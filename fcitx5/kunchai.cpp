@@ -6,6 +6,7 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <unordered_set>
 #include <utility>
 
 #include <fcitx-utils/capabilityflags.h>
@@ -26,10 +27,13 @@
 #include <fcitx/inputcontextproperty.h>
 #include <fcitx/inputmethodengine.h>
 #include <fcitx/inputmethodentry.h>
+#include <fcitx/inputmethodgroup.h>
+#include <fcitx/inputmethodmanager.h>
 #include <fcitx/inputpanel.h>
 #include <fcitx/instance.h>
 #include <fcitx/text.h>
 #include <fcitx/userinterface.h>
+#include <xkbcommon/xkbcommon.h>
 
 #include "kunchai.h"
 
@@ -129,7 +133,9 @@ uint32_t sessionKey(const fcitx::Key &key, bool shift, uint32_t &codepoint) {
 // fcitx hands an engine the keysym of the system's keymap. When the XKB group is a
 // non-Latin layout (Thai), the letter keys give Thai keysyms, so kunchai reads the main
 // block of keys by position instead, as US QWERTY. fcitx does not tell an addon which group
-// is active, so the layout is judged from the keys themselves (see LayoutGuess).
+// is active, so each key is checked against what the non-Latin layouts give at its keycode
+// (PositionalLayouts), and the keys those layouts share with ASCII go by what the last
+// telling key said (LayoutGuess).
 
 // The US QWERTY characters, without and with Shift, of the main block, indexed by XKB
 // keycode (evdev + 8) from kFirstCode. A zero pair is a key outside the printable block.
@@ -179,24 +185,153 @@ bool isOtherScript(uint32_t c) {
            (c >= 0xac00 && c <= 0xd7af);
 }
 
-// Whether the system's layout is a non-Latin one, judged from the last key that told: a key
-// that gives a letter of another script (any Thai character) says yes, a key that gives a
-// Latin letter says no, and digits and punctuation say nothing, since a Thai key can give a
-// slash. It starts at no, which reads every key by keysym as before.
-class LayoutGuess {
+// The non-Latin XKB layouts whose keys kunchai reads by position: Thai in its three
+// layouts first, then the other scripts xkeyboard-config has a layout for.
+constexpr const char *kPositionalLayouts[][2] = {
+    {"th", ""}, {"th", "pat"}, {"th", "tis"}, {"ru", ""},  {"ua", ""},
+    {"by", ""}, {"bg", ""},    {"mk", ""},    {"rs", ""},  {"kz", ""},
+    {"mn", ""}, {"gr", ""},    {"il", ""},    {"ara", ""}, {"ir", ""},
+    {"ge", ""}, {"am", ""},    {"in", ""},    {"kh", ""},  {"la", ""},
+    {"mm", ""},
+};
+
+// Which character each of those layouts gives at each keycode, with and without Shift and
+// Caps Lock, compiled once by libxkbcommon from the system's xkeyboard-config. A key whose
+// character is what one of them gives there came from that layout or, by chance, from a
+// keyboard with its own keymap (a virtual keyboard).
+class PositionalLayouts {
 public:
-    void observe(const fcitx::Key &key) {
-        const uint32_t c = fcitx::Key::keySymToUnicode(key.sym());
-        if (isOtherScript(c)) {
-            nonLatin_ = true;
-        } else if (isLatinLetter(c)) {
-            nonLatin_ = false;
+    PositionalLayouts() {
+        std::unique_ptr<xkb_context, decltype(&xkb_context_unref)> context(
+            xkb_context_new(XKB_CONTEXT_NO_ENVIRONMENT_NAMES),
+            xkb_context_unref);
+        if (!context) {
+            KUNCHAI_WARN() << "xkbcommon: no context; keys are read by keysym";
+            return;
+        }
+        xkb_context_set_log_level(context.get(), XKB_LOG_LEVEL_CRITICAL);
+        for (const auto &[layout, variant] : kPositionalLayouts) {
+            const xkb_rule_names names{nullptr, nullptr, layout, variant,
+                                       nullptr};
+            std::unique_ptr<xkb_keymap, decltype(&xkb_keymap_unref)> keymap(
+                xkb_keymap_new_from_names(context.get(), &names,
+                                          XKB_KEYMAP_COMPILE_NO_FLAGS),
+                xkb_keymap_unref);
+            if (!keymap) {
+                KUNCHAI_WARN() << "xkbcommon: no keymap for " << layout << "("
+                               << variant << ")";
+                continue;
+            }
+            add(keymap.get());
         }
     }
-    bool nonLatin() const { return nonLatin_; }
+
+    // Whether one of the layouts gives `c` at `code` with these modifiers.
+    bool gives(uint32_t code, fcitx::KeyStates held, uint32_t c) const {
+        return chars_.count(entry(code, level(held), c)) != 0;
+    }
 
 private:
-    bool nonLatin_ = false;
+    static uint32_t level(fcitx::KeyStates held) {
+        return (held.test(fcitx::KeyState::Shift) ? 1 : 0) |
+               (held.test(fcitx::KeyState::CapsLock) ? 2 : 0);
+    }
+    static uint64_t entry(uint32_t code, uint32_t level, uint32_t c) {
+        return (static_cast<uint64_t>(code) << 34) |
+               (static_cast<uint64_t>(level) << 32) | c;
+    }
+
+    void add(xkb_keymap *keymap) {
+        std::unique_ptr<xkb_state, decltype(&xkb_state_unref)> state(
+            xkb_state_new(keymap), xkb_state_unref);
+        if (!state) {
+            return;
+        }
+        const xkb_mod_index_t shift =
+            xkb_keymap_mod_get_index(keymap, XKB_MOD_NAME_SHIFT);
+        const xkb_mod_index_t lock =
+            xkb_keymap_mod_get_index(keymap, XKB_MOD_NAME_CAPS);
+        if (shift == XKB_MOD_INVALID || lock == XKB_MOD_INVALID) {
+            return;
+        }
+        for (uint32_t lv = 0; lv < 4; lv++) {
+            xkb_state_update_mask(state.get(), (lv & 1) ? 1u << shift : 0, 0,
+                                  (lv & 2) ? 1u << lock : 0, 0, 0, 0);
+            for (xkb_keycode_t code = xkb_keymap_min_keycode(keymap);
+                 code <= xkb_keymap_max_keycode(keymap); code++) {
+                const uint32_t c = xkb_keysym_to_utf32(
+                    xkb_state_key_get_one_sym(state.get(), code));
+                if (c) {
+                    chars_.insert(entry(code, lv, c));
+                }
+            }
+        }
+    }
+
+    std::unordered_set<uint64_t> chars_;
+};
+
+// What the keys typed so far say about where they come from. One guess serves the whole
+// process: the XKB group belongs to the keyboard, not to a field.
+enum class KeySource {
+    // A Latin layout, or nothing known yet: keys go by keysym.
+    Latin,
+    // A layout of kPositionalLayouts: keys are read by position.
+    Positional,
+    // A keyboard that puts characters where no known layout does: a virtual keyboard
+    // with its own keymap (wtype numbers its characters from the Escape key's keycode), or
+    // a layout kunchai does not know.
+    Elsewhere,
+};
+
+// The first and last keycodes from Escape to the slash key: the keys a virtual keyboard's
+// own keymap is seen to reuse.
+constexpr uint32_t kEscapeCode = 9, kSlashCode = 61;
+
+// The guess, updated on every key press before an engine sees it:
+// - a character of another script says Positional when one of the layouts gives it at that
+//   key, and Elsewhere when none does;
+// - a Latin letter on a key of the main block, without Shift or Caps Lock, says Latin
+//   (Hebrew gives Latin capitals with Shift);
+// - any other character on a key from Escape to slash says Elsewhere when neither US QWERTY
+//   nor one of the layouts gives it there, and nothing otherwise: a Thai key can give a
+//   slash;
+// - keys with AltGr or a shortcut modifier say nothing (AltGr gives Greek letters on most
+//   European layouts), and so do keys with no character and the keys past slash (Space,
+//   the keypad).
+class LayoutGuess {
+public:
+    void observe(const fcitx::Key &key, const PositionalLayouts &layouts) {
+        before_ = now_;
+        const fcitx::KeyStates held = key.states();
+        if (held.testAny(kChordStates) || held.test(fcitx::KeyState::Mod5)) {
+            return;
+        }
+        const uint32_t code = key.code();
+        const uint32_t c = fcitx::Key::keySymToUnicode(key.sym());
+        if (isOtherScript(c)) {
+            now_ = layouts.gives(code, held, c) ? KeySource::Positional
+                                                : KeySource::Elsewhere;
+            return;
+        }
+        if (c < 0x20 || c == 0x7f || code < kEscapeCode || code > kSlashCode) {
+            return;
+        }
+        if (isLatinLetter(c) &&
+            !held.testAny(fcitx::KeyStates{fcitx::KeyState::Shift,
+                                           fcitx::KeyState::CapsLock}) &&
+            usCharAt(code, fcitx::KeyStates()) != 0) {
+            now_ = KeySource::Latin;
+        } else if (c != usCharAt(code, held) && !layouts.gives(code, held, c)) {
+            now_ = KeySource::Elsewhere;
+        }
+    }
+    // The guess before the key being handled, which is the last one observed.
+    KeySource before() const { return before_; }
+
+private:
+    KeySource now_ = KeySource::Latin;
+    KeySource before_ = KeySource::Latin;
 };
 
 struct EngineDeleter {
@@ -310,15 +445,15 @@ public:
         instance_->inputContextManager().registerProperty("kunchaiState",
                                                           &factory_);
         // Every key pressed in any field, whatever the input method, before the engine
-        // sees it. The XKB group belongs to the keyboard, not to a field, so one guess
-        // serves all fields, and what was typed with another input method still counts.
-        // origKey is the key before fcitx's own layout conversion, as the system gave it.
+        // sees it, from the time this addon is loaded. What was typed with another input
+        // method still counts. origKey is the key before fcitx's own layout conversion, as
+        // the system gave it.
         layoutWatcher_ = instance_->watchEvent(
             fcitx::EventType::InputContextKeyEvent,
             fcitx::EventWatcherPhase::PreInputMethod, [this](fcitx::Event &e) {
                 auto &event = static_cast<fcitx::KeyEvent &>(e);
                 if (!event.isRelease()) {
-                    layout_.observe(event.origKey());
+                    guess_.observe(event.origKey(), layouts_);
                 }
             });
     }
@@ -346,9 +481,37 @@ public:
     KunchaiState *state(fcitx::InputContext *ic) {
         return ic->propertyFor(&factory_);
     }
-    bool nonLatinLayout() const { return layout_.nonLatin(); }
+
+    // The US character to read a key of `ic` as, or 0 to read it by its keysym. `raw` has
+    // no shortcut modifier and no AltGr. A key is read by position when one of the
+    // non-Latin layouts gives its character at its keycode: a character of another script
+    // unless the keys before came from elsewhere (a virtual keyboard), an ASCII one (the
+    // Thai 2 key gives a slash) only when the keys before were read by position.
+    uint32_t positionalChar(fcitx::InputContext *ic,
+                            const fcitx::Key &raw) const {
+        const uint32_t us = usCharAt(raw.code(), raw.states());
+        const uint32_t c = fcitx::Key::keySymToUnicode(raw.sym());
+        if (!us || c == us || fcitxConverts(ic) ||
+            !layouts_.gives(raw.code(), raw.states(), c)) {
+            return 0;
+        }
+        if (isOtherScript(c)) {
+            return guess_.before() != KeySource::Elsewhere ? us : 0;
+        }
+        return guess_.before() == KeySource::Positional ? us : 0;
+    }
 
 private:
+    // Whether fcitx itself converts this field's keys to a layout set on the input method
+    // in its group (fcitx5-configtool's per-input-method layout). The key is then already
+    // the one that layout gives; the test mirrors fcitx's InputState::customXkbState.
+    bool fcitxConverts(fcitx::InputContext *ic) const {
+        const fcitx::InputMethodGroup &group =
+            instance_->inputMethodManager().currentGroup();
+        const std::string &layout = group.layoutFor(instance_->inputMethod(ic));
+        return !layout.empty() && layout != group.defaultLayout();
+    }
+
     // Cheap when nothing was learned since the last save. A failure is logged
     // the first time it happens, not at every focus change.
     void saveMemory() {
@@ -364,7 +527,8 @@ private:
     // Declared before factory_, so every session is freed before the engine.
     std::unique_ptr<KunchaiEngine, EngineDeleter> core_;
     fcitx::FactoryFor<KunchaiState> factory_;
-    LayoutGuess layout_;
+    PositionalLayouts layouts_;
+    LayoutGuess guess_;
     std::unique_ptr<fcitx::HandlerTableEntry<fcitx::EventHandler>>
         layoutWatcher_;
 };
@@ -415,9 +579,8 @@ void KunchaiState::keyEvent(fcitx::KeyEvent &event) {
     // QWERTY key at its position. Not with AltGr, which picks the layout's own
     // third character.
     uint32_t usChar = 0;
-    if (!chord && !held.test(fcitx::KeyState::Mod5) &&
-        engine_->nonLatinLayout()) {
-        usChar = usCharAt(event.rawKey().code(), held);
+    if (!chord && !held.test(fcitx::KeyState::Mod5)) {
+        usChar = engine_->positionalChar(ic_, event.rawKey());
     }
     const fcitx::Key typed =
         usChar ? fcitx::Key(fcitx::Key::keySymFromUnicode(usChar)) : key;

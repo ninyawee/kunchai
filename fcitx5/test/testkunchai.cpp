@@ -320,9 +320,11 @@ void testCompose(Harness &h) {
 
 // XKB keycodes (evdev + 8) of a pc105 keyboard, and what the Thai Kedmanee layout gives at
 // them: what a client sends while the system's XKB group is Thai.
-constexpr int kCode2 = 11, kCodeT = 28, kCodeO = 32, kCodeLeftBracket = 34,
-              kCodeH = 43, kCodeK = 45, kCodeN = 57, kCodeC = 54, kCodeS = 39,
-              kCodeL = 46, kCodePeriod = 60, kCodeQ = 24;
+constexpr int kCode1 = 10, kCode2 = 11, kCode3 = 12, kCodeT = 28, kCodeO = 32,
+              kCodeLeftBracket = 34, kCodeH = 43, kCodeK = 45, kCodeN = 57,
+              kCodeC = 54, kCodeS = 39, kCodeL = 46, kCodeV = 55, kCodeA = 38,
+              kCodeX = 53, kCodePeriod = 60, kCodeSlash = 61, kCodeQ = 24,
+              kCodeMinus = 20;
 
 Key thai(uint32_t unicode, int code, KeyStates states = KeyStates()) {
     return Key(Key::keySymFromUnicode(unicode), states, code);
@@ -330,7 +332,7 @@ Key thai(uint32_t unicode, int code, KeyStates states = KeyStates()) {
 Key latin(KeySym sym, int code, KeyStates states = KeyStates()) {
     return Key(sym, states, code);
 }
-// Kedmanee at the k, o, n, 2, period, t, h and q positions.
+// Kedmanee at the k, o, n, 2, period, t and h positions.
 const Key thK = thai(0x0e32, kCodeK);   // า
 const Key thO = thai(0x0e19, kCodeO);   // น
 const Key thN = thai(0x0e37, kCodeN);   // ื
@@ -338,6 +340,8 @@ const Key th2 = latin(FcitxKey_slash, kCode2);
 const Key thPeriod = thai(0x0e43, kCodePeriod); // ใ
 const Key thT = thai(0x0e30, kCodeT);   // ะ
 const Key thH = thai(0x0e49, kCodeH);   // ้
+// A Latin letter at its key: what a US keyboard sends, and it says the layout is Latin.
+const Key usQ = latin(FcitxKey_q, kCodeQ);
 
 void typeKeys(Harness &h, std::initializer_list<Key> keys) {
     for (const Key &k : keys) {
@@ -345,13 +349,26 @@ void typeKeys(Harness &h, std::initializer_list<Key> keys) {
     }
 }
 
+// The layout set on kunchai's item in the group; empty for none.
+void setKunchaiLayout(Instance *instance, const std::string &layout) {
+    auto group = instance->inputMethodManager().currentGroup();
+    group.inputMethodList().clear();
+    group.inputMethodList().push_back(InputMethodGroupItem("keyboard-us"));
+    group.inputMethodList().push_back(
+        InputMethodGroupItem("kunchai").setLayout(layout));
+    group.setDefaultLayout("us");
+    instance->inputMethodManager().setGroup(group);
+}
+
 // With the system's XKB group on a non-Latin layout, kunchai reads the main block of keys
-// by position, as US QWERTY. A Latin layout (here Dvorak) is read by keysym.
+// by position, as US QWERTY. A Latin layout (here Dvorak), and a keyboard that brings its
+// own keymap (wtype), are read by keysym.
 void testLayouts(Instance *instance, Harness &h) {
     auto *ic = h.ic();
     ic->setCapabilityFlags(kWayland);
 
-    // Letters at the k, o, n positions compose kon whatever the Thai keysyms are.
+    // Letters at the k, o, n positions compose kon whatever the Thai keysyms are, with
+    // nothing typed before.
     typeKeys(h, {thK, thO, thN});
     FCITX_ASSERT(h.preedit() == "kon") << h.preedit();
     FCITX_ASSERT((h.rows() == Rows{"คน", "ก้น", "ค้น", "kon"}));
@@ -374,27 +391,31 @@ void testLayouts(Instance *instance, Harness &h) {
     h.assertIdle();
 
     // Shift, and Caps Lock, on a letter give the capital; Shift on a digit its symbol.
-    FCITX_ASSERT(h.key(thai(0x0e29, kCodeK, KeyState::Shift))); // ษ
-    FCITX_ASSERT(h.key(thai(0x0e32, kCodeO, KeyState::CapsLock)));
+    FCITX_ASSERT(h.key(thai(0x0e29, kCodeK, KeyState::Shift)));     // ษ
+    FCITX_ASSERT(h.key(thai(0x0e19, kCodeO, KeyState::CapsLock)));  // น
     FCITX_ASSERT(h.preedit() == "KO") << h.preedit();
     h.expect("KO");
     FCITX_ASSERT(h.key("Shift+Return"));
     h.expect("!");
-    FCITX_ASSERT(h.key(latin(FcitxKey_plus, kCode2 - 1, KeyState::Shift))); // the 1 key
+    FCITX_ASSERT(h.key(latin(FcitxKey_plus, kCode1, KeyState::Shift)));
     h.assertIdle();
 
     // A chord stays a chord, and is passed on.
     FCITX_ASSERT(!h.key(thai(0x0e32, kCodeK, KeyState::Ctrl)));
     // Keycode 0 and keycodes outside the block (on-screen and virtual keyboards) go by
-    // keysym.
-    FCITX_ASSERT(h.key(latin(FcitxKey_k, 0)));
-    FCITX_ASSERT(h.preedit() == "k") << h.preedit();
+    // keysym, and a Latin letter from them leaves the guess as it was.
+    FCITX_ASSERT(h.key(latin(FcitxKey_x, 0)));
+    FCITX_ASSERT(h.preedit() == "x") << h.preedit();
     FCITX_ASSERT(h.key("Escape"));
+    h.expect("2");
+    FCITX_ASSERT(h.key(th2));
+    // A full stop on the Escape key's keycode comes from a keyboard with its own keymap
+    // (wtype), so the keys after it go by keysym, until the next Thai letter after it.
     FCITX_ASSERT(!h.key(latin(FcitxKey_period, 9)));
-
-    // A key that gives a Thai letter puts kunchai back in the positional reading.
-    typeKeys(h, {thK});
-    FCITX_ASSERT(h.key("Escape"));
+    FCITX_ASSERT(!h.key(th2));
+    FCITX_ASSERT(!h.key(thK));
+    h.expect("2");
+    FCITX_ASSERT(h.key(th2));
 
     // A compose sequence is read by position too: Multi_key, t, h.
     h.expect("ไทย");
@@ -408,6 +429,55 @@ void testLayouts(Instance *instance, Harness &h) {
     FCITX_ASSERT(!h.key(thK));
     ic->setCapabilityFlags(kWayland);
 
+    // A virtual keyboard with its own keymap (wtype gives its characters keycodes 9, 10,
+    // 11, ...): Thai where Kedmanee does not put it, Return, and ASCII on keycodes of the
+    // block are passed on as they are. Typed right after Thai-group keys, 12/05 stays
+    // 12/05, though the slash is on the 2 key's keycode.
+    for (const Key &k : {latin(FcitxKey_1, 9), latin(FcitxKey_2, kCode1),
+                         latin(FcitxKey_slash, kCode2), latin(FcitxKey_0, kCode3),
+                         latin(FcitxKey_5, kCode3 + 1)}) {
+        FCITX_ASSERT(!h.key(k)) << k.toString();
+    }
+    FCITX_ASSERT(!h.key(thai(0x0e2a, 9)));                   // ส
+    FCITX_ASSERT(!h.key(thai(0x0e27, kCode1)));              // ว
+    FCITX_ASSERT(!h.key(latin(FcitxKey_Return, kCode2)));
+    FCITX_ASSERT(!h.key(latin(FcitxKey_BackSpace, kCode3)));
+    FCITX_ASSERT(!h.key(latin(FcitxKey_period, kCode2)));
+    // A Thai letter that falls on its own Kedmanee key by chance is typed as it is too,
+    // since the keys before came from elsewhere, and so is a slash on the 2 key after it.
+    FCITX_ASSERT(!h.key(thK));
+    FCITX_ASSERT(!h.key(thai(0x0e2a, kCode3)));              // ส
+    FCITX_ASSERT(!h.key(th2));
+    h.assertIdle();
+    // So the first Thai-group key after it is typed as Thai; the next are read by position.
+    FCITX_ASSERT(!h.key(thK));
+    typeKeys(h, {thK, thO, thN});
+    h.expect("คน");
+    FCITX_ASSERT(h.key("space"));
+
+    // Hebrew: Shift gives Latin capitals, which say nothing; q gives a slash.
+    typeKeys(h, {thai(0x05e9, kCodeA), latin(FcitxKey_A, kCodeA, KeyState::Shift),
+                 latin(FcitxKey_slash, kCodeQ)});
+    FCITX_ASSERT(h.preedit() == "aAq") << h.preedit();
+    FCITX_ASSERT(h.key("Escape"));
+    // Russian: the slash key gives a full stop.
+    typeKeys(h, {thai(0x043b, kCodeK), thai(0x0449, kCodeO), thai(0x0442, kCodeN)});
+    FCITX_ASSERT(h.preedit() == "kon") << h.preedit();
+    FCITX_ASSERT(h.key("Escape"));
+    h.expect("/");
+    FCITX_ASSERT(h.key(latin(FcitxKey_period, kCodeSlash)));
+
+    // A layout set on kunchai's item: fcitx converts the key itself (the Thai key at the US
+    // v position is Dvorak k), and kunchai takes it as it is.
+    setKunchaiLayout(instance, "us-dvorak");
+    instance->setCurrentInputMethod(ic, "kunchai", false);
+    typeKeys(h, {thai(0x0e2d, kCodeV), thai(0x0e2b, kCodeS), thai(0x0e2a, kCodeL)});
+    FCITX_ASSERT(h.preedit() == "kon") << h.preedit();
+    h.expect("ก้น");
+    FCITX_ASSERT(h.key(th2));
+    setKunchaiLayout(instance, "");
+    instance->setCurrentInputMethod(ic, "kunchai", false);
+
     // Dvorak: the US c, s, l positions give k, o, n. A letter of a Latin layout means the
     // layout is read by keysym, so the slash on the [ key is not taken for that key's
     // US character.
@@ -418,22 +488,31 @@ void testLayouts(Instance *instance, Harness &h) {
     FCITX_ASSERT(h.key("space"));
     FCITX_ASSERT(!h.key(latin(FcitxKey_slash, kCodeLeftBracket)));
     // A Latin layout's digit key that is not a digit (AZERTY's & on the 1 key) types.
-    FCITX_ASSERT(!h.key(latin(FcitxKey_ampersand, kCode2 - 1)));
+    FCITX_ASSERT(!h.key(latin(FcitxKey_ampersand, kCode1)));
+    // AltGr gives Greek letters on most European layouts (QWERTZ: Ω on AltGr+Shift+Q);
+    // they do not make the layout non-Latin, so the minus key after it stays a minus, and
+    // Shift+X stays a capital where Kedmanee gives a parenthesis.
+    FCITX_ASSERT(!h.key(latin(FcitxKey_Greek_OMEGA, kCodeQ,
+                              KeyStates{KeyState::Shift, KeyState::Mod5})));
+    FCITX_ASSERT(!h.key(latin(FcitxKey_minus, kCodeSlash)));
+    FCITX_ASSERT(!h.key(latin(FcitxKey_parenright, kCodeX, KeyState::Shift)));
     h.assertIdle();
 
     // Other input methods are not changed: keyboard-us passes the Thai keys on. What was
-    // typed there still tells kunchai the layout, so its first key after the switch is
-    // read by position.
+    // typed there still tells kunchai the layout, so the slash on its 2 key after the
+    // switch is read by position.
     instance->setCurrentInputMethod(ic, "keyboard-us", false);
     FCITX_ASSERT(!h.key(thK));
     FCITX_ASSERT(!h.key(th2));
     instance->setCurrentInputMethod(ic, "kunchai", false);
-    h.expect("1");
-    FCITX_ASSERT(h.key(thai(0x0e45, kCode2 - 1))); // ๅ on the 1 key
+    h.expect("3");
+    FCITX_ASSERT(h.key(latin(FcitxKey_minus, kCode3)));
     h.assertIdle();
     // Back to US for the next test.
-    FCITX_ASSERT(h.key(latin(FcitxKey_q, kCodeQ)));
+    FCITX_ASSERT(h.key(usQ));
     FCITX_ASSERT(h.key("Escape"));
+    // A minus on the minus key is a minus.
+    FCITX_ASSERT(!h.key(latin(FcitxKey_minus, kCodeMinus)));
 }
 
 void scheduleTest(Instance *instance) {
