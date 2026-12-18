@@ -114,8 +114,10 @@ class KunchaiIme : InputMethodService(), KeyboardView.Listener {
     }
 
     override fun onFinishInput() {
-        // As on the desktop, a buffer that was never committed goes when the field loses focus.
-        dropComposition(keepText = false)
+        // The Latin typed so far stays in the field as plain text. Android itself finishes the
+        // composition when the app's connection closes (leaving the app), often before this
+        // runs, so removing it instead would happen only sometimes.
+        endComposition()
         super.onFinishInput()
     }
 
@@ -154,15 +156,14 @@ class KunchaiIme : InputMethodService(), KeyboardView.Listener {
         render(session?.reset())
     }
 
-    /** Ends the composition without committing it; [keepText] leaves the Latin as typed. */
-    private fun dropComposition(keepText: Boolean) {
+    /**
+     * Ends the composition without converting it: the Latin typed stays as plain text, the
+     * session forgets it, and nothing is learned.
+     */
+    private fun endComposition() {
         val s = session ?: return
         val ic = currentInputConnection
         if (tracker.composing && ic != null) {
-            if (!keepText) {
-                ic.setComposingText("", 1)
-                tracker.compose(0)
-            }
             ic.finishComposingText()
             tracker.finish()
         }
@@ -284,8 +285,8 @@ class KunchaiIme : InputMethodService(), KeyboardView.Listener {
 
     private fun switchMode() {
         if (field.plain) return
-        // Like switching input method on the desktop: an uncommitted buffer goes.
-        dropComposition(keepText = false)
+        // A buffer stays as the Latin typed, and typing goes on in the other mode.
+        endComposition()
         latin = !latin
         if (!field.startsLatin) prefs.edit().putBoolean(PREF_LATIN, latin).apply()
         render(session?.view())
