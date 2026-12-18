@@ -1082,6 +1082,9 @@ mod tests {
                 .iter()
                 .any(|s| s.syl == yang && s.stop == 4 && s.next == 2)
         );
+        // But not one letter of it on each side of the digit (`yan0gai`).
+        assert_eq!(stops("yan0gai", yang), []);
+        assert!(spell("yan0gai", 0).iter().all(|s| s.stop <= 3));
         // An apostrophe after the digit keeps the final to the next syllable, as one alone.
         assert_eq!(stops("wa0'nee", wan), []);
         // A final with nothing after it to share it with, or after it another digit.
@@ -1119,7 +1122,8 @@ mod tests {
     fn a_digit_keeps_the_syllables_of_the_same_letters_that_fit_around_it() {
         const PIECES: &[&str] = &[
             "wa", "nee", "sa", "pa", "ta", "ya", "kon", "mai", "ng", "ai", "d", "t", "n", "k",
-            "ee", "o", "rot", "dee", "ka", "ra", "kom", "yu", "pe", "m", "s", "lai",
+            "ee", "o", "rot", "dee", "ka", "ra", "kom", "yu", "pe", "m", "s", "lai", "gai", "gan",
+            "tan",
         ];
         let table = SpellingTable::new();
         let (mut toned, mut plain) = (Vec::new(), Vec::new());
