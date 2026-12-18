@@ -300,6 +300,113 @@ fn once_the_highlight_has_moved_digits_commit_that_row_of_the_page() {
     }
 }
 
+/// The view says the session is choosing exactly when `is_choosing` does, so a host numbers
+/// the rows only while the digits pick them.
+fn choosing(session: &Session) -> bool {
+    let shown = session.view().choosing;
+    assert_eq!(shown, session.is_choosing());
+    shown
+}
+
+#[test]
+fn the_view_says_choosing_only_while_digits_pick_rows() {
+    let mut engine = Recorder::new(ToyEngine::new());
+    let mut session = Session::new();
+    assert!(!choosing(&session), "not composing");
+    type_text(&mut session, &mut engine, "kon");
+    assert!(!choosing(&session), "typing");
+    session.handle_key(Key::Char('2'), &mut engine);
+    assert_eq!(session.view().preedit, "kon2");
+    assert!(!choosing(&session), "a tone digit");
+    session.handle_key(Key::Escape, &mut engine);
+
+    // Each key that moves the highlight starts choosing; keys that neither move it nor
+    // change the buffer keep it so.
+    for mover in [
+        Key::Down,
+        Key::Up,
+        Key::Tab,
+        Key::ShiftTab,
+        Key::PageDown,
+        Key::PageUp,
+    ] {
+        let (mut session, mut engine) = composing("kon");
+        session.handle_key(mover, &mut engine);
+        assert!(choosing(&session), "{mover:?}");
+        for key in [Key::Left, Key::Right, Key::Home, Key::End, Key::Delete] {
+            session.handle_key(key, &mut engine);
+            assert!(choosing(&session), "{mover:?}, then {key:?}");
+        }
+        for key in [Key::Chord, Key::Other] {
+            assert_eq!(session.handle_key(key, &mut engine), passed(None));
+            assert!(choosing(&session), "{mover:?}, then {key:?}");
+        }
+        // A digit with no row is swallowed and changes nothing.
+        session.handle_key(Key::Char('6'), &mut engine);
+        assert!(choosing(&session), "{mover:?}, then 6");
+    }
+
+    // Each edit of the buffer goes back to typing, or ends composing.
+    let edits: [(Key, &str); 5] = [
+        (Key::Char('g'), "kong"),
+        (Key::Char('K'), "konK"),
+        (Key::Char('\''), "kon'"),
+        (Key::Backspace, "ko"),
+        (Key::Escape, ""),
+    ];
+    for (edit, preedit) in edits {
+        let (mut session, mut engine) = composing("kon");
+        session.handle_key(Key::Down, &mut engine);
+        assert!(choosing(&session));
+        session.handle_key(edit, &mut engine);
+        assert_eq!(session.view().preedit, preedit, "{edit:?}");
+        assert!(!choosing(&session), "{edit:?}");
+    }
+    let (mut session, mut engine) = composing("k");
+    session.handle_key(Key::Down, &mut engine);
+    session.handle_key(Key::Backspace, &mut engine);
+    assert!(!session.is_composing());
+    assert!(!choosing(&session), "the only letter deleted");
+
+    // A pick that leaves letters composing goes back to typing: by digit, by Space, by
+    // Enter and by a click.
+    let picks: [(Key, Option<usize>); 4] = [
+        (Key::Char('2'), None),
+        (Key::Space, None),
+        (Key::Enter, None),
+        (Key::Other, Some(1)),
+    ];
+    for (key, click) in picks {
+        let (mut session, mut engine) = composing("kraikin");
+        session.handle_key(Key::Down, &mut engine);
+        assert!(choosing(&session));
+        let committed = match click {
+            Some(row) => session.select(row, &mut engine),
+            None => session.handle_key(key, &mut engine).commit,
+        };
+        assert_eq!(committed.as_deref(), Some("ใคร"), "{key:?} {click:?}");
+        assert_eq!(session.view().preedit, "kin");
+        assert!(!choosing(&session), "{key:?} {click:?}");
+        // The rest types tones again.
+        session.handle_key(Key::Char('1'), &mut engine);
+        assert_eq!(session.view().preedit, "kin1");
+    }
+
+    // A pick that ends composing, and reset, which the host calls on focus loss, a client
+    // reset and an input method switch.
+    let (mut session, mut engine) = composing("kon");
+    session.handle_key(Key::Down, &mut engine);
+    session.handle_key(Key::Char('1'), &mut engine);
+    assert!(!session.is_composing());
+    assert!(!choosing(&session), "a pick that ends composing");
+    let (mut session, mut engine) = composing("kon");
+    session.handle_key(Key::Down, &mut engine);
+    session.reset();
+    assert!(!choosing(&session), "reset");
+    type_text(&mut session, &mut engine, "kon");
+    assert!(!choosing(&session), "typing after reset");
+}
+
 #[test]
 fn a_digit_with_no_row_is_swallowed_while_choosing() {
     let (mut session, mut engine) = composing("kon");

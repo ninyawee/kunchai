@@ -84,6 +84,10 @@ pub struct View {
     pub has_prev_page: bool,
     /// True when there is a page after this one.
     pub has_next_page: bool,
+    /// True while digits `1` to `6` pick rows (the session is choosing): only then does the
+    /// host number the rows. False while typing, when a digit is a tone, and when not
+    /// composing.
+    pub choosing: bool,
 }
 
 /// One text field's composition. See the module note.
@@ -157,6 +161,7 @@ impl Session {
             highlight: self.cursor - start,
             has_prev_page: page > 0,
             has_next_page: end < self.rows.len(),
+            choosing: self.choosing,
         }
     }
 
