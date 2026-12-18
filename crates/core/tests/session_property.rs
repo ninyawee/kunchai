@@ -53,7 +53,11 @@ impl Convert for Many {
                 })
             })
             .collect();
-        Conversion { full, prefix }
+        Conversion {
+            full,
+            prefix,
+            ..Conversion::default()
+        }
     }
 
     fn learn(

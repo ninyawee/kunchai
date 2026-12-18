@@ -5,7 +5,7 @@
 //! offered for it, the highlighted row and the left context. The engine is passed in with each
 //! call, so many sessions can share one engine.
 
-use crate::convert::{Candidate, Convert, LeftContext, MAX_BUFFER};
+use crate::convert::{Candidate, Conversion, Convert, LeftContext, MAX_BUFFER};
 use crate::prelude::*;
 
 /// How many rows one page of candidates holds.
@@ -304,36 +304,93 @@ impl Session {
         if self.buffer.is_empty() {
             return;
         }
-        // Up to 5 readings of the whole buffer when the best is one word, up to 3 when it is
-        // several (so the first words stay on page one for picking word by word), then the
-        // one-word readings of its start, then the rest of the whole-buffer readings. The
-        // engine leaves out of `prefix` any word that is in `full`, so no reading of `full`
-        // may be dropped: it could not be reached at all.
         let conversion = engine.convert(&self.buffer, &self.left);
-        let best_is_one_word = conversion
-            .full
-            .first()
-            .is_some_and(|best| best.words.len() <= 1);
-        let first = if best_is_one_word {
-            FULL_ONE_WORD
-        } else {
-            FULL_SEVERAL_WORDS
+        (self.rows, self.raw_at) = rows(&self.buffer, conversion);
+    }
+}
+
+/// The rows a session shows for a conversion of `buffer`, in order, and the index of the raw
+/// Latin row among them. See docs/spec.md, "Display".
+///
+/// The readings of the whole buffer come first: the readings of `full` and the completions,
+/// merged by cost, except that the first of `full` leads when there is one (and the first
+/// completion leads instead when `completion_first` says it was picked there twice, with the
+/// first of `full` second). Up to 5 of them when the first row is one word, up to 3 when it
+/// is several (so the first words stay on page one for picking word by word). Then the
+/// one-word readings of the buffer's start, then the rest of the whole-buffer readings,
+/// except that a reading of `full` that completions push off the first page comes straight
+/// after it. The engine leaves out of `prefix` any word that is in `full`, so no reading may
+/// be dropped: it could not be reached at all. The raw Latin row is the last row of the first
+/// page, or the last row when there are fewer.
+pub fn rows(buffer: &str, conversion: Conversion) -> (Vec<Candidate>, usize) {
+    let completion_leads = conversion.completion_leads();
+    let Conversion {
+        full,
+        mut prefix,
+        completions,
+        ..
+    } = conversion;
+    // The readings of `full` the first page shows when there are no completions.
+    let alone: Vec<String> = (full.iter().take(whole_rows(full.first())))
+        .map(|reading| reading.text.clone())
+        .collect();
+    let mut full = full.into_iter().peekable();
+    let mut completions = completions.into_iter().peekable();
+    let mut whole: Vec<Candidate> = Vec::new();
+    // A completion put first by the user's picks is followed by the reading it was put
+    // before, so that reading stays one row away.
+    if completion_leads {
+        whole.extend(completions.next());
+    }
+    whole.extend(full.next());
+    loop {
+        let completion_next = match (full.peek(), completions.peek()) {
+            (Some(exact), Some(completion)) => completion.cost < exact.cost,
+            (None, Some(_)) => true,
+            (_, None) => false,
         };
-        let mut full = conversion.full;
-        let later = full.split_off(first.min(full.len()));
-        self.rows.extend(full);
-        self.rows.extend(conversion.prefix);
-        self.rows.extend(later);
-        self.raw_at = self.rows.len().min(PAGE_SIZE - 1);
-        self.rows.insert(
-            self.raw_at,
-            Candidate {
-                text: self.buffer.clone(),
-                latin_len: self.buffer.len(),
-                words: Vec::new(),
-                cost: f32::INFINITY,
-            },
-        );
+        let next = match completion_next {
+            true => completions.next(),
+            false => full.next(),
+        };
+        let Some(next) = next else {
+            break;
+        };
+        whole.push(next);
+    }
+    let cap = match alone.is_empty() {
+        true => FULL_SEVERAL_WORDS,
+        false => whole_rows(whole.first()),
+    };
+    let later = whole.split_off(cap.min(whole.len()));
+    let (pushed, later): (Vec<Candidate>, Vec<Candidate>) =
+        (later.into_iter()).partition(|row| alone.contains(&row.text));
+    let room = (PAGE_SIZE - 1).saturating_sub(whole.len());
+    let prefix_later = prefix.split_off(room.min(prefix.len()));
+    let mut rows = whole;
+    rows.extend(prefix);
+    rows.extend(pushed);
+    rows.extend(prefix_later);
+    rows.extend(later);
+    let raw_at = rows.len().min(PAGE_SIZE - 1);
+    rows.insert(
+        raw_at,
+        Candidate {
+            text: buffer.to_string(),
+            latin_len: buffer.len(),
+            words: Vec::new(),
+            cost: f32::INFINITY,
+        },
+    );
+    (rows, raw_at)
+}
+
+/// How many readings of the whole buffer go before the one-word readings of its start, when
+/// the first of them is `first`.
+fn whole_rows(first: Option<&Candidate>) -> usize {
+    match first.is_some_and(|first| first.words.len() > 1) {
+        true => FULL_SEVERAL_WORDS,
+        false => FULL_ONE_WORD,
     }
 }
 

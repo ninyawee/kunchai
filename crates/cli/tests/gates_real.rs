@@ -90,6 +90,69 @@ fn the_user_cases_not_first_are_exactly_the_listed_ones() {
     assert!(gates.met(), "{}", gates.causes.join("\n"));
 }
 
+/// The completion measure (docs/spec.md, "Evaluation"), as measured on 2026-12-18 with the
+/// default weights, for cases typed one, two and three letters short: percent of cases whose
+/// text is the first row, in the first three rows, on the first page. Each ratchet is one
+/// point under.
+const COMPLETION_MEASURED: [[f64; 3]; 3] =
+    [[9.7, 68.1, 73.4], [22.0, 56.4, 60.0], [8.6, 28.1, 33.9]];
+
+/// Readings that spell every letter and that completions push out of the first three rows,
+/// as measured on 2026-12-18: of the gold pieces typed in full, and of every buffer of two
+/// and three letters. Each ratchet is one point over, as a percentage of the readings that
+/// were in the first three rows.
+const PUSHED_MEASURED: [f64; 2] = [4.8, 10.5];
+
+#[test]
+fn completions_hold_their_measure_and_push_no_wanted_text_out_of_the_first_three_rows() {
+    let bytes = std::fs::read(lexicon_path()).expect("the lexicon is readable");
+    let engine = Engine::new(&bytes).expect("the lexicon loads");
+    let cases = eval::load(&repo("eval/gold.tsv")).unwrap_or_else(|why| panic!("CAUSE: {why}"));
+    let measure = eval::measure_completions(&engine, &cases);
+    for (cut, ((with, _), measured)) in measure.cut.iter().zip(COMPLETION_MEASURED).enumerate() {
+        let percent = |part: usize| part as f64 * 100.0 / with.cases as f64;
+        let got = [percent(with.first), percent(with.top3), percent(with.page)];
+        for (what, (got, measured)) in ["first row", "first 3 rows", "first page"]
+            .iter()
+            .zip(got.into_iter().zip(measured))
+        {
+            assert!(
+                got >= measured - 1.0,
+                "CAUSE: typed {} letter(s) short, the text is on the {what} {got:.1}% of the time, under the ratchet of {:.1}%",
+                cut + 1,
+                measured - 1.0
+            );
+        }
+    }
+    let lost: Vec<String> = (measure.lost.iter())
+        .map(|case| format!("{} {}", case.latin, case.thai))
+        .collect();
+    assert!(
+        lost.is_empty(),
+        "CAUSE: completions push these out of the first three rows: {}",
+        lost.join(", ")
+    );
+    for (what, pushed, measured) in [
+        ("gold pieces", measure.pushed_gold, PUSHED_MEASURED[0]),
+        (
+            "2- and 3-letter buffers",
+            measure.pushed_short,
+            PUSHED_MEASURED[1],
+        ),
+    ] {
+        let got = pushed.out_of_top3 as f64 * 100.0 / pushed.top3 as f64;
+        assert!(
+            got <= measured + 1.0,
+            "CAUSE: completions push {got:.1}% of the readings of {what} out of the first three rows, over the ratchet of {:.1}%",
+            measured + 1.0
+        );
+        assert_eq!(
+            pushed.past_page_two, 0,
+            "CAUSE: completions push readings of {what} from the first page past the second"
+        );
+    }
+}
+
 /// Commits the row with this text as a session does: the first row teaches nothing, any
 /// other is learned over the first.
 fn pick(engine: &mut Engine, latin: &str, text: &str) {

@@ -1,7 +1,7 @@
 //! What the commands print.
 
 use crate::chunks::{Chunk, joined};
-use crate::eval::{Gates, MUST_FIRST_PERCENT, MUST_TOP3_PERCENT, Report, Tally};
+use crate::eval::{CompletionMeasure, Gates, MUST_FIRST_PERCENT, MUST_TOP3_PERCENT, Report, Tally};
 use crate::gold::{GateClass, Kind};
 use kunchai_core::convert::{Candidate, MAX_BUFFER};
 use kunchai_core::decode::Explanation;
@@ -35,6 +35,21 @@ pub fn decode(chunks: &[Chunk], out: &mut dyn Write) -> io::Result<()> {
             writeln!(
                 out,
                 "  full   {:>2}  {}  cost {:.2}  {}",
+                rank + 1,
+                candidate.text,
+                candidate.cost,
+                spans(candidate, &chunk.latin)
+            )?;
+        }
+        for (rank, candidate) in chunk.conversion.completions.iter().enumerate() {
+            let settled = if rank == 0 && chunk.conversion.completion_first {
+                "  (picked twice: shown first)"
+            } else {
+                ""
+            };
+            writeln!(
+                out,
+                "  complete {:>2}  {}  cost {:.2}  {}{settled}",
                 rank + 1,
                 candidate.text,
                 candidate.cost,
@@ -149,6 +164,71 @@ pub fn report(
         )?;
     }
     Ok(())
+}
+
+/// Prints the completion measure: for each cut, where the expected text stands among the
+/// rows with completions and without, then the cases completions push out of the first
+/// three rows.
+pub fn completions(measure: &CompletionMeasure, out: &mut dyn Write) -> io::Result<()> {
+    writeln!(out)?;
+    writeln!(
+        out,
+        "completions: one-piece cases that are first, typed short (rows as a session shows them)"
+    )?;
+    writeln!(
+        out,
+        "{:<26}{:>6}  {:>14}  {:>14}  {:>14}",
+        "", "cases", "first row", "first 3 rows", "first page"
+    )?;
+    for (cut, (with, without)) in (1..).zip(&measure.cut) {
+        for (name, tally) in [("with completions", with), ("without", without)] {
+            let percent = |part: usize| shown(percent_of(part, tally.cases));
+            writeln!(
+                out,
+                "{:<26}{:>6}  {:>6} {:>7}  {:>6} {:>7}  {:>6} {:>7}",
+                format!("{cut} short, {name}"),
+                tally.cases,
+                tally.first,
+                percent(tally.first),
+                tally.top3,
+                percent(tally.top3),
+                tally.page,
+                percent(tally.page)
+            )?;
+        }
+    }
+    writeln!(
+        out,
+        "in the first 3 rows without completions and not with them: {}",
+        measure.lost.len()
+    )?;
+    for case in &measure.lost {
+        writeln!(out, "  {}\t{}\t{}", case.line, case.latin, case.thai)?;
+    }
+    writeln!(
+        out,
+        "readings that spell every letter, moved down by completions:"
+    )?;
+    for (name, pushed) in [
+        ("gold pieces typed in full", &measure.pushed_gold),
+        ("every 2- and 3-letter buffer", &measure.pushed_short),
+    ] {
+        writeln!(
+            out,
+            "  {name} ({} buffers): {} of {} out of the first 3 rows, {} of {} off the first page, {} past the second",
+            pushed.buffers,
+            pushed.out_of_top3,
+            pushed.top3,
+            pushed.off_page,
+            pushed.page,
+            pushed.past_page_two
+        )?;
+    }
+    Ok(())
+}
+
+fn percent_of(part: usize, whole: usize) -> Option<f64> {
+    (whole > 0).then(|| part as f64 * 100.0 / whole as f64)
 }
 
 fn row(name: &str, tally: Tally, out: &mut dyn Write) -> io::Result<()> {

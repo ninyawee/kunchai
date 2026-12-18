@@ -4,8 +4,8 @@
 //! with the syllables the letters there could spell. Each word passed on the way is an edge.
 
 use super::search::Arc;
-use super::{Decoder, EDGES_PER_START, STEPS_PER_START, WORDS_PER_SPAN};
-use crate::latin::{Buffer, Spelling};
+use super::{COMPLETION_TYPED, Decoder, EDGES_PER_START, STEPS_PER_START, WORDS_PER_SPAN};
+use crate::latin::{Buffer, MAX_BEGUN, Spelling};
 use crate::lexicon::{SoundIndex, SoundNode};
 use crate::prelude::*;
 
@@ -35,9 +35,28 @@ pub(crate) struct Edge {
     pub fixed: f32,
 }
 
-/// Every edge, ordered by `start`.
+/// A place a walk through the sound index reached close to the end of the buffer: the first
+/// syllables of the words below `node` are spelled by the letters from `start` to `next`,
+/// and a completion may read the letters after `next` as the beginning of the syllable after.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Begun {
+    pub node: SoundNode,
+    pub start: u8,
+    pub next: u8,
+    /// How many syllables lead to `node`.
+    pub depth: u8,
+    /// The summed spelling cost of those syllables, unweighted.
+    pub spelling: f32,
+}
+
+/// Every edge of a word spelled in full, ordered by `start`, then the completions, which
+/// end the buffer (`Edge::stop` is its length).
 pub(crate) struct Lattice {
     pub edges: Vec<Edge>,
+    /// How many of `edges` are words spelled in full; the rest are completions.
+    pub whole: usize,
+    /// The places walks reached near the end of the buffer, for completions.
+    pub begun: Vec<Begun>,
     /// The user's memory for one word after another: the word before, and how much the
     /// edge is made cheaper after it. Edges point into this with `Edge::lifts`.
     pub lifts: Vec<(u32, f32)>,
@@ -68,16 +87,40 @@ impl Lattice {
             .sum()
     }
 
-    /// The lattice as a graph over letter positions, for a search of the whole buffer.
-    pub(crate) fn arcs(&self) -> Vec<Arc> {
-        (0u32..)
-            .zip(&self.edges)
+    /// The lattice as a graph over letter positions, for a search of the whole buffer. The
+    /// words spelled in full go from their first letter to where the next word starts; the
+    /// completions, if `completed` is given, go to that node. Arcs are in ascending order of
+    /// `from`, and those of words spelled in full keep their order among themselves.
+    pub(crate) fn arcs(&self, completed: Option<u32>) -> Vec<Arc> {
+        let whole = (0u32..)
+            .zip(&self.edges[..self.whole])
             .map(|(at, edge)| Arc {
                 from: u32::from(edge.start),
                 to: u32::from(edge.next),
                 edge: at,
+            });
+        let Some(completed) = completed else {
+            return whole.collect();
+        };
+        let mut rest = (self.whole as u32..)
+            .zip(&self.edges[self.whole..])
+            .map(|(at, edge)| Arc {
+                from: u32::from(edge.start),
+                to: completed,
+                edge: at,
             })
-            .collect()
+            .collect::<Vec<Arc>>();
+        rest.sort_by_key(|arc| arc.from);
+        let mut arcs = Vec::with_capacity(self.edges.len());
+        let mut rest = rest.into_iter().peekable();
+        for arc in whole {
+            while let Some(done) = rest.next_if(|done| done.from < arc.from) {
+                arcs.push(done);
+            }
+            arcs.push(arc);
+        }
+        arcs.extend(rest);
+        arcs
     }
 }
 
@@ -89,13 +132,32 @@ struct Walk<'a> {
     start: u8,
     steps: usize,
     found: Vec<Edge>,
+    /// The places reached within [`MAX_BEGUN`] letters of the end, for completions.
+    begun: Vec<Begun>,
 }
 
 impl Walk<'_> {
+    /// Notes a place reached at `next`, if the letters left after it are few enough to be
+    /// the beginning of one syllable and the word would have at least
+    /// [`COMPLETION_TYPED`] letters typed.
+    fn reached(&mut self, node: SoundNode, next: u8, spelling: f32, depth: u8) {
+        let letters = self.spellings.len();
+        let next_at = usize::from(next);
+        if letters - next_at <= MAX_BEGUN && letters - usize::from(self.start) >= COMPLETION_TYPED {
+            self.begun.push(Begun {
+                node,
+                start: self.start,
+                next,
+                depth,
+                spelling,
+            });
+        }
+    }
+
     /// Follows every syllable that both starts at `letter` and continues `node`, recording
     /// the words reached. Both lists are in ascending order of syllable, so they are matched
     /// in one pass, jumping over the stretches only one of them has.
-    fn follow(&mut self, node: SoundNode, letter: usize, spelling: f32) {
+    fn follow(&mut self, node: SoundNode, letter: usize, spelling: f32, depth: u8) {
         let (sounds, spellings) = (self.sounds, self.spellings);
         let wanted = &spellings[letter];
         let children = sounds.children(node);
@@ -133,8 +195,9 @@ impl Walk<'_> {
                         fixed: 0.0,
                     });
                 }
+                self.reached(reached, spelled.next, cost, depth + 1);
                 if usize::from(spelled.next) < spellings.len() {
-                    self.follow(reached, usize::from(spelled.next), cost);
+                    self.follow(reached, usize::from(spelled.next), cost, depth + 1);
                 }
                 want += 1;
             }
@@ -156,6 +219,8 @@ impl Decoder<'_> {
 
         let mut lattice = Lattice {
             edges: Vec::new(),
+            whole: 0,
+            begun: Vec::new(),
             lifts: Vec::new(),
             first: Vec::with_capacity(letters + 2),
         };
@@ -172,8 +237,12 @@ impl Decoder<'_> {
                 start: start as u8,
                 steps: 0,
                 found: Vec::new(),
+                begun: Vec::new(),
             };
-            walk.follow(self.lexicon.sounds().root(), start, 0.0);
+            let root = self.lexicon.sounds().root();
+            walk.reached(root, start as u8, 0.0, 0);
+            walk.follow(root, start, 0.0, 0);
+            lattice.begun.append(&mut walk.begun);
             let mut found = walk.found;
 
             // One edge for each word over each stretch: its cheapest reading and spelling.
@@ -226,6 +295,7 @@ impl Decoder<'_> {
         }
         let end = lattice.edges.len() as u32;
         lattice.first.resize(letters + 2, end);
+        lattice.whole = lattice.edges.len();
         lattice
     }
 
@@ -233,7 +303,12 @@ impl Decoder<'_> {
     /// remembered for exactly these letters is made cheaper by its lift, on every edge it has
     /// here, so a word whose last consonant is shared keeps the cost of sharing it. A lift
     /// that holds only after one word goes to `lifts` for the search to apply.
-    fn remember(&self, buffer: &Buffer, edges: &mut [Edge], lifts: &mut Vec<(u32, f32)>) {
+    pub(crate) fn remember(
+        &self,
+        buffer: &Buffer,
+        edges: &mut [Edge],
+        lifts: &mut Vec<(u32, f32)>,
+    ) {
         let Some(first) = edges.first() else {
             return;
         };

@@ -6,7 +6,7 @@ mod kit;
 
 use kit::made::{Made, Random, make_lexicon};
 use kunchai_core::convert::{Candidate, CandidateWord, Conversion, Convert, LeftContext};
-use kunchai_core::decode::{FULL_LIMIT, PREFIX_LIMIT};
+use kunchai_core::decode::{COMPLETION_LIMIT, COMPLETION_TYPED, FULL_LIMIT, PREFIX_LIMIT, Weights};
 use kunchai_core::engine::Engine;
 
 /// A buffer for round `round`: words as typed, then made stranger in a way the round picks.
@@ -153,6 +153,80 @@ fn check(engine: &Engine, latin: &str, left: &LeftContext, conversion: &Conversi
         .filter(|pair| pair[1].cost < pair[0].cost)
         .count();
     assert!(falls <= 1, "{latin}: prefixes out of order");
+
+    assert!(conversion.completions.len() <= COMPLETION_LIMIT, "{latin}");
+    assert!(
+        !conversion.completion_first || !conversion.completions.is_empty(),
+        "{latin}"
+    );
+    for (rank, candidate) in conversion.completions.iter().enumerate() {
+        check_words(engine, latin, candidate);
+        assert_eq!(candidate.latin_len, latin.len(), "{latin}");
+        assert_eq!(candidate.words[0].latin.start, first_letter, "{latin}");
+        let last = candidate.words.last().expect("a word");
+        assert_eq!(last.latin.end, latin.len(), "{latin}");
+        let typed = latin[last.latin.clone()].bytes();
+        assert!(
+            typed.filter(u8::is_ascii_alphabetic).count() >= COMPLETION_TYPED,
+            "{latin}: {} completed from too few letters",
+            candidate.text
+        );
+        let rows = conversion.full.iter().chain(&conversion.prefix);
+        assert!(
+            rows.chain(&conversion.completions[..rank])
+                .all(|other| other.text != candidate.text),
+            "{latin}: {} comes twice",
+            candidate.text
+        );
+        // In order of cost, but for the one picked twice, which is put first.
+        let settled = usize::from(conversion.completion_first);
+        if rank > settled {
+            let earlier = &conversion.completions[rank - 1];
+            assert!(
+                earlier.cost <= candidate.cost,
+                "{latin}: completions out of order"
+            );
+        }
+    }
+}
+
+/// The same engine with completions turned off.
+fn without_completions(bytes: &[u8]) -> Engine {
+    let weights = Weights {
+        complete_cost: f32::INFINITY,
+        ..Weights::default()
+    };
+    Engine::with_weights(bytes, weights).expect("the made lexicon")
+}
+
+/// Completions never change the readings that spell every letter or the one-word readings of
+/// the start: they are found apart, at a node of their own (docs/spec.md, "Decoder").
+#[test]
+fn completions_leave_full_and_prefix_as_they_are() {
+    let made = make_lexicon(3_000, 30_000);
+    let engine = Engine::new(&made.bytes).expect("the made lexicon");
+    let plain = without_completions(&made.bytes);
+    let mut random = Random(0x510e_527f_ade6_82d1);
+    let mut completed = 0;
+    for round in 0..1_200 {
+        let latin = buffer(&made, &mut random, round);
+        let left = match round % 2 {
+            0 => LeftContext::default(),
+            _ => kit::after(engine.lexicon().text(kunchai_core::lexicon::WordId(
+                (random.next() % 3_000) as u32,
+            ))),
+        };
+        let with = engine.convert(&latin, &left);
+        let without = plain.convert(&latin, &left);
+        assert_eq!(with.full, without.full, "{latin}");
+        assert_eq!(with.prefix, without.prefix, "{latin}");
+        assert_eq!(without.completions, [], "{latin}");
+        completed += usize::from(!with.completions.is_empty());
+    }
+    assert!(
+        completed > 300,
+        "only {completed} of 1200 buffers completed"
+    );
 }
 
 #[test]
@@ -214,7 +288,10 @@ fn learning_anything_keeps_conversions_well_formed_and_spellable() {
         let latin = buffer(&made, &mut random, round % 4);
         let conversion = engine.convert(&latin, &left);
         // Commit any row, as a user might; twice, so that it becomes a favourite.
-        let rows: Vec<&Candidate> = conversion.full.iter().chain(&conversion.prefix).collect();
+        let rows: Vec<&Candidate> = (conversion.full.iter())
+            .chain(&conversion.prefix)
+            .chain(&conversion.completions)
+            .collect();
         if !rows.is_empty() {
             let row = rows[random.next() as usize % rows.len()];
             engine.learn(&latin, &left, row, None);
@@ -248,6 +325,14 @@ fn learning_anything_keeps_conversions_well_formed_and_spellable() {
         assert_eq!(engine.convert(latin, &left), conversion, "{latin}");
     }
 
+    // Whatever was learned, completions still leave `full` and `prefix` as they are.
+    let mut plain = without_completions(&made.bytes);
+    plain.import_memory(&engine.export_memory());
+    for latin in &latins {
+        let (with, without) = (engine.convert(latin, &left), plain.convert(latin, &left));
+        assert_eq!(with.full, without.full, "{latin}");
+        assert_eq!(with.prefix, without.prefix, "{latin}");
+    }
     // The memory round-trips, and the restored engine answers the same.
     let mut restored = Engine::new(&made.bytes).expect("the made lexicon");
     restored.import_memory(&engine.export_memory());

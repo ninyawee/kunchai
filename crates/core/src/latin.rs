@@ -169,12 +169,108 @@ impl<T> Letters<T> {
             next => Some(usize::from(next)),
         }
     }
+
+    /// The node the letters lead to from the root, if any spelling begins with them.
+    fn walk(&self, letters: &[u8]) -> Option<usize> {
+        letters
+            .iter()
+            .try_fold(0, |node, &letter| self.step(node, letter))
+    }
+
+    /// The nodes below `node`, not `node` itself.
+    fn below(&self, node: usize) -> Vec<usize> {
+        let mut found = Vec::new();
+        let mut pending: Vec<usize> = self.children(node).collect();
+        while let Some(at) = pending.pop() {
+            found.push(at);
+            pending.extend(self.children(at));
+        }
+        found
+    }
+
+    fn children(&self, node: usize) -> impl Iterator<Item = usize> + '_ {
+        self.next[node]
+            .iter()
+            .filter(|&&next| next != 0)
+            .map(|&next| usize::from(next))
+    }
+}
+
+/// The longest end of a buffer that can be read as the beginning of a syllable not finished.
+pub const MAX_BEGUN: usize = 6;
+
+/// What the letters at the end of a buffer could be the beginning of: the syllables of which
+/// some spelling the table accepts starts with those letters and is longer. See
+/// `SpellingTable::begun`.
+#[derive(Clone, Debug)]
+pub struct Begun {
+    /// No letters: any syllable at all.
+    any: bool,
+    parts: Vec<BegunPart>,
+    /// The syllables the letters spell in full, in ascending order: they are typed, not
+    /// begun, even where a longer spelling of them exists (`nee` of `neeh`).
+    whole: Vec<Syl>,
+}
+
+/// One way the letters begin a syllable: its first consonant, its second (any, when not
+/// typed yet), and which endings can still follow (any, when none is typed yet).
+#[derive(Clone, Copy, Debug)]
+struct BegunPart {
+    onset: Onset,
+    glide: Option<Glide>,
+    /// A node of the endings' tree whose later nodes hold the endings that can follow.
+    rime: Option<usize>,
+    /// The cost of the first consonant, and of the second when it is typed or dropped.
+    cost: f32,
+}
+
+impl Begun {
+    /// The cost of reading the letters as the beginning of `syl`, or `None` when they are
+    /// not a beginning of any spelling of it.
+    pub fn cost(&self, table: &SpellingTable, syl: Syl) -> Option<f32> {
+        if self.any {
+            return Some(0.0);
+        }
+        if self.whole.binary_search(&syl).is_ok() {
+            return None;
+        }
+        let ending = rime_key(syl.vowel(), syl.is_long(), syl.coda());
+        self.parts
+            .iter()
+            .filter(|part| part.onset == syl.onset())
+            .filter(|part| part.glide.is_none_or(|glide| glide == syl.glide()))
+            .filter(|part| {
+                part.rime
+                    .is_none_or(|node| table.endings_below[node].binary_search(&ending).is_ok())
+            })
+            .map(|part| part.cost)
+            .reduce(f32::min)
+    }
+
+    /// The first consonants the letters could begin, in ascending order, each once.
+    pub fn onsets(&self) -> Option<Vec<Onset>> {
+        if self.any {
+            return None;
+        }
+        let mut onsets: Vec<Onset> = self.parts.iter().map(|part| part.onset).collect();
+        onsets.sort_unstable();
+        onsets.dedup();
+        Some(onsets)
+    }
+}
+
+/// A syllable's vowel, length and final as one number, as in the low bits of `Syl`.
+fn rime_key(vowel: Vowel, long: bool, coda: Coda) -> u16 {
+    Syl::new(Onset::None, Glide::None, vowel, long, coda).bits() & 0x1ff
 }
 
 /// The spelling table, compiled for lookup. Build it once and keep it.
 pub struct SpellingTable {
     onsets: Letters<(Onset, f32)>,
     rimes: Letters<Rime>,
+    /// For each node of `rimes`, the endings (`rime_key`) spelled at the nodes below it, in
+    /// ascending order, each once.
+    endings_below: Vec<Vec<u16>>,
 }
 
 impl Default for SpellingTable {
@@ -241,10 +337,104 @@ impl SpellingTable {
             .map(|(spelling, readings)| (spelling.as_str(), readings.clone()))
             .collect();
 
+        let rimes = Letters::build(rimes);
+        let endings_below = (0..rimes.next.len())
+            .map(|node| {
+                let mut endings: Vec<u16> = (rimes.below(node).into_iter())
+                    .flat_map(|below| rimes.at(below))
+                    .map(|rime| rime_key(rime.vowel, rime.long, rime.coda))
+                    .collect();
+                endings.sort_unstable();
+                endings.dedup();
+                endings
+            })
+            .collect();
         SpellingTable {
             onsets: Letters::build(onsets),
-            rimes: Letters::build(rimes),
+            rimes,
+            endings_below,
         }
+    }
+
+    /// What the letters from `start` to the end of the buffer could be the beginning of: a
+    /// syllable some spelling of which starts with them and is longer. No letters begin any
+    /// syllable. `None` when there are more than [`MAX_BEGUN`] letters, when an apostrophe
+    /// comes among them, or when they begin no syllable.
+    pub fn begun(&self, buffer: &Buffer, start: usize) -> Option<Begun> {
+        let end = buffer.len();
+        if start > end || end - start > MAX_BEGUN || (start < end && buffer.limit(start) < end) {
+            return None;
+        }
+        if start == end {
+            return Some(Begun {
+                any: true,
+                parts: Vec::new(),
+                whole: Vec::new(),
+            });
+        }
+        let typed = &buffer.letters.as_bytes()[start..end];
+        let mut spelled = Vec::new();
+        self.syllables(buffer, start, &mut spelled);
+        let mut whole: Vec<Syl> = (spelled.iter())
+            .filter(|spelling| usize::from(spelling.stop) == end && spelling.next == spelling.stop)
+            .map(|spelling| spelling.syl)
+            .collect();
+        whole.sort_unstable();
+        whole.dedup();
+        let mut parts = Vec::new();
+        // The letters are all or the start of a first consonant: any second and any ending.
+        if let Some(node) = self.onsets.walk(typed) {
+            let nodes = core::iter::once(node).chain(self.onsets.below(node));
+            for at in nodes {
+                for &(onset, cost) in self.onsets.at(at) {
+                    let cost = if at == node { cost } else { 0.0 };
+                    parts.push(BegunPart {
+                        onset,
+                        glide: None,
+                        rime: None,
+                        cost,
+                    });
+                }
+            }
+        }
+        // A whole first consonant, then a second consonant typed or dropped, then the start
+        // of an ending.
+        for split in 0..typed.len() {
+            let Some(node) = self.onsets.walk(&typed[..split]) else {
+                break;
+            };
+            for &(onset, onset_cost) in self.onsets.at(node) {
+                for &(letter, glide, glide_cost) in table::GLIDES {
+                    if glide != Glide::None && !clusters(onset, glide) {
+                        continue;
+                    }
+                    let rest = match letter.as_bytes() {
+                        [] => &typed[split..],
+                        [letter] if typed[split] == *letter => &typed[split + 1..],
+                        _ => continue,
+                    };
+                    let rime = if rest.is_empty() {
+                        None
+                    } else {
+                        match self.rimes.walk(rest) {
+                            Some(at) if !self.endings_below[at].is_empty() => Some(at),
+                            _ => continue,
+                        }
+                    };
+                    parts.push(BegunPart {
+                        onset,
+                        glide: Some(glide),
+                        rime,
+                        cost: onset_cost + glide_cost,
+                    });
+                }
+            }
+        }
+        (!parts.is_empty()).then_some(Begun {
+            any: false,
+            parts,
+            whole,
+        })
     }
 
     /// Fills `out` with every syllable the letters from `start` could spell, in ascending
@@ -661,6 +851,51 @@ mod tests {
         assert_eq!(stops("wa'nee", wan), []);
         assert_eq!(stops("wa'nee", wa), [(2, 2)]);
         assert!(spell("wa'nee", 0).iter().all(|s| s.stop <= 2));
+    }
+
+    /// The cost of reading the end of `latin` from `start` as the beginning of `syl`.
+    fn begins(latin: &str, start: usize, syl: Syl) -> Option<f32> {
+        let table = SpellingTable::new();
+        let buffer = Buffer::parse(latin).expect("letters and apostrophes");
+        table.begun(&buffer, start)?.cost(&table, syl)
+    }
+
+    #[test]
+    fn the_end_of_a_buffer_can_begin_a_syllable() {
+        let dee = plain(Onset::D, Vowel::I, true, Coda::None);
+        let khun = plain(Onset::Kh, Vowel::U, false, Coda::N);
+        let chop = plain(Onset::Ch, Vowel::Oo, true, Coda::P);
+        // A first consonant alone, whole or begun: `d` of ดี, `k` of `kh`.
+        assert_eq!(begins("sawasd", 5, dee), Some(0.0));
+        assert_eq!(begins("kobk", 3, khun), Some(0.0));
+        // Into the vowel: `khu` of `khun`, `cho` of `chop`.
+        assert_eq!(begins("khobkhu", 4, khun), Some(0.0));
+        assert!(begins("cho", 0, chop).is_some());
+        // Nothing left begins anything.
+        assert_eq!(begins("sawas", 5, dee), Some(0.0));
+        // Letters that cannot start a spelling of the syllable.
+        assert_eq!(begins("sawasd", 5, khun), None);
+        assert_eq!(begins("sawasd", 4, dee), None);
+        // An ending must still be able to follow what is typed of it.
+        let dok = plain(Onset::D, Vowel::O, false, Coda::K);
+        assert_eq!(begins("adoo", 1, dok), None);
+        // Letters that spell a syllable in full do not begin it, though a longer spelling
+        // of it exists (`neeh`, `kah`); they still begin a longer syllable.
+        let nee = plain(Onset::N, Vowel::I, true, Coda::None);
+        assert_eq!(begins("nee", 0, nee), None);
+        assert_eq!(
+            begins("ka", 0, plain(Onset::K, Vowel::A, false, Coda::None)),
+            None
+        );
+        assert!(begins("ka", 0, plain(Onset::K, Vowel::A, false, Coda::N)).is_some());
+        assert!(begins("khu", 0, khun).is_some());
+        // Too many letters, or an apostrophe among them.
+        let table = SpellingTable::new();
+        let long = Buffer::parse("abcdefgh").expect("letters");
+        assert!(table.begun(&long, 0).is_none());
+        let broken = Buffer::parse("k'h").expect("letters");
+        assert!(table.begun(&broken, 0).is_none());
+        assert!(table.begun(&broken, 1).is_some());
     }
 
     #[test]

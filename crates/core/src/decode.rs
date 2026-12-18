@@ -11,6 +11,7 @@
 
 use crate::num;
 use crate::prelude::*;
+mod complete;
 mod lattice;
 mod search;
 
@@ -25,6 +26,22 @@ use search::{Arc, Found};
 
 /// The most readings of the whole buffer a conversion offers.
 pub const FULL_LIMIT: usize = 5;
+
+/// The most completions a conversion offers: readings of the whole buffer whose last word
+/// is not typed to its end.
+pub const COMPLETION_LIMIT: usize = 5;
+
+/// The fewest letters of a word that must be typed before it is offered completed.
+pub const COMPLETION_TYPED: usize = 2;
+
+/// Search bound: of the words that complete from one starting letter, only this many enter
+/// the search, those that cost least on their own (a word the user's memory holds for those
+/// letters always does).
+pub const COMPLETIONS_PER_START: usize = 24;
+
+/// How many of the likeliest words below each node of the sound index are kept, for
+/// completing a word from what was typed of it.
+pub const COMPLETION_WORDS: usize = 4;
 
 /// Letters that a word's spelling can end in but that can also start the next word: a
 /// silent `h` (`mah` for มา) and the `r` of `ar`, `or`, `er`, `ur` (`kor` for ขอ). A word
@@ -91,6 +108,11 @@ pub struct Weights {
     /// engine's own first choice still leads, from 0 to 1. A second pick lifts them until
     /// the pick leads.
     pub memory_once: f32,
+    /// Added once to a completion: a reading whose last word is not typed to its end. Not a
+    /// number, or infinite, turns completions off.
+    pub complete_cost: f32,
+    /// Added to a completion for each syllable of its last word not typed in full.
+    pub complete_syllable_cost: f32,
 }
 
 impl Default for Weights {
@@ -105,8 +127,15 @@ impl Default for Weights {
             end_weight: 0.7,
             memory_margin: 1.0,
             memory_once: 0.5,
+            complete_cost: 4.0,
+            complete_syllable_cost: 1.25,
         }
     }
+}
+
+/// Whether the weights let completions be offered at all.
+pub(crate) fn completes(weights: &Weights) -> bool {
+    weights.complete_cost.is_finite() && weights.complete_syllable_cost.is_finite()
 }
 
 /// One register's part in a blended probability.
@@ -131,6 +160,12 @@ pub(crate) struct Costs {
     backoff: f32,
     backoff_cost: f32,
     end_weight: f32,
+    /// For each node of the sound index, up to [`COMPLETION_WORDS`] words said with
+    /// syllables that start with the ones leading to it, as places in `SoundIndex::sounding`:
+    /// the likeliest first, each word once. Empty when completions are off.
+    below: Vec<[u32; COMPLETION_WORDS]>,
+    /// How many of each node's `below` are filled.
+    below_len: Vec<u8>,
 }
 
 /// The id used for "the word before is not known".
@@ -169,6 +204,8 @@ impl Costs {
             backoff: num::exp(-weights.backoff_cost),
             backoff_cost: weights.backoff_cost,
             end_weight: weights.end_weight,
+            below: Vec::new(),
+            below_len: Vec::new(),
         };
         costs.alone = (0..=lexicon.boundary())
             .map(|word| {
@@ -176,7 +213,72 @@ impl Costs {
                 -num::ln((formal + casual).max(f32::MIN_POSITIVE))
             })
             .collect();
+        if completes(weights) {
+            costs.find_below(lexicon, weights);
+        }
         costs
+    }
+
+    /// Fills `below`: for each node, the likeliest words under it, by their cost alone, the
+    /// weighted penalty of the reading and the completion cost of each of its syllables
+    /// (fewer are typed the deeper the node, but that is the same for every word under it).
+    /// Children are numbered after their parent, so nodes are filled from the last.
+    fn find_below(&mut self, lexicon: &Lexicon, weights: &Weights) {
+        let sounds = lexicon.sounds();
+        let nodes = sounds.len();
+        let cost = |at: u32| {
+            let sounding = sounds.sounding(at);
+            let syllables = lexicon.reading_syls(sounding.reading).len() as f32;
+            self.alone(sounding.word.0)
+                + weights.penalty_weight * sounding.penalty
+                + weights.complete_syllable_cost * syllables
+        };
+        let mut below = vec![[0u32; COMPLETION_WORDS]; nodes];
+        let mut below_len = vec![0u8; nodes];
+        let mut here: Vec<(f32, u32, u32)> = Vec::new();
+        for number in (0..nodes).rev() {
+            let Some(node) = sounds.node(number) else {
+                continue;
+            };
+            here.clear();
+            for at in sounds.sounding_range(node) {
+                here.push((cost(at), sounds.sounding(at).word.0, at));
+            }
+            for child in 0..sounds.children(node).len() {
+                let child = sounds.child(node, child).number();
+                for &at in &below[child][..usize::from(below_len[child])] {
+                    here.push((cost(at), sounds.sounding(at).word.0, at));
+                }
+            }
+            here.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.2.cmp(&b.2)));
+            let mut kept = 0;
+            for &(_, word, at) in &here {
+                if kept == COMPLETION_WORDS {
+                    break;
+                }
+                let taken = &below[number][..kept];
+                if taken
+                    .iter()
+                    .any(|&other| sounds.sounding(other).word.0 == word)
+                {
+                    continue;
+                }
+                below[number][kept] = at;
+                kept += 1;
+            }
+            below_len[number] = kept as u8;
+        }
+        self.below = below;
+        self.below_len = below_len;
+    }
+
+    /// The likeliest words under a node of the sound index: see `below`.
+    pub(crate) fn below(&self, node: crate::lexicon::SoundNode) -> &[u32] {
+        let number = node.number();
+        match self.below.get(number) {
+            Some(list) => &list[..usize::from(self.below_len[number])],
+            None => &[],
+        }
     }
 
     /// Each register's share of the probability of a word on its own.
@@ -285,13 +387,17 @@ impl Decoder<'_> {
             return conversion;
         };
         let prev = self.word_before(left);
-        let lattice = self.lattice(&buffer, true);
+        let mut lattice = self.lattice(&buffer, true);
+        self.complete(&buffer, &mut lattice);
 
+        // Completions end at a node of their own, after the last letter, so the readings
+        // that end at the last letter are found exactly as without them.
+        let completed = (lattice.edges.len() > lattice.whole).then_some(buffer.len() + 1);
         let found = self.search(
             &lattice,
-            &lattice.arcs(),
-            buffer.len() + 1,
-            buffer.len(),
+            &lattice.arcs(completed.map(|node| node as u32)),
+            buffer.len() + 2,
+            (buffer.len(), completed),
             prev,
         );
         for &(cost, _, last) in &found.ends {
@@ -369,7 +475,67 @@ impl Decoder<'_> {
                 cost,
             });
         }
+
+        for &(cost, _, last) in &found.completed {
+            if conversion.completions.len() == COMPLETION_LIMIT {
+                break;
+            }
+            let candidate = self.candidate(&buffer, &lattice, &found.path(last), cost);
+            let shown = |c: &Candidate| c.text == candidate.text;
+            let rows = (conversion.full.iter())
+                .chain(&conversion.prefix)
+                .chain(&conversion.completions);
+            // One row for each completed word: the same word after other first words would
+            // fill the rows with one guess.
+            let completed = |c: &Candidate| c.words.last().map(|word| word.text.clone());
+            let again =
+                (conversion.completions.iter()).any(|c| completed(c) == completed(&candidate));
+            if !rows.clone().any(shown) && !again {
+                conversion.completions.push(candidate);
+            }
+        }
+        self.put_settled_first(latin, left, &mut conversion);
         conversion
+    }
+
+    /// Lists first the completion whose last word was picked at least twice for its letters
+    /// after the same word before it, and marks it to go before the readings of the whole
+    /// buffer: the user chose it there over them twice. Only an entry whose letters do not
+    /// spell its word to the end counts: one whose letters do is a pick of an ordinary
+    /// reading, and it says nothing about completing.
+    fn put_settled_first(&self, latin: &str, left: &LeftContext, conversion: &mut Conversion) {
+        let first_before = self.word_before_text(left);
+        let settled = conversion.completions.iter().position(|completion| {
+            let Some(last) = completion.words.last() else {
+                return false;
+            };
+            let Some(letters) = latin.get(last.latin.clone()) else {
+                return false;
+            };
+            let before = match completion.words.len() {
+                0 | 1 => first_before.as_str(),
+                more => completion.words[more - 2].text.as_str(),
+            };
+            self.memory.count(letters, before, &last.text) >= 2 && !self.spells(letters, &last.text)
+        });
+        if let Some(at) = settled {
+            let completion = conversion.completions.remove(at);
+            conversion.completions.insert(0, completion);
+            conversion.completion_first = true;
+        }
+    }
+
+    /// Whether `letters`, typed alone, spell the word `text` to its end, as one word.
+    fn spells(&self, letters: &str, text: &str) -> bool {
+        let Some(buffer) = Buffer::parse(letters).filter(|buffer| !buffer.is_empty()) else {
+            return false;
+        };
+        let Some(word) = self.lexicon.find(text) else {
+            return false;
+        };
+        let lattice = self.lattice(&buffer, false);
+        (lattice.starting_at(0).iter())
+            .any(|edge| edge.word == word.0 && usize::from(edge.stop) == buffer.len())
     }
 
     /// Whether some reading of the whole of `latin` begins with `word`, on the same letters.
@@ -455,9 +621,9 @@ impl Decoder<'_> {
         let found = match wanted {
             None => self.search(
                 &lattice,
-                &lattice.arcs(),
+                &lattice.arcs(None),
                 buffer.len() + 1,
-                buffer.len(),
+                (buffer.len(), None),
                 prev,
             ),
             Some(text) => self.search_for(&buffer, &lattice, text, prev)?,
@@ -537,18 +703,14 @@ impl Decoder<'_> {
     }
 
     /// Lists first the word the user settled on for exactly these letters, if the buffer can
-    /// spell it: see `UserMemory::favourite`. A pick made after the very word the buffer
-    /// follows overrides it: the user chose that word in this context.
+    /// spell it: see `UserMemory::favourite`. A pick of a word the buffer spells, made after
+    /// the very word the buffer follows, overrides it: the user chose that word in this
+    /// context. A pick of a word the letters only begin (a completion) does not: it says
+    /// nothing about the readings that spell every letter.
     fn put_favourite_first(&self, buffer: &Buffer, prev: u32, full: &mut Vec<Candidate>) {
         let picks = self.memory.picks(buffer.letters());
         if picks.is_empty() {
             return;
-        }
-        if prev != NO_CONTEXT && prev != self.lexicon.boundary() {
-            let before = self.lexicon.text(WordId(prev));
-            if picks.iter().any(|pick| pick.before == before) {
-                return;
-            }
         }
         let mut uncapped = None;
         let mut spelled = |text: &str| -> Option<Candidate> {
@@ -560,6 +722,17 @@ impl Decoder<'_> {
             let &(cost, _, last) = found.ends.first()?;
             Some(self.candidate(buffer, lattice, &found.path(last), cost))
         };
+        if prev != NO_CONTEXT && prev != self.lexicon.boundary() {
+            let before = self.lexicon.text(WordId(prev));
+            // An entry of a completion has letters that do not spell its word; whether they
+            // do is asked of the letters, not of this buffer, whose apostrophes may forbid a
+            // word the letters spell.
+            let letters = buffer.letters();
+            if (picks.iter()).any(|pick| pick.before == before && self.spells(letters, &pick.text))
+            {
+                return;
+            }
+        }
         let mut readings: Vec<(String, Candidate)> = Vec::new();
         let favourite = self
             .memory
@@ -645,6 +818,6 @@ impl Decoder<'_> {
                 })
             })
             .collect();
-        Some(self.search(lattice, &arcs, first[letters + 1], goal, prev))
+        Some(self.search(lattice, &arcs, first[letters + 1], (goal, None), prev))
     }
 }
