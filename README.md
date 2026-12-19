@@ -1,14 +1,29 @@
+<p align="center">
+  <a href="docs/media/kunchai.mp4"><img src="docs/media/kunchai.gif" width="100%" alt="Kunchai — Type Thai by sound. An orange cat types maew for แมว and meow for เหมียว."></a>
+</p>
+
+<p align="center">
+  <a href="#android"><strong>Build the Android APK</strong></a> ·
+  <a href="#install-on-omarchy"><strong>Install on Linux</strong></a> ·
+  <a href="#try-it-without-installing"><strong>Try the CLI</strong></a>
+</p>
+
 # Kunchai
 
-Kunchai is an offline Thai keyboard for Android and Linux. Type Thai phonetically on a US keyboard and choose a candidate. For example, type `kon` and press Space to enter คน. Both platforms use the same Rust decoder and lexicon.
+Type `maew` for **แมว** (cat). Type `meow` for **เหมียว** (what the cat says).
 
-| Where to start | What you get |
-|---|---|
-| [Android APK](#android) | A touch keyboard and a candidate bar for Bluetooth and USB keyboards |
-| [Linux with fcitx5](#install-on-omarchy) | A desktop input method with inline composition and a candidate popup |
-| [Rust CLI](#try-it-without-installing) | A way to try the decoder without changing your keyboard settings |
+Kunchai is an offline Thai keyboard for Android and Linux. If you know how a Thai word sounds, type it in Latin letters on a US keyboard. Kunchai suggests Thai spellings as you go. Press **Space** to take the first one, or pick another from the list.
 
-See [Typing](#typing) for tones, word boundaries and candidate selection.
+| You type | Kunchai suggests | Meaning |
+| --- | --- | --- |
+| `sawasdee` | สวัสดี | Hello |
+| `wannee` | วันนี้ | Today |
+| `rak` | รัก | Love |
+| `ma4` | หมา | Dog 🐶 |
+
+The `4` in `ma4` marks a rising tone. [Tone digits](#typing) are optional. You can also run words together and let Kunchai find the boundaries.
+
+**Your typing stays on your device.** The Android keyboard and Linux fcitx5 addon share a Rust decoder and a local dictionary. Both remember the alternatives you choose.
 
 ## Install on Omarchy
 
