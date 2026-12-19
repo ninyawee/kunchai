@@ -8,6 +8,8 @@ use kunchai_core::session::{Key, Session};
 use kunchai_ffi::host::{EngineKind, Env, Host, Options, memory_path};
 use kunchai_ffi::{
     engine_from_host, kunchai_engine_free, kunchai_engine_save_error, kunchai_engine_save_memory,
+    kunchai_session_commit, kunchai_session_free, kunchai_session_key, kunchai_session_new,
+    kunchai_session_reset, kunchai_session_select, kunchai_session_set_learning,
 };
 
 /// A fresh directory for one test: under `$KUNCHAI_TEST_TMP` when set, else under cargo's
@@ -756,4 +758,50 @@ fn a_pick_replayed_over_another_process_file_keeps_its_left_context() {
         fs::read_to_string(&path).unwrap(),
         "dee\t\txdee\nmai\tokon\txmai\n"
     );
+}
+
+/// Types `latin` and commits the second row by a click, through the C ABI.
+///
+/// # Safety
+/// `session` and `engine` are live.
+unsafe fn click_second_row(
+    session: *mut kunchai_ffi::KunchaiSession,
+    engine: *mut kunchai_ffi::KunchaiEngine,
+    latin: &str,
+) -> String {
+    // SAFETY: live per this function's contract; the commit is read before the next call.
+    unsafe {
+        for c in latin.chars() {
+            assert!(kunchai_session_key(session, engine, 0, c as u32));
+        }
+        assert!(kunchai_session_select(session, engine, 1));
+        let s = kunchai_session_commit(session);
+        String::from_utf8(std::slice::from_raw_parts(s.ptr, s.len).to_vec()).unwrap()
+    }
+}
+
+#[test]
+fn a_session_with_learning_off_composes_and_teaches_nothing() {
+    let data = scratch("no-learning");
+    let path = memory_path(&data);
+    let host = Host::with_engine(Box::<Remembers>::default(), Some(path.clone()));
+    let engine = engine_from_host(host);
+    // SAFETY: a live engine and session made here, each freed once.
+    unsafe {
+        let session = kunchai_session_new();
+        kunchai_session_set_learning(session, false);
+        assert_eq!(click_second_row(session, engine, "kon"), "xkon");
+        // A reset keeps the setting.
+        kunchai_session_reset(session);
+        assert_eq!(click_second_row(session, engine, "mai"), "xmai");
+        assert!(kunchai_engine_save_memory(engine));
+        assert!(!path.exists(), "nothing was learned, so nothing is written");
+
+        kunchai_session_set_learning(session, true);
+        assert_eq!(click_second_row(session, engine, "kon"), "xkon");
+        assert!(kunchai_engine_save_memory(engine));
+        assert_eq!(fs::read_to_string(&path).unwrap(), "kon\txkon\n");
+        kunchai_session_free(session);
+        kunchai_engine_free(engine);
+    }
 }

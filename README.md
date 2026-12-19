@@ -81,11 +81,38 @@ cargo run --release -p kunchai-cli -- decode --lexicon data/lexicon.bin kunmaech
 cargo run --release -p kunchai-cli -- repl --lexicon data/lexicon.bin
 ```
 
+## Android
+
+`android/` is the Android app: a Kotlin input method over the same Rust core, reached through `crates/ffi` and one JNI file. It is a touch keyboard with a number row (a digit after a syllable is its tone, as on the desktop), the candidates in a strip above the keys, a symbols page, a key that switches to plain Latin and a globe key for your other keyboards, and a setup screen in English or Thai. A Bluetooth or USB keyboard types through it too, with the candidates in a bar at the bottom of the screen: letters compose, a digit after a syllable is its tone, Space takes the first row, and Down or Tab then a digit takes another. That has been seen only on the Android 15 emulator, with keyboards made by Android's `uinput` command: no phone and no real keyboard has been tried. It asks for no network permission and keeps your memory on the phone. What each key does and what is not there yet are in `docs/spec.md`, "Android shell".
+
+You need the Android SDK with `platforms;android-35`, `build-tools;35.0.0`, `ndk;27.1.12297006` and `cmake;3.22.1` (for the emulator test also `platform-tools`, `emulator`, `cmdline-tools` and `system-images;android-35;google_apis;x86_64`), Java 17 (`mise.toml` pins it), and the Rust targets `aarch64-linux-android` and `x86_64-linux-android` (`rustup target add` them). Gradle finds the SDK through `ANDROID_HOME` or `sdk.dir` in `android/local.properties`, and cargo on the `PATH`, or through `kunchai.cargo=<path>` in `android/local.properties` (not committed).
+
+```sh
+cd android && ./gradlew assembleDebug lint test   # builds cargo's library, the lexicon and the APK; lint; JVM tests
+ops/android-test.sh                               # the same, then the bridge and typing tests on a private emulator
+```
+
+To put it on your phone, turn on USB debugging (Settings, About phone, tap Build number seven times, then Developer options), plug the phone in and:
+
+```sh
+adb devices                                                        # the phone should be listed
+adb install -r android/app/build/outputs/apk/debug/app-debug.apk   # the debug build, org.saacoop.kunchai.debug
+```
+
+Then open kunchai on the phone and follow its three steps: turn kunchai on in the system's keyboard list (Android warns that a keyboard can read what you type; kunchai has no internet access), choose it as the keyboard in use, and try it in the field below. The same can be done from the computer with `adb shell ime enable org.saacoop.kunchai.debug/org.saacoop.kunchai.KunchaiIme` and `adb shell ime set` with the same name. The debug build answers a debug broadcast that only adb's shell can send (the tests read the keys' positions with it); there is no release signing set up yet.
+
+With a Bluetooth or USB keyboard and Android's "Use on-screen keyboard" off, a tap on a text field brings a bar at the bottom of the screen instead of the keys. It shows the candidates while you type, and otherwise one key, `ก│A`: tap it to switch between kunchai and plain Latin, as on the touch keyboard. No key of the physical keyboard does that; Android's own shortcut changes to another keyboard (Ctrl+Space on the emulator, between kunchai and Gboard).
+
+Android gives a physical keyboard a layout for each on-screen keyboard; see Settings, System, Keyboard, Physical keyboard. For kunchai it should be English (US). A build before this one let Android 15 choose Thai (Kedmanee), and Android keeps choosing that, for every keyboard, until the phone restarts after the update. It does not matter for typing: on a layout that is not Latin kunchai reads the keys by where they are, as a US keyboard, in every field, passwords and numbers included. Only AltGr and the keypad still follow the Thai layout until the restart. Where Android shows these settings, and its shortcut, can differ between phones; only the emulator has been tried.
+
+One Gradle command builds everything: it runs cargo for both Android targets and `kunchai-lexgen` for the lexicon, which the APK carries as a separate file. `ops/android-test.sh` keeps every Android tool private to the checkout (its AVD, adb keys and debug keystore under `target/android-home`, its own adb server on port 5038), boots a headless emulator on port 5584 when none is running, refuses any device that is not that emulator, and prints PASS or FAIL per case. `--offline` keeps Gradle off the network and `--keep` leaves the emulator running. Its typing cases change the emulator's rotation, dark mode and "Use on-screen keyboard" setting, make two `uinput` keyboards and give one a Thai layout, and clear the app's memory and its mode (kunchai or plain Latin).
+
 ## How it is built
 
 - `crates/core`: everything that decides what you get. Sounds, the lexicon format, the table of Latin spellings, the decoder, the memory, and the key-in, state-out session. It has no dependencies and is built without the standard library, so it cannot read a file or the clock; CI builds it for a target that has no standard library to hold that. It also builds for WebAssembly.
 - `crates/lexgen`: builds `data/lexicon.bin` from the snapshots in `data/sources/`.
 - `crates/ffi` and `fcitx5/`: a C interface over the core, and a one-file fcitx5 addon on top of it.
+- `android/`: the Android app, a Kotlin shell over the same C interface through one JNI file.
 - `crates/cli`: the `kunchai` command, for trying the decoder and running the evaluation.
 - `docs/spec.md` says what the system has to be. `REPO.md` says where each idea lives.
 
@@ -109,7 +136,7 @@ This project follows `META_SOFTWARE.md`, with these departures:
 | `crates/desktop`, `crates/wasm`, `web/` | None yet | No desktop window or web page is in scope. The core does build for `wasm32-unknown-unknown`, and CI checks it, so a web front end can be added. |
 | GitLab merge requests (`glab`) | GitHub pull requests (`gh`) and GitHub Actions | The repository lives on GitHub. |
 | Anneal on the core, and on any `unsafe` granted as an exception | Not used on either | Not set up for this project yet. The `unsafe` in `crates/ffi` is covered by tests only. |
-| `mise.toml` pins every tool the repo calls | It pins `worktrunk` and `cmake`. `git`, `rustup`, `gh`, `jq`, `busctl` and a C++ compiler come from the system | The Rust toolchain is pinned in `rust-toolchain.toml`. The addon has to be built with the system's compiler against the system's fcitx5, and `busctl` and `jq` are only used by `ops/enable.sh` to talk to the fcitx5 that is running. |
+| `mise.toml` pins every tool the repo calls | It pins `worktrunk`, `cmake` and `java` (for the Android build). The Android SDK, NDK and Gradle are not in it: Gradle comes from its wrapper, the SDK from Android's own installer. `git`, `rustup`, `gh`, `jq`, `busctl` and a C++ compiler come from the system | The Rust toolchain is pinned in `rust-toolchain.toml`. The addon has to be built with the system's compiler against the system's fcitx5, and `busctl` and `jq` are only used by `ops/enable.sh` to talk to the fcitx5 that is running. |
 | The CI image tag equals the toolchain channel | One job installs the pinned channel with an action, the other with `rustup` inside `archlinux:base-devel` | The addon job needs Arch's fcitx5 headers, and there is no image with both. A guard test checks that every job that builds Rust uses the channel in `rust-toolchain.toml` and nothing else. |
 | (This repo's own rule: each domain's check runs in CI) | `ops/test-install.sh` is run by hand | It checks that the build leaves a read-only checkout alone, which means nothing for root, and the CI container runs as root. The script refuses to run as root. |
 | The standard's layout | Also `crates/lexgen`, `crates/ffi`, `fcitx5/`, `data/` and `eval/`; and `MVPs/`, `PIME/`, `Research/`, `Assets/` and `test.csv` remain | The lexicon has to be built from source data, and the evaluation set is how ranking is judged; each has a row in `REPO.md`. The earlier experiments were left untouched. |

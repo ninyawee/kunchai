@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- The window behind Compose; Compose draws the screen in the system's light or dark. -->
+    <style name="Theme.Kunchai" parent="android:Theme.Material.Light.NoActionBar" />
+</resources>

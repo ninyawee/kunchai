@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The input method: one subtype, Thai typed as romanized Latin (so it is ASCII capable).
+     The settings entry opens the setup screen.
+     The two physicalKeyboardHint attributes (Android 14 and later) ask for a US English layout
+     on a hardware keyboard. Without them Android 15, the first with Thai layouts, gives the
+     keyboard Thai Kedmanee, because the subtype's language is Thai, and offers no Latin one.
+     Android goes by them only after a restart, so the service does not depend on the layout
+     (SessionKey.hardware). -->
+<input-method xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools"
+    android:settingsActivity="org.saacoop.kunchai.MainActivity"
+    android:supportsSwitchingToNextInputMethod="true">
+    <subtype
+        android:icon="@drawable/ic_launcher_foreground"
+        android:imeSubtypeLocale="th_TH"
+        android:imeSubtypeMode="keyboard"
+        android:isAsciiCapable="true"
+        android:label="@string/subtype_thai"
+        android:languageTag="th-TH"
+        android:physicalKeyboardHintLanguageTag="en-US"
+        android:physicalKeyboardHintLayoutType="qwerty"
+        tools:targetApi="34" />
+</input-method>
