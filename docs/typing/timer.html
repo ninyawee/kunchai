@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Kunchai · Thai typing test</title>
+<style>
+body{margin:8vh auto;padding:0 5%;max-width:44rem;background:#fff8e7;color:#211e39;font:18px/1.5 system-ui}
+h1{font-size:clamp(25px,5vw,42px);line-height:1.2}
+small{font-weight:bold;color:#6746a1}
+button,textarea{font:inherit;border:2px solid;border-radius:12px;padding:12px;color:inherit}
+button{background:#85edce;font-weight:bold;cursor:pointer}
+textarea{background:white;width:100%;box-sizing:border-box;resize:vertical;font-size:24px}
+#prompt{font-size:clamp(24px,4vw,32px);font-weight:bold}
+#status{min-height:2em}
+</style>
+<small>KUNCHAI &nbsp; / &nbsp; PERSONAL TIME TRIAL</small>
+<h1>Which keyboard is faster for you?</h1>
+<p>Use your installed keyboards. Switch to the one shown before each round. Type the same three messages with each layout. Timing starts on the first typing key and stops at an exact match. Corrections count toward your time.</p>
+<p id="step"></p><p id="prompt" lang="th"></p>
+<textarea id="entry" aria-label="Thai transcription" lang="th" autocomplete="off" autocorrect="off" spellcheck="false" disabled></textarea>
+<p id="status" aria-live="polite"></p><button id="next">Start round</button>
+<p>Everything stays in this tab. Repeat with the opposite starting order to check for practice effects. Results describe this session only.</p>
+<script>
+const messages=['พรุ่งนี้ว่างไหมเราไปกินข้าวกัน','ตอนนี้อยู่ที่ไหนเดี๋ยวผมไปรับ','วันนี้หลังเลิกงานไปกินข้าวที่ร้านเดิมด้วยกันมั้ย'];
+const el=id=>document.getElementById(id);
+const entry=el('entry'),next=el('next'),statusLine=el('status');
+let index=0,first=Math.random()<.5?0:1,start=null,times=[0,0],ime=false;
+const nameOf=i=>['Kedmanee','Kunchai'][i];
+const current=()=>first^(index%2)^(Math.floor(index/2)%2);
+function show(){
+ el('step').textContent='Round '+(index+1)+' / 6 · Switch to '+nameOf(current());
+ el('prompt').textContent=messages[Math.floor(index/2)];
+}
+function begin(){if(start===null)start=performance.now()}
+function check(){
+ if(entry.disabled||ime||start===null||entry.value!==el('prompt').textContent)return;
+ const sec=(performance.now()-start)/1000;
+ times[current()]+=sec;
+ statusLine.textContent=nameOf(current())+' · '+sec.toFixed(2)+' s';
+ entry.disabled=true;next.hidden=false;entry.value='';index++;
+ if(index<6){show();return}
+ const chars=messages.join('').length;
+ el('step').textContent='Total time and Thai code points per minute';
+ el('prompt').textContent=times.map((s,i)=>nameOf(i)+' '+s.toFixed(2)+' s · '+Math.round(chars*60/s)+' CPM').join(' / ');
+ next.textContent='Repeat in reverse order';
+}
+next.onclick=()=>{
+ if(index===6){index=0;first^=1;times=[0,0];show();next.textContent='Start round';return}
+ next.hidden=true;entry.disabled=false;start=null;ime=false;statusLine.textContent='Ready';entry.focus();
+};
+entry.onkeydown=e=>{if(e.key.length===1||e.isComposing||e.keyCode===229)begin()};
+entry.oncompositionstart=()=>{ime=true;begin()};
+entry.oncompositionend=()=>{ime=false;check()};
+entry.onbeforeinput=e=>{if(e.inputType==='insertFromPaste'||e.inputType==='insertFromDrop')e.preventDefault();else begin()};
+entry.onpaste=entry.ondrop=e=>e.preventDefault();
+entry.oninput=e=>{if(!e.isComposing)check()};
+show();
+</script>
+</html>

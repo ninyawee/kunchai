@@ -4,12 +4,16 @@
 
 <p align="center">
   <a href="#type-a-whole-sentence"><strong>Watch it type</strong></a> ·
+  <a href="#is-it-faster">Typing comparison</a> ·
+  <a href="#help-bring-kunchai-to-more-platforms">Build a port</a> ·
   <a href="#android"><strong>Build the Android APK</strong></a> ·
   <a href="#install-on-omarchy"><strong>Install on Linux</strong></a> ·
   <a href="#try-it-without-installing"><strong>Try the CLI</strong></a>
 </p>
 
 # Kunchai
+
+Think **Pinyin for Thai**. Type karaoke-style Thai on an English keyboard, even if the keys have no Thai letters. If you already touch-type in English, you can keep the layout you know.
 
 Type `maew` for **แมว** (cat). Type `meow` for **เหมียว** (what the cat says).
 
@@ -42,6 +46,40 @@ wannee  langloekngan  paikinkaow  tee  raanderm  duaykan  mai
 On the last group, `mai`, the first suggestion is **ใหม่** (“new”). Press **Tab** once to highlight **มั้ย**, the casual question ending, then **Space** to finish.
 
 [Watch the MP4](docs/media/sentence.mp4) · This illustrated replay uses Kunchai’s actual suggestions with a fresh typing history. Your previous picks can change the order.
+
+## Four tones with the same letters
+
+Try typing `mai` with a different final digit each time. These were the first suggestions with a fresh history.
+
+| Input | Thai | Meaning |
+| --- | --- | --- |
+| `mai1` | ใหม่ | new |
+| `mai2` | ไม่ | no, or negation |
+| `mai3` | มั้ย | casual question ending |
+| `mai4` | ไหม | question ending |
+
+Some words take fewer presses. For **เน็ต**, type `net` and press Space. That is four presses. Thai Kedmanee takes five including Shift for **็**.
+
+## Is it faster?
+
+[Watch the first-person keyboard replay with Thai narration](docs/media/typing.mp4) · [Time yourself](docs/typing/README.md#time-yourself) · [Download the results](docs/typing/travel.csv)
+
+For **พรุ่งนี้ว่างไหมเราไปกินข้าวกัน**, Kedmanee used 30 presses and Kunchai used 39. The estimated distance traveled by all fingers went from 76 cm to 52 cm.
+
+We replayed 15 everyday Thai messages. Kunchai produced 14 exactly with the chosen spellings and first-page candidates. The spelling `file` missed ไฟล์. Here are the totals for the **14 matches**.
+
+| Measure | Thai Kedmanee | Kunchai |
+| --- | ---: | ---: |
+| Key presses, including Shift or candidate selection | 423 | 532 |
+| Estimated finger travel | 10.15 m | 7.24 m |
+
+Kunchai took **26% more presses** and **29% less modeled finger travel**. Travel was shorter on 13 of the 14 messages. Returning to the home row after every key reduces the estimated saving to 18%. Neither estimate tells you how fast a person types. Familiarity with the layout, reading suggestions and correcting mistakes all matter. See the [method and 365 additional phrase trials](docs/typing/README.md).
+
+## Help bring Kunchai to more platforms
+
+**Windows, macOS and iOS contributors are welcome.** Android and Linux work today. The other three platforms still need native keyboard integrations. [Open an issue](https://github.com/ninyawee/kunchai/issues/new) with the platform you want to tackle or a device you can test on.
+
+A useful first pull request would connect one text field to the [shared Rust engine through its C API](crates/ffi/include/kunchai.h), load the dictionary offline, show the candidates for `mai` and commit the selected Thai word. The [Android keyboard](android/) and [Linux addon](fcitx5/) are working examples.
 
 ## Install on Omarchy
 
