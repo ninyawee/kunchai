@@ -6,4 +6,4 @@ Then open the files in the row your change belongs to. Do not read the whole rep
 
 What the system has to be is in `docs/spec.md`.
 
-`MVPs/`, `PIME`, `Research/` and `test.csv` are the earlier Python and Windows experiments. They are not a design reference for the Rust code; leave them as they are.
+The Android APK and Linux fcitx5 addon share the Rust core and lexicon. Keep decoding rules in `crates/core` and verify changes against both platforms. See [README.md](README.md) for build and test commands.

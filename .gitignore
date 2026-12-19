@@ -6,12 +6,6 @@
 /data/lexicon.bin
 /data/raw/
 
-# The earlier Python experiments
-__pycache__/
-*.py[cod]
-.venv/
-.ipynb_checkpoints/
-
 # The Android build (android/): Gradle's and CMake's output, and the machine's own settings
 /android/.gradle/
 /android/.kotlin/

@@ -56,6 +56,7 @@ android {
         warningsAsErrors = true
         // The versions are the user's other app's on purpose (gradle/libs.versions.toml).
         disable += "GradleDependency"
+        informational += "AndroidGradlePluginVersion"
     }
 }
 
