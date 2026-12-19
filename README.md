@@ -3,6 +3,7 @@
 </p>
 
 <p align="center">
+  <a href="#type-a-whole-sentence"><strong>Watch it type</strong></a> ·
   <a href="#android"><strong>Build the Android APK</strong></a> ·
   <a href="#install-on-omarchy"><strong>Install on Linux</strong></a> ·
   <a href="#try-it-without-installing"><strong>Try the CLI</strong></a>
@@ -24,6 +25,23 @@ Kunchai is an offline Thai keyboard for Android and Linux. If you know how a Tha
 The `4` in `ma4` marks a rising tone. [Tone digits](#typing) are optional. You can also run words together and let Kunchai find the boundaries.
 
 **Your typing stays on your device.** The Android keyboard and Linux fcitx5 addon share a Rust decoder and a local dictionary. Both remember the alternatives you choose.
+
+## Type a whole sentence
+
+**วันนี้หลังเลิกงานไปกินข้าวที่ร้านเดิมด้วยกันมั้ย**<br>
+*Want to grab dinner at our usual place after work today?*
+
+[![Keystroke replay of Kunchai composing a dinner invitation in Thai, correcting a typo and picking มั้ย with Tab](docs/media/sentence.gif)](docs/media/sentence.mp4)
+
+Try it yourself. Press **Space** after each group to accept it. Kunchai joins the Thai words without adding spaces.
+
+```text
+wannee  langloekngan  paikinkaow  tee  raanderm  duaykan  mai
+```
+
+On the last group, `mai`, the first suggestion is **ใหม่** (“new”). Press **Tab** once to highlight **มั้ย**, the casual question ending, then **Space** to finish.
+
+[Watch the MP4](docs/media/sentence.mp4) · This illustrated replay uses Kunchai’s actual suggestions with a fresh typing history. Your previous picks can change the order.
 
 ## Install on Omarchy
 
